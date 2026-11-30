@@ -32,6 +32,10 @@ type PushSample struct {
 	Encoding      *wire.Encoding
 	Timestamp     *wire.Timestamp
 	SourceZID     wire.ZenohID
+	// Attachment aliases the reader buffer like Payload. HasAttachment
+	// distinguishes an empty attachment from none.
+	Attachment    []byte
+	HasAttachment bool
 }
 
 // DeliverFn is what Session.RegisterSubscriber stores for inbound delivery.

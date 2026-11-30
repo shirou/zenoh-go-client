@@ -23,6 +23,12 @@ type PutOptions struct {
 	CongestionControl CongestionControl
 	HasCongestion     bool
 	IsExpress         bool
+	// Attachment is user metadata sent next to the payload (e.g. a
+	// W3C traceparent). HasAttachment=false omits it; true with an empty
+	// Attachment sends an empty one. In per-call Publisher options,
+	// HasAttachment=false keeps the publisher's default instead.
+	Attachment    ZBytes
+	HasAttachment bool
 }
 
 // Put publishes a PUT sample to keyExpr with the given payload. opts may
@@ -46,8 +52,9 @@ func (s *Session) PutWithContext(ctx context.Context, keyExpr KeyExpr, payload Z
 		return err
 	}
 	return s.enqueuePush(ctx, keyExpr, &wire.PutBody{
-		Payload:  payload.unsafeBytes(),
-		Encoding: resolveEncoding(opts),
+		Payload:    payload.unsafeBytes(),
+		Encoding:   resolveEncoding(opts),
+		Extensions: attachmentExts(opts, wire.PutExtIDAttachment),
 	}, opts)
 }
 
@@ -68,7 +75,9 @@ func (s *Session) DeleteWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.enqueuePush(ctx, keyExpr, &wire.DelBody{}, opts)
+	return s.enqueuePush(ctx, keyExpr, &wire.DelBody{
+		Extensions: attachmentExts(opts, wire.DelExtIDAttachment),
+	}, opts)
 }
 
 func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.PushBody, opts *PutOptions) error {
@@ -107,9 +116,11 @@ func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody) {
 		sample.Payload = b.Payload
 		sample.Encoding = b.Encoding
 		sample.Timestamp = b.Timestamp
+		sample.Attachment, sample.HasAttachment = wire.FindAttachment(b.Extensions, wire.PutExtIDAttachment)
 	case *wire.DelBody:
 		sample.Kind = wire.IDDataDel
 		sample.Timestamp = b.Timestamp
+		sample.Attachment, sample.HasAttachment = wire.FindAttachment(b.Extensions, wire.DelExtIDAttachment)
 	default:
 		return
 	}
@@ -324,6 +335,15 @@ func resolveEncoding(opts *PutOptions) *wire.Encoding {
 	}
 	w := opts.Encoding.toWire()
 	return &w
+}
+
+// attachmentExts returns the extension chain carrying opts' attachment
+// under the given ID, or nil when no attachment is set.
+func attachmentExts(opts *PutOptions, id byte) []codec.Extension {
+	if opts == nil || !opts.HasAttachment {
+		return nil
+	}
+	return []codec.Extension{wire.AttachmentExt(id, opts.Attachment.unsafeBytes())}
 }
 
 // pushQoS derives (priority, reliable, express) from PutOptions.

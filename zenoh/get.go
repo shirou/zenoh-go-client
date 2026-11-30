@@ -137,6 +137,12 @@ type GetOptions struct {
 	// replies silently.
 	Buffer int
 
+	// Attachment is user metadata sent with the query (e.g. a W3C
+	// traceparent); the queryable reads it with Query.Attachment.
+	// HasAttachment=false omits it.
+	Attachment    ZBytes
+	HasAttachment bool
+
 	// cancelCtx is an optional extra cancellation source merged into the
 	// Get's context. Kept unexported so only code built with
 	// zenoh_unstable can set it (via the CancellationToken helper in
@@ -225,6 +231,9 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 		}
 		if opts.Budget > 0 {
 			exts = append(exts, wire.BudgetExt(opts.Budget))
+		}
+		if opts.HasAttachment {
+			body.Extensions = []codec.Extension{wire.AttachmentExt(wire.QueryExtIDAttachment, opts.Attachment.unsafeBytes())}
 		}
 		optTimeout = opts.Timeout
 	}
@@ -512,12 +521,18 @@ func buildPublicReply(raw session.InboundReply) Reply {
 			r.sample.ts = NewTimeStamp(raw.Put.Timestamp.NTP64, IdFromWireID(raw.Put.Timestamp.ZID))
 			r.sample.hasTS = true
 		}
+		if att, ok := wire.FindAttachment(raw.Put.Extensions, wire.PutExtIDAttachment); ok {
+			r.sample.att, r.sample.hasAtt = NewZBytes(att), true
+		}
 		r.hasSample = true
 	case raw.Del != nil:
 		r.sample = Sample{keyExpr: r.keyExpr, kind: SampleKindDelete}
 		if raw.Del.Timestamp != nil {
 			r.sample.ts = NewTimeStamp(raw.Del.Timestamp.NTP64, IdFromWireID(raw.Del.Timestamp.ZID))
 			r.sample.hasTS = true
+		}
+		if att, ok := wire.FindAttachment(raw.Del.Extensions, wire.DelExtIDAttachment); ok {
+			r.sample.att, r.sample.hasAtt = NewZBytes(att), true
 		}
 		r.hasSample = true
 	case raw.Err != nil:

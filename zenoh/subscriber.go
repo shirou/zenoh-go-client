@@ -145,5 +145,8 @@ func buildSample(p session.PushSample) Sample {
 		out.ts = NewTimeStamp(p.Timestamp.NTP64, IdFromWireID(p.Timestamp.ZID))
 		out.hasTS = true
 	}
+	if p.HasAttachment {
+		out.att, out.hasAtt = NewZBytes(p.Attachment), true
+	}
 	return out
 }

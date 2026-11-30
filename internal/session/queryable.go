@@ -17,6 +17,10 @@ type QueryReceived struct {
 	ParsedKeyExpr keyexpr.KeyExpr
 	Parameters    string
 	Consolidation wire.ConsolidationMode
+	// Attachment is an owned copy (queries cross to the queryable's
+	// dispatcher goroutine after the reader buffer is reused).
+	Attachment    []byte
+	HasAttachment bool
 
 	// remaining counts deliveries of this request still outstanding across
 	// every matching queryable. Shared by all copies handed out for one

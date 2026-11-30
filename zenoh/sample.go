@@ -32,6 +32,8 @@ type Sample struct {
 	hasEnc   bool
 	ts       TimeStamp
 	hasTS    bool
+	att      ZBytes
+	hasAtt   bool
 }
 
 // KeyExpr returns the key expression that addressed this sample.
@@ -48,3 +50,6 @@ func (s Sample) Encoding() (Encoding, bool) { return s.encoding, s.hasEnc }
 
 // TimeStamp returns the sample timestamp and a bool indicating presence.
 func (s Sample) TimeStamp() (TimeStamp, bool) { return s.ts, s.hasTS }
+
+// Attachment returns the sample attachment and a bool indicating presence.
+func (s Sample) Attachment() (ZBytes, bool) { return s.att, s.hasAtt }

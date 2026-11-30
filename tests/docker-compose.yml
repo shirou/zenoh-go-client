@@ -4,7 +4,8 @@
 # needed.
 services:
   zenohd:
-    image: eclipse/zenoh:1.0.0
+    # ZENOHD_VERSION selects the router under test (e.g. 1.9.0).
+    image: eclipse/zenoh:${ZENOHD_VERSION:-1.0.0}
     ports:
       - "7447:7447"
     command: ["--no-multicast-scouting"]

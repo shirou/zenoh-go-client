@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"fmt"
 
@@ -49,7 +50,17 @@ func DefaultAcceptConfig() AcceptConfig {
 // failure. CONNECTION_TO_SELF (peer ZID equals ours) is detected at INIT
 // SYN and surfaced as the dedicated CLOSE reason — symmetric with
 // DoHandshake.
-func DoHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResult, error) {
+//
+// ctx bounds the exchange the same way as in DoHandshake. Callers should
+// give it a deadline: otherwise a client that connects and stays silent
+// pins the accepting goroutine for as long as the connection stays open.
+func DoHandshakeResponder(ctx context.Context, link transport.Link, cfg AcceptConfig) (*HandshakeResult, error) {
+	return runHandshake(ctx, link, "handshake-responder", func() (*HandshakeResult, error) {
+		return doHandshakeResponder(link, cfg)
+	})
+}
+
+func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResult, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake-responder: local ZID must be 1..16 bytes")
 	}

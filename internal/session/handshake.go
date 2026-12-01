@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -70,7 +71,19 @@ type HandshakeResult struct {
 // Returns the negotiated parameters or an error on CLOSE / wire / version
 // failure. CONNECTION_TO_SELF (peer ZID equals ours) is detected at INIT ACK
 // and surfaced as the dedicated CLOSE reason.
-func DoHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
+//
+// A peer that accepts the connection but never answers would otherwise
+// block the ACK reads forever, so ctx bounds the whole exchange: when it
+// is cancelled or its deadline passes, the link is closed to unblock the
+// pending read and the returned error wraps ctx.Err(). The link is
+// unusable after such an abort.
+func DoHandshake(ctx context.Context, link transport.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
+	return runHandshake(ctx, link, "handshake", func() (*HandshakeResult, error) {
+		return doHandshake(link, cfg)
+	})
+}
+
+func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake: local ZID must be 1..16 bytes")
 	}
@@ -202,6 +215,28 @@ func hasQoSExt(exts []codec.Extension) bool {
 }
 
 // --- helpers ---
+
+// runHandshake runs fn while closing link if ctx ends first. The link's
+// Read/Write methods take no context, so closing it is the only way to
+// interrupt a read blocked on an unresponsive peer.
+func runHandshake(ctx context.Context, link transport.Link, errPrefix string, fn func() (*HandshakeResult, error)) (*HandshakeResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("%s: aborted: %w", errPrefix, err)
+	}
+	stop := context.AfterFunc(ctx, func() { _ = link.Close() })
+	res, err := fn()
+	// stop() fails once the close has started, which makes even a
+	// handshake that just succeeded unusable. It can also win the race
+	// after ctx is already done (Done closes before AfterFunc fires), so
+	// check ctx.Err() too rather than report success past the deadline.
+	// Either way the ctx error is the root cause of whatever read/write
+	// error fn saw.
+	if !stop() || ctx.Err() != nil {
+		_ = link.Close()
+		return nil, fmt.Errorf("%s: aborted: %w", errPrefix, ctx.Err())
+	}
+	return res, err
+}
 
 func writeTransport(link transport.Link, msg codec.Encoder) error {
 	w := codec.NewWriter(64)

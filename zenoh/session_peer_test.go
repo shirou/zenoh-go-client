@@ -10,6 +10,7 @@ import (
 
 	"go.uber.org/goleak"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -401,4 +402,65 @@ func waitForCondition(timeout time.Duration, cond func() bool) error {
 		return nil
 	}
 	return fmt.Errorf("condition not met within %s", timeout)
+}
+
+// TestPeerModeCloseWithSilentInboundClient covers a client that connects
+// to a peer's listener and never sends INIT SYN. Close must abort the
+// pending responder handshake rather than wait out the accept timeout.
+func TestPeerModeCloseWithSilentInboundClient(t *testing.T) {
+	addr := peerListenAddr(t)
+	cfg := Config{
+		Mode:            ModePeer,
+		ListenEndpoints: []string{"tcp/" + addr},
+		Scouting:        ScoutingConfig{MulticastMode: MulticastOff},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		_ = s.Close()
+		t.Fatalf("dial listener: %v", err)
+	}
+	defer conn.Close()
+	// Complete INIT so the responder is known to be inside the handshake,
+	// then withhold OPEN SYN.
+	initSyn := &wire.Init{
+		Version:     wire.ProtoVersion,
+		ZID:         wire.ZenohID{Bytes: []byte{0x5e, 0x5e, 0x5e, 0x5e}},
+		WhatAmI:     wire.WhatAmIClient,
+		HasSizeInfo: true,
+		Resolution:  wire.DefaultResolution,
+		BatchSize:   codec.MaxBatchSize,
+	}
+	w := codec.NewWriter(64)
+	if err := initSyn.EncodeTo(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := codec.EncodeStreamBatch(conn, w.Bytes()); err != nil {
+		t.Fatalf("send INIT SYN: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := codec.ReadStreamBatch(conn, make([]byte, codec.MaxBatchSize)); err != nil {
+		t.Fatalf("read INIT ACK: %v", err)
+	}
+
+	closed := make(chan struct{})
+	start := time.Now()
+	go func() {
+		_ = s.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+		if d := time.Since(start); d > 2*time.Second {
+			t.Fatalf("Close took %v with a silent inbound client", d)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close blocked on a silent inbound client")
+	}
 }

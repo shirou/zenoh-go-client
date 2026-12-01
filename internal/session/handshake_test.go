@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -136,7 +137,7 @@ func TestHandshakeHappyPath(t *testing.T) {
 	cfg := DefaultHandshakeConfig()
 	cfg.ZID = GenerateZID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := DoHandshake(clientLink, cfg)
+	res, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err != nil {
 		t.Fatalf("DoHandshake: %v", err)
 	}
@@ -179,7 +180,7 @@ func TestHandshakeBatchSizeNegotiation(t *testing.T) {
 	cfg := DefaultHandshakeConfig()
 	cfg.ZID = GenerateZID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := DoHandshake(clientLink, cfg)
+	res, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +205,7 @@ func TestHandshakeConnectionToSelf(t *testing.T) {
 	}
 	go func() { _ = peer.RunOnce(serverLink) }()
 
-	_, err := DoHandshake(clientLink, cfg)
+	_, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err == nil {
 		t.Fatal("expected CONNECTION_TO_SELF error")
 	}
@@ -228,7 +229,7 @@ func TestHandshakeExpectedZIDMismatch(t *testing.T) {
 		// Closing on return unblocks the server-side read below if the
 		// initiator bails out without sending CLOSE.
 		defer clientLink.Close()
-		_, err := DoHandshake(clientLink, cfg)
+		_, err := DoHandshake(context.Background(), clientLink, cfg)
 		errCh <- err
 	}()
 
@@ -288,7 +289,7 @@ func TestHandshakeVersionMismatch(t *testing.T) {
 	cfg := DefaultHandshakeConfig()
 	cfg.ZID = GenerateZID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	_, err := DoHandshake(clientLink, cfg)
+	_, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err == nil || !errorContains(err, "peer version") {
 		t.Errorf("expected version mismatch error, got %v", err)
 	}
@@ -308,7 +309,7 @@ func TestHandshakePeerClosedOnInit(t *testing.T) {
 	cfg := DefaultHandshakeConfig()
 	cfg.ZID = GenerateZID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	_, err := DoHandshake(clientLink, cfg)
+	_, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err == nil {
 		t.Fatal("expected CloseReasonErr")
 	}

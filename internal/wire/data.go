@@ -184,12 +184,57 @@ func AttachmentExt(id byte, b []byte) codec.Extension {
 	}
 }
 
+// Attachment returns the PUT's attachment; the slice aliases p.Extensions.
+func (p *PutBody) Attachment() ([]byte, bool) {
+	return FindAttachment(p.Extensions, PutExtIDAttachment)
+}
+
+// SetAttachment sets the PUT's attachment, replacing any existing one.
+func (p *PutBody) SetAttachment(b []byte) {
+	p.Extensions = setAttachment(p.Extensions, PutExtIDAttachment, b)
+}
+
+// Attachment returns the DEL's attachment; the slice aliases d.Extensions.
+func (d *DelBody) Attachment() ([]byte, bool) {
+	return FindAttachment(d.Extensions, DelExtIDAttachment)
+}
+
+// SetAttachment sets the DEL's attachment, replacing any existing one.
+func (d *DelBody) SetAttachment(b []byte) {
+	d.Extensions = setAttachment(d.Extensions, DelExtIDAttachment, b)
+}
+
+// Attachment returns the QUERY's attachment; the slice aliases q.Extensions.
+func (q *QueryBody) Attachment() ([]byte, bool) {
+	return FindAttachment(q.Extensions, QueryExtIDAttachment)
+}
+
+// SetAttachment sets the QUERY's attachment, replacing any existing one.
+func (q *QueryBody) SetAttachment(b []byte) {
+	q.Extensions = setAttachment(q.Extensions, QueryExtIDAttachment, b)
+}
+
+func isAttachment(e codec.Extension, id byte) bool {
+	return e.Header.ID == id && e.Header.Encoding == codec.ExtEncZBuf
+}
+
+func setAttachment(exts []codec.Extension, id byte, b []byte) []codec.Extension {
+	ext := AttachmentExt(id, b)
+	for i, e := range exts {
+		if isAttachment(e, id) {
+			exts[i] = ext
+			return exts
+		}
+	}
+	return append(exts, ext)
+}
+
 // FindAttachment returns the body of the ZBuf extension with the given ID.
 // An extension with the same ID but another encoding is skipped, as the
 // reference matches on the whole header. The returned slice aliases exts.
 func FindAttachment(exts []codec.Extension, id byte) (b []byte, ok bool) {
 	for _, e := range exts {
-		if e.Header.ID == id && e.Header.Encoding == codec.ExtEncZBuf {
+		if isAttachment(e, id) {
 			return e.ZBuf, true
 		}
 	}

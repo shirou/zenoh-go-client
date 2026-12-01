@@ -37,6 +37,27 @@ type PushSample struct {
 	HasAttachment bool
 }
 
+// PushSampleFromBody fills the body-derived fields of a PushSample (Kind,
+// Payload, Encoding, Timestamp, Attachment). ok is false for an unknown
+// body type.
+func PushSampleFromBody(body wire.PushBody) (sample PushSample, ok bool) {
+	switch b := body.(type) {
+	case *wire.PutBody:
+		sample.Kind = wire.IDDataPut
+		sample.Payload = b.Payload
+		sample.Encoding = b.Encoding
+		sample.Timestamp = b.Timestamp
+		sample.Attachment, sample.HasAttachment = b.Attachment()
+	case *wire.DelBody:
+		sample.Kind = wire.IDDataDel
+		sample.Timestamp = b.Timestamp
+		sample.Attachment, sample.HasAttachment = b.Attachment()
+	default:
+		return PushSample{}, false
+	}
+	return sample, true
+}
+
 // DeliverFn is what Session.RegisterSubscriber stores for inbound delivery.
 type DeliverFn func(PushSample)
 

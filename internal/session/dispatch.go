@@ -93,7 +93,7 @@ func (s *Session) onRequest(req *wire.Request) error {
 		if req.Body.Consolidation != nil {
 			qr.Consolidation = *req.Body.Consolidation
 		}
-		if att, ok := wire.FindAttachment(req.Body.Extensions, wire.QueryExtIDAttachment); ok {
+		if att, ok := req.Body.Attachment(); ok {
 			qr.Attachment, qr.HasAttachment = bytes.Clone(att), true
 		}
 	}
@@ -321,21 +321,11 @@ func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID) error {
 		return nil
 	}
 
-	sample := PushSample{KeyExpr: full, ParsedKeyExpr: ke, SourceZID: srcZID}
-	switch body := p.Body.(type) {
-	case *wire.PutBody:
-		sample.Kind = wire.IDDataPut
-		sample.Payload = body.Payload
-		sample.Encoding = body.Encoding
-		sample.Timestamp = body.Timestamp
-		sample.Attachment, sample.HasAttachment = wire.FindAttachment(body.Extensions, wire.PutExtIDAttachment)
-	case *wire.DelBody:
-		sample.Kind = wire.IDDataDel
-		sample.Timestamp = body.Timestamp
-		sample.Attachment, sample.HasAttachment = wire.FindAttachment(body.Extensions, wire.DelExtIDAttachment)
-	default:
+	sample, ok := PushSampleFromBody(p.Body)
+	if !ok {
 		return fmt.Errorf("dispatch PUSH: unknown body type %T", p.Body)
 	}
+	sample.KeyExpr, sample.ParsedKeyExpr, sample.SourceZID = full, ke, srcZID
 	s.dispatchPush(ke, sample)
 	return nil
 }

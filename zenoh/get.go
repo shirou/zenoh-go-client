@@ -232,7 +232,7 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 			exts = append(exts, wire.BudgetExt(opts.Budget))
 		}
 		if opts.HasAttachment {
-			body.Extensions = []codec.Extension{wire.AttachmentExt(wire.QueryExtIDAttachment, opts.Attachment.unsafeBytes())}
+			body.SetAttachment(opts.Attachment.unsafeBytes())
 		}
 		optTimeout = opts.Timeout
 	}
@@ -505,37 +505,18 @@ func runCancelWatcher(ctx context.Context, timeout time.Duration, translatorExit
 
 func buildPublicReply(raw session.InboundReply) Reply {
 	r := Reply{keyExpr: KeyExpr{inner: raw.ParsedKeyExpr}}
+	var body wire.PushBody
 	switch {
 	case raw.Put != nil:
-		r.sample = Sample{
-			keyExpr: r.keyExpr,
-			payload: NewZBytes(raw.Put.Payload),
-			kind:    SampleKindPut,
-		}
-		if raw.Put.Encoding != nil {
-			r.sample.encoding = encodingFromWire(*raw.Put.Encoding)
-			r.sample.hasEnc = true
-		}
-		if raw.Put.Timestamp != nil {
-			r.sample.ts = NewTimeStamp(raw.Put.Timestamp.NTP64, IdFromWireID(raw.Put.Timestamp.ZID))
-			r.sample.hasTS = true
-		}
-		if att, ok := wire.FindAttachment(raw.Put.Extensions, wire.PutExtIDAttachment); ok {
-			r.sample.att, r.sample.hasAtt = NewZBytes(att), true
-		}
-		r.hasSample = true
+		body = raw.Put
 	case raw.Del != nil:
-		r.sample = Sample{keyExpr: r.keyExpr, kind: SampleKindDelete}
-		if raw.Del.Timestamp != nil {
-			r.sample.ts = NewTimeStamp(raw.Del.Timestamp.NTP64, IdFromWireID(raw.Del.Timestamp.ZID))
-			r.sample.hasTS = true
-		}
-		if att, ok := wire.FindAttachment(raw.Del.Extensions, wire.DelExtIDAttachment); ok {
-			r.sample.att, r.sample.hasAtt = NewZBytes(att), true
-		}
-		r.hasSample = true
-	case raw.Err != nil:
+		body = raw.Del
+	default:
 		r.errBody = raw.Err
+		return r
 	}
+	ps, _ := session.PushSampleFromBody(body)
+	ps.ParsedKeyExpr = raw.ParsedKeyExpr
+	r.sample, r.hasSample = buildSample(ps), true
 	return r
 }

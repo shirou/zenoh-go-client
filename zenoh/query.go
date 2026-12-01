@@ -3,7 +3,6 @@ package zenoh
 import (
 	"context"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -51,15 +50,15 @@ func (q *Query) Reply(keyExpr KeyExpr, payload ZBytes, opts *QueryReplyOptions) 
 	if keyExpr.IsZero() {
 		return ErrInvalidKeyExpr
 	}
-	body := &wire.ReplyBody{
-		Inner: &wire.PutBody{
-			Payload:    payload.unsafeBytes(),
-			Encoding:   encodingFromOpts(opts),
-			Timestamp:  timestampFromOpts(opts),
-			Extensions: replyAttachmentExts(opts, wire.PutExtIDAttachment),
-		},
+	put := &wire.PutBody{
+		Payload:   payload.unsafeBytes(),
+		Encoding:  encodingFromOpts(opts),
+		Timestamp: timestampFromOpts(opts),
 	}
-	return q.sendResponse(keyExpr, body)
+	if opts != nil && opts.HasAttachment {
+		put.SetAttachment(opts.Attachment.unsafeBytes())
+	}
+	return q.sendResponse(keyExpr, &wire.ReplyBody{Inner: put})
 }
 
 // ReplyDel sends a successful RESPONSE carrying a DEL sub-message.
@@ -67,13 +66,11 @@ func (q *Query) ReplyDel(keyExpr KeyExpr, opts *QueryReplyOptions) error {
 	if keyExpr.IsZero() {
 		return ErrInvalidKeyExpr
 	}
-	body := &wire.ReplyBody{
-		Inner: &wire.DelBody{
-			Timestamp:  timestampFromOpts(opts),
-			Extensions: replyAttachmentExts(opts, wire.DelExtIDAttachment),
-		},
+	del := &wire.DelBody{Timestamp: timestampFromOpts(opts)}
+	if opts != nil && opts.HasAttachment {
+		del.SetAttachment(opts.Attachment.unsafeBytes())
 	}
-	return q.sendResponse(keyExpr, body)
+	return q.sendResponse(keyExpr, &wire.ReplyBody{Inner: del})
 }
 
 // ReplyErr sends an error RESPONSE with the given payload.
@@ -110,13 +107,6 @@ func (s *Session) sendResponseFinal(requestID uint32) error {
 	// after the handler returns, no caller ctx.
 	rf := &wire.ResponseFinal{RequestID: requestID}
 	return s.enqueueNetwork(context.Background(), rf, wire.QoSPriorityData, true, false)
-}
-
-func replyAttachmentExts(opts *QueryReplyOptions, id byte) []codec.Extension {
-	if opts == nil || !opts.HasAttachment {
-		return nil
-	}
-	return []codec.Extension{wire.AttachmentExt(id, opts.Attachment.unsafeBytes())}
 }
 
 func encodingFromOpts(opts *QueryReplyOptions) *wire.Encoding {

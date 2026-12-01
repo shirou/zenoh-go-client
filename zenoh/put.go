@@ -51,11 +51,14 @@ func (s *Session) PutWithContext(ctx context.Context, keyExpr KeyExpr, payload Z
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.enqueuePush(ctx, keyExpr, &wire.PutBody{
-		Payload:    payload.unsafeBytes(),
-		Encoding:   resolveEncoding(opts),
-		Extensions: attachmentExts(opts, wire.PutExtIDAttachment),
-	}, opts)
+	body := &wire.PutBody{
+		Payload:  payload.unsafeBytes(),
+		Encoding: resolveEncoding(opts),
+	}
+	if opts != nil && opts.HasAttachment {
+		body.SetAttachment(opts.Attachment.unsafeBytes())
+	}
+	return s.enqueuePush(ctx, keyExpr, body, opts)
 }
 
 // Delete emits a DEL sample on keyExpr. Equivalent to
@@ -75,9 +78,11 @@ func (s *Session) DeleteWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.enqueuePush(ctx, keyExpr, &wire.DelBody{
-		Extensions: attachmentExts(opts, wire.DelExtIDAttachment),
-	}, opts)
+	body := &wire.DelBody{}
+	if opts != nil && opts.HasAttachment {
+		body.SetAttachment(opts.Attachment.unsafeBytes())
+	}
+	return s.enqueuePush(ctx, keyExpr, body, opts)
 }
 
 func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.PushBody, opts *PutOptions) error {
@@ -105,25 +110,13 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 // wire side carries and feeds it to the inner session's local
 // subscriber registry.
 func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody) {
-	sample := session.PushSample{
-		KeyExpr:       keyExpr.String(),
-		ParsedKeyExpr: keyExpr.internalKeyExpr(),
-		SourceZID:     s.zid.ToWireID(),
-	}
-	switch b := body.(type) {
-	case *wire.PutBody:
-		sample.Kind = wire.IDDataPut
-		sample.Payload = b.Payload
-		sample.Encoding = b.Encoding
-		sample.Timestamp = b.Timestamp
-		sample.Attachment, sample.HasAttachment = wire.FindAttachment(b.Extensions, wire.PutExtIDAttachment)
-	case *wire.DelBody:
-		sample.Kind = wire.IDDataDel
-		sample.Timestamp = b.Timestamp
-		sample.Attachment, sample.HasAttachment = wire.FindAttachment(b.Extensions, wire.DelExtIDAttachment)
-	default:
+	sample, ok := session.PushSampleFromBody(body)
+	if !ok {
 		return
 	}
+	sample.KeyExpr = keyExpr.String()
+	sample.ParsedKeyExpr = keyExpr.internalKeyExpr()
+	sample.SourceZID = s.zid.ToWireID()
 	s.inner.DispatchLocalPush(keyExpr.internalKeyExpr(), sample)
 }
 
@@ -335,13 +328,6 @@ func resolveEncoding(opts *PutOptions) *wire.Encoding {
 	}
 	w := opts.Encoding.toWire()
 	return &w
-}
-
-func attachmentExts(opts *PutOptions, id byte) []codec.Extension {
-	if opts == nil || !opts.HasAttachment {
-		return nil
-	}
-	return []codec.Extension{wire.AttachmentExt(id, opts.Attachment.unsafeBytes())}
 }
 
 // pushQoS derives (priority, reliable, express) from PutOptions.

@@ -6,22 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
-)
 
-// closedPortAddr returns a "host:port" that is guaranteed to refuse
-// connections by opening a listener on an ephemeral port and closing it
-// immediately; the kernel holds the port in TIME_WAIT / closed state so
-// connect returns ECONNREFUSED without the long TCP connect timeout.
-func closedPortAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
-	return addr
-}
+	"github.com/shirou/zenoh-go-client/internal/testutil"
+)
 
 func TestDialFirstPicksFirstReachable(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -43,7 +30,7 @@ func TestDialFirstPicksFirstReachable(t *testing.T) {
 	defer cancel()
 
 	eps := []string{
-		"tcp/" + closedPortAddr(t), // refuses immediately
+		"tcp/" + testutil.RefusedTCPAddr(t), // refuses immediately
 		"tcp/" + ln.Addr().String(),
 	}
 	link, err := DialFirst(ctx, eps)
@@ -59,7 +46,7 @@ func TestDialFirstPicksFirstReachable(t *testing.T) {
 func TestDialFirstAllFail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err := DialFirst(ctx, []string{"tcp/" + closedPortAddr(t), "tcp/" + closedPortAddr(t)})
+	_, err := DialFirst(ctx, []string{"tcp/" + testutil.RefusedTCPAddr(t), "tcp/" + testutil.RefusedTCPAddr(t)})
 	if err == nil {
 		t.Fatal("expected failure")
 	}

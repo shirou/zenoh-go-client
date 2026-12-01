@@ -12,6 +12,7 @@ import (
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -1519,18 +1520,12 @@ func TestLivelinessGetYieldsRepliesUntilFinal(t *testing.T) {
 }
 
 func TestOpenFailsOnClosedEndpoint(t *testing.T) {
-	// Pick an ephemeral port, close immediately → dial will refuse.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := ln.Addr().String()
-	ln.Close()
+	addr := testutil.RefusedTCPAddr(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cfg := NewConfig().WithEndpoint("tcp/" + addr)
-	_, err = Open(ctx, cfg)
+	_, err := Open(ctx, cfg)
 	if err == nil {
 		t.Fatal("expected dial failure")
 	}

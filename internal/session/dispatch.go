@@ -135,8 +135,7 @@ func (s *Session) onResponse(res *wire.Response) error {
 }
 
 // clonePutBody deep-copies the payload (which aliases the reader buffer)
-// plus any Timestamp / Encoding pointers and the extension chain (which
-// holds the attachment).
+// and the other reference fields.
 func clonePutBody(p *wire.PutBody) *wire.PutBody {
 	return &wire.PutBody{
 		Payload:    bytes.Clone(p.Payload),

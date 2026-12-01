@@ -40,7 +40,6 @@ func requireGoAttachment(t *testing.T, att zenoh.ZBytes, ok bool, want string) {
 	}
 }
 
-// TestGoPutAttachmentPySub covers PUT (ext 0x3) and DEL (ext 0x2).
 func TestGoPutAttachmentPySub(t *testing.T) {
 	requireZenohd(t)
 	const key = "interop/att/go2py"
@@ -116,8 +115,6 @@ func TestPyPutAttachmentGoSub(t *testing.T) {
 	pub.waitFor(t, doneMarker, ioTimeout)
 }
 
-// TestPyDeleteAttachmentGoSub covers decoding DEL (ext 0x2) sent by the
-// reference implementation.
 func TestPyDeleteAttachmentGoSub(t *testing.T) {
 	requireZenohd(t)
 	const key = "interop/att/py2go/del"
@@ -159,9 +156,8 @@ func TestPyDeleteAttachmentGoSub(t *testing.T) {
 	pub.waitFor(t, doneMarker, ioTimeout)
 }
 
-// TestGoGetAttachmentPyQueryable covers the QUERY attachment (ext 0x5)
-// and the reply's PUT (ext 0x3) and DEL (ext 0x2) attachments. Each reply
-// kind gets its own key: the default consolidation keeps one reply per key.
+// Each reply kind gets its own key: the default consolidation keeps one
+// reply per key.
 func TestGoGetAttachmentPyQueryable(t *testing.T) {
 	requireZenohd(t)
 	for _, tc := range []struct {

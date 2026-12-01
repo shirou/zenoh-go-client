@@ -213,8 +213,6 @@ func TestHandshakeConnectionToSelf(t *testing.T) {
 	}
 }
 
-// A scouted dial pins the ZID from the HELLO; a responder presenting a
-// different ZID must be rejected with CLOSE INVALID before OPEN.
 func TestHandshakeExpectedZIDMismatch(t *testing.T) {
 	clientLink, serverLink := newPipeLinks()
 	defer clientLink.Close()
@@ -250,7 +248,6 @@ func TestHandshakeExpectedZIDMismatch(t *testing.T) {
 		t.Fatalf("write INIT ACK: %v", err)
 	}
 
-	// The initiator must answer the INIT ACK with CLOSE INVALID, not OPEN SYN.
 	cl, err := readTransportMsg[*wire.Close](serverLink, wire.IDTransportClose, wire.DecodeClose)
 	if err != nil {
 		t.Fatalf("expected CLOSE after INIT ACK: %v", err)

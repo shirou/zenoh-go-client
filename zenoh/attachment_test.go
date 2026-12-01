@@ -23,8 +23,6 @@ func openMockSession(t *testing.T) (*mockRouter, *Session) {
 	return router, sess
 }
 
-// requireAttachmentExt checks that exts carries exactly the attachment
-// extension the reference expects: the given ID, ZBuf, M=0, body want.
 func requireAttachmentExt(t *testing.T, exts []codec.Extension, id byte, want string) {
 	t.Helper()
 	ext := codec.FindExt(exts, id)
@@ -76,7 +74,6 @@ func TestPutAndDeleteSendAttachment(t *testing.T) {
 	}
 	requireAttachmentExt(t, p.exts, wire.DelExtIDAttachment, "del-att")
 
-	// Without HasAttachment the extension is omitted entirely.
 	if err := sess.Put(ke, NewZBytesFromString("v"), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +135,6 @@ func TestSubscriberReceivesAttachment(t *testing.T) {
 			Extensions: []codec.Extension{wire.AttachmentExt(wire.PutExtIDAttachment, []byte("remote-att"))},
 		},
 	})
-	// A PUSH without attachment must not report one.
 	router.injectPush(t, "demo/b", "y")
 	router.inject(t, &wire.Push{
 		KeyExpr: wire.WireExpr{Suffix: "demo/c"},
@@ -371,7 +367,6 @@ func TestQueryableReadsAttachmentAndRepliesWithOne(t *testing.T) {
 		}
 	}
 
-	// A query without attachment must not report one.
 	router.injectRequest(t, 8, "demo/ping", "")
 	select {
 	case a := <-gotAtt:

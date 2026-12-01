@@ -337,8 +337,6 @@ func resolveEncoding(opts *PutOptions) *wire.Encoding {
 	return &w
 }
 
-// attachmentExts returns the extension chain carrying opts' attachment
-// under the given ID, or nil when no attachment is set.
 func attachmentExts(opts *PutOptions, id byte) []codec.Extension {
 	if opts == nil || !opts.HasAttachment {
 		return nil

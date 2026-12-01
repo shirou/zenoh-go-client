@@ -21,11 +21,9 @@ type HandshakeConfig struct {
 	EnableQoS      bool // include QoS Unit ext in INIT SYN
 	MaxMessageSize int  // cap for FRAGMENT reassembly
 	// ExpectedZID, when non-empty, is the ZID the responder must present in
-	// its INIT ACK. Dials driven by a scouted HELLO set it to the HELLO's
-	// ZID so a locator that now answers with a different node is rejected
-	// (CLOSE INVALID) instead of being installed under the wrong identity.
-	// This guards against stale or reused locators only; it is not peer
-	// authentication, since HELLO and INIT ACK ZIDs are both unauthenticated.
+	// its INIT ACK. This guards against stale or reused locators only; it is
+	// not peer authentication, since HELLO and INIT ACK ZIDs are both
+	// unauthenticated.
 	ExpectedZID wire.ZenohID
 }
 
@@ -71,9 +69,7 @@ type HandshakeResult struct {
 //
 // Returns the negotiated parameters or an error on CLOSE / wire / version
 // failure. CONNECTION_TO_SELF (peer ZID equals ours) is detected at INIT ACK
-// and surfaced as the dedicated CLOSE reason. A non-empty cfg.ExpectedZID
-// that the INIT ACK does not match is likewise rejected there, with CLOSE
-// INVALID.
+// and surfaced as the dedicated CLOSE reason.
 func DoHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake: local ZID must be 1..16 bytes")

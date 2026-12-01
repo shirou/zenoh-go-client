@@ -213,6 +213,56 @@ func TestHandshakeConnectionToSelf(t *testing.T) {
 	}
 }
 
+// A scouted dial pins the ZID from the HELLO; a responder presenting a
+// different ZID must be rejected with CLOSE INVALID before OPEN.
+func TestHandshakeExpectedZIDMismatch(t *testing.T) {
+	clientLink, serverLink := newPipeLinks()
+	defer clientLink.Close()
+	defer serverLink.Close()
+
+	cfg := DefaultHandshakeConfig()
+	cfg.ZID = GenerateZID()
+	cfg.WhatAmI = wire.WhatAmIPeer
+	cfg.ExpectedZID = wire.ZenohID{Bytes: []byte{0x01, 0x02}}
+
+	errCh := make(chan error, 1)
+	go func() {
+		// Closing on return unblocks the server-side read below if the
+		// initiator bails out without sending CLOSE.
+		defer clientLink.Close()
+		_, err := DoHandshake(clientLink, cfg)
+		errCh <- err
+	}()
+
+	if _, err := readTransportMsg[*wire.Init](serverLink, wire.IDTransportInit, wire.DecodeInit); err != nil {
+		t.Fatalf("read INIT SYN: %v", err)
+	}
+	if err := writeTransport(serverLink, &wire.Init{
+		Ack:         true,
+		Version:     wire.ProtoVersion,
+		ZID:         wire.ZenohID{Bytes: []byte{0xAA, 0xBB}},
+		WhatAmI:     wire.WhatAmIPeer,
+		HasSizeInfo: true,
+		BatchSize:   1024,
+		Resolution:  wire.DefaultResolution,
+		Cookie:      []byte{0, 0},
+	}); err != nil {
+		t.Fatalf("write INIT ACK: %v", err)
+	}
+
+	// The initiator must answer the INIT ACK with CLOSE INVALID, not OPEN SYN.
+	cl, err := readTransportMsg[*wire.Close](serverLink, wire.IDTransportClose, wire.DecodeClose)
+	if err != nil {
+		t.Fatalf("expected CLOSE after INIT ACK: %v", err)
+	}
+	if cl.Reason != CloseReasonInvalid {
+		t.Errorf("CLOSE reason = %#x, want %#x", cl.Reason, CloseReasonInvalid)
+	}
+	if err := <-errCh; err == nil || !errorContains(err, "peer ZID") {
+		t.Errorf("expected ZID mismatch error, got %v", err)
+	}
+}
+
 func TestHandshakeVersionMismatch(t *testing.T) {
 	clientLink, serverLink := newPipeLinks()
 	defer clientLink.Close()

@@ -9,6 +9,9 @@ import (
 	"time"
 
 	"go.uber.org/goleak"
+
+	"github.com/shirou/zenoh-go-client/internal/scout"
+	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // peerListenAddr binds a tcp/127.0.0.1:0 socket, reads the resolved port
@@ -324,6 +327,55 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("subscriber on B did not receive A's Put")
+	}
+}
+
+// TestScoutedDialRejectsZIDMismatch drives dialDiscoveredPeer with a
+// HELLO whose locator now belongs to a different node: the dial must be
+// refused instead of installing that node under the HELLO's ZID. A HELLO
+// carrying the listener's real ZID must still connect.
+func TestScoutedDialRejectsZIDMismatch(t *testing.T) {
+	addrB := peerListenAddr(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	noScout := ScoutingConfig{MulticastMode: MulticastOff}
+	sB, err := Open(ctx, Config{
+		Mode:            ModePeer,
+		ZID:             "0b0b0b0b0b0b0b0b",
+		ListenEndpoints: []string{"tcp/" + addrB},
+		Scouting:        noScout,
+	})
+	if err != nil {
+		t.Fatalf("Open(B): %v", err)
+	}
+	defer sB.Close()
+	sA, err := Open(ctx, Config{
+		Mode:            ModePeer,
+		ZID:             "0a0a0a0a0a0a0a0a",
+		ListenEndpoints: []string{"tcp/" + peerListenAddr(t)},
+		Scouting:        noScout,
+	})
+	if err != nil {
+		t.Fatalf("Open(A): %v", err)
+	}
+	defer sA.Close()
+
+	stale := scout.Hello{
+		WhatAmI:  wire.WhatAmIPeer,
+		ZID:      wire.ZenohID{Bytes: []byte{0x0e, 0x0e}},
+		Locators: []string{"tcp/" + addrB},
+	}
+	sA.dialDiscoveredPeer(stale)
+	if n := countRuntimes(sA); n != 0 {
+		t.Fatalf("stale HELLO installed %d runtime(s), want 0", n)
+	}
+
+	fresh := stale
+	fresh.ZID = sB.ZId().ToWireID()
+	sA.dialDiscoveredPeer(fresh)
+	if !hasPeerZID(sA, sB.ZId()) {
+		t.Fatalf("HELLO with the listener's ZID did not connect")
 	}
 }
 

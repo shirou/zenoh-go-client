@@ -77,7 +77,16 @@ func runLargePayloadRoundTrip(t *testing.T, size int) {
 		payload[i] = byte(i*1103515245 + 12345)
 	}
 
-	if err := pubSession.Put(ke, zenoh.NewZBytes(payload), nil); err != nil {
+	// Block, not the default Drop: zenohd gives a droppable multi-fragment
+	// message only `max_wait_before_drop_fragments` (under
+	// `transport.link.tx.queue.congestion_control.drop`, 50 ms by default)
+	// to clear the subscriber-side TX queue, so newer routers legitimately
+	// discard a multi-MiB Drop put before it reaches the subscriber.
+	putOpts := &zenoh.PutOptions{
+		CongestionControl: zenoh.CongestionControlBlock,
+		HasCongestion:     true,
+	}
+	if err := pubSession.Put(ke, zenoh.NewZBytes(payload), putOpts); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 

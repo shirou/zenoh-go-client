@@ -11,6 +11,7 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/transport"
+	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // openPeer brings up listeners and outbound dial loops in peer mode.
@@ -212,7 +213,7 @@ func (s *Session) dialDiscoveredPeer(h scout.Hello) {
 			return
 		}
 		ctx, cancel := s.dialContext(time.Duration(s.backoff.MaxMs) * time.Millisecond)
-		_, err := s.dialOneAndRun(ctx, ep)
+		_, err := s.dialOneAndRun(ctx, ep, h.ZID)
 		cancel()
 		if err == nil {
 			return
@@ -301,7 +302,7 @@ func (s *Session) runOutboundLoop(endpoint string) {
 		default:
 		}
 		attemptCtx, cancel := s.dialContext(time.Duration(s.backoff.MaxMs) * time.Millisecond)
-		rt, err := s.dialOneAndRun(attemptCtx, endpoint)
+		rt, err := s.dialOneAndRun(attemptCtx, endpoint, wire.ZenohID{})
 		cancel()
 		if err != nil {
 			s.inner.Logger().Debug("outbound dial failed", "endpoint", endpoint, "err", err)
@@ -328,8 +329,10 @@ func (s *Session) runOutboundLoop(endpoint string) {
 }
 
 // dialOneAndRun dials a single endpoint, runs the initiator handshake,
-// and installs the runtime via the tiebreak-aware path.
-func (s *Session) dialOneAndRun(ctx context.Context, endpoint string) (*session.Runtime, error) {
+// and installs the runtime via the tiebreak-aware path. A non-empty
+// expectedZID (from a scouted HELLO) makes the handshake reject a
+// responder presenting any other ZID.
+func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZID wire.ZenohID) (*session.Runtime, error) {
 	link, err := session.DialOne(ctx, endpoint)
 	if err != nil {
 		return nil, err
@@ -341,6 +344,7 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string) (*session.
 	hcfg := session.DefaultHandshakeConfig()
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
+	hcfg.ExpectedZID = expectedZID
 	result, err := session.DoHandshake(link, hcfg)
 	if err != nil {
 		_ = link.Close()

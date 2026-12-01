@@ -330,10 +330,6 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 	}
 }
 
-// TestScoutedDialRejectsZIDMismatch drives dialDiscoveredPeer with a
-// HELLO whose locator now belongs to a different node: the dial must be
-// refused instead of installing that node under the HELLO's ZID. A HELLO
-// carrying the listener's real ZID must still connect.
 func TestScoutedDialRejectsZIDMismatch(t *testing.T) {
 	addrB := peerListenAddr(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

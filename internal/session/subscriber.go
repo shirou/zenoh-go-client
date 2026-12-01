@@ -32,8 +32,7 @@ type PushSample struct {
 	Encoding      *wire.Encoding
 	Timestamp     *wire.Timestamp
 	SourceZID     wire.ZenohID
-	// Attachment aliases the reader buffer like Payload. HasAttachment
-	// distinguishes an empty attachment from none.
+	// Attachment aliases the reader buffer like Payload.
 	Attachment    []byte
 	HasAttachment bool
 }

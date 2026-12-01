@@ -329,9 +329,7 @@ func (s *Session) runOutboundLoop(endpoint string) {
 }
 
 // dialOneAndRun dials a single endpoint, runs the initiator handshake,
-// and installs the runtime via the tiebreak-aware path. A non-empty
-// expectedZID (from a scouted HELLO) makes the handshake reject a
-// responder presenting any other ZID.
+// and installs the runtime via the tiebreak-aware path.
 func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZID wire.ZenohID) (*session.Runtime, error) {
 	link, err := session.DialOne(ctx, endpoint)
 	if err != nil {

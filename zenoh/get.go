@@ -139,7 +139,6 @@ type GetOptions struct {
 
 	// Attachment is user metadata sent with the query (e.g. a W3C
 	// traceparent); the queryable reads it with Query.Attachment.
-	// HasAttachment=false omits it.
 	Attachment    ZBytes
 	HasAttachment bool
 

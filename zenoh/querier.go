@@ -35,9 +35,8 @@ type QuerierGetOptions struct {
 	Timeout          time.Duration
 	Budget           uint32
 	Buffer           int
-	// Attachment is sent with this Get only; see GetOptions.Attachment.
-	Attachment    ZBytes
-	HasAttachment bool
+	Attachment       ZBytes
+	HasAttachment    bool
 }
 
 // Querier is a handle that expresses a long-lived interest in a set of

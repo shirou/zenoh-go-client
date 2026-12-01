@@ -38,8 +38,7 @@ type QueryReplyOptions struct {
 	HasEncoding  bool
 	TimeStamp    TimeStamp
 	HasTimeStamp bool
-	// Attachment is sent with the reply sample; the querier reads it with
-	// Sample.Attachment on the Reply. HasAttachment=false omits it.
+	// The querier reads Attachment with Sample.Attachment on the Reply.
 	Attachment    ZBytes
 	HasAttachment bool
 }

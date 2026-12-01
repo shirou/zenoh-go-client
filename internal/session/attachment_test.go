@@ -101,8 +101,6 @@ func TestOnResponseCopiesAttachment(t *testing.T) {
 	}
 }
 
-// An extension sharing the attachment's ID but not ZBuf-encoded is an
-// unknown extension; it must not hide the attachment that follows it.
 func TestFindAttachmentSkipsSameIDOtherEncoding(t *testing.T) {
 	exts := []codec.Extension{
 		{Header: codec.ExtHeader{ID: wire.QueryExtIDAttachment, Encoding: codec.ExtEncUnit}},

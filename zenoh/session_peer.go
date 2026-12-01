@@ -279,7 +279,12 @@ func (s *Session) handleAccepted(link transport.Link) {
 		_ = link.Close()
 		return
 	}
-	result, err := session.DoHandshakeResponder(link, cfg)
+	// Without a bound, a client that connects and never sends INIT SYN
+	// would keep this goroutine (and therefore Close, which waits for
+	// peerWG) blocked indefinitely.
+	ctx, cancel := s.dialContext(handshakeTimeout)
+	result, err := session.DoHandshakeResponder(ctx, link, cfg)
+	cancel()
 	if err != nil {
 		s.inner.Logger().Debug("responder handshake failed", "err", err)
 		_ = link.Close()
@@ -329,7 +334,8 @@ func (s *Session) runOutboundLoop(endpoint string) {
 }
 
 // dialOneAndRun dials a single endpoint, runs the initiator handshake,
-// and installs the runtime via the tiebreak-aware path.
+// and installs the runtime via the tiebreak-aware path. ctx bounds the
+// dial only; the handshake gets its own budget (see runInitiatorHandshake).
 func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZID wire.ZenohID) (*session.Runtime, error) {
 	link, err := session.DialOne(ctx, endpoint)
 	if err != nil {
@@ -343,7 +349,7 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	hcfg.ExpectedZID = expectedZID
-	result, err := session.DoHandshake(link, hcfg)
+	result, err := s.runInitiatorHandshake(ctx, true, link, hcfg)
 	if err != nil {
 		_ = link.Close()
 		return nil, fmt.Errorf("handshake: %w", err)

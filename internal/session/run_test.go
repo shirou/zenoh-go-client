@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -93,7 +94,7 @@ func TestSessionRunHandshakeAndKeepalive(t *testing.T) {
 	cfg.ZID = GenerateZID()
 	cfg.WhatAmI = wire.WhatAmIClient
 	cfg.LeaseMillis = 400
-	res, err := DoHandshake(clientLink, cfg)
+	res, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +155,7 @@ func TestSessionRunPeerCloseTriggersShutdown(t *testing.T) {
 	cfg := DefaultHandshakeConfig()
 	cfg.ZID = GenerateZID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := DoHandshake(clientLink, cfg)
+	res, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +207,7 @@ func TestSessionRunLinkDropTriggersShutdown(t *testing.T) {
 	cfg := DefaultHandshakeConfig()
 	cfg.ZID = GenerateZID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := DoHandshake(clientLink, cfg)
+	res, err := DoHandshake(context.Background(), clientLink, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

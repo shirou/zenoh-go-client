@@ -76,7 +76,8 @@ type Session struct {
 	livelinessSubsReplay map[uint32]livelinessSubReplayState
 
 	// userCtx is a context derived from UserCloseCh, lazily built and
-	// cached. Used by dialContext to cancel in-flight dials on Close.
+	// cached. Used by dialContext to cancel in-flight dials and
+	// handshakes on Close.
 	userCtxOnce sync.Once
 	userCtx     context.Context
 
@@ -104,6 +105,9 @@ type Session struct {
 // INIT/OPEN handshake, and starts the session's goroutines. The returned
 // Session remains usable across subsequent link failures — the reconnect
 // orchestrator restores declared entities automatically.
+//
+// ctx bounds both the dial and the handshake, so a router that accepts the
+// TCP connection but never answers makes Open fail once ctx is done.
 //
 // In peer mode (cfg.Mode == ModePeer) Open additionally binds every
 // listen endpoint and starts an outbound dial loop per connect endpoint,
@@ -159,7 +163,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		return s, nil
 	}
 
-	rt, err := s.dialAndRun(ctx)
+	rt, err := s.dialAndRun(ctx, false)
 	if err != nil {
 		_ = inner.Close()
 		return nil, err
@@ -293,7 +297,12 @@ func (s *Session) peerIDsByRole(role wire.WhatAmI) []Id {
 
 // dialAndRun dials, handshakes, and starts a fresh Runtime. Used both for
 // Open and for each reconnect attempt.
-func (s *Session) dialAndRun(ctx context.Context) (*session.Runtime, error) {
+//
+// With ownHandshakeBudget false, ctx bounds the handshake too, so Open's
+// caller-owned deadline covers the whole call. Reconnect attempts pass
+// true so the dial window does not cut the handshake short (see
+// runInitiatorHandshake).
+func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*session.Runtime, error) {
 	link, err := session.DialFirst(ctx, s.cfg.Endpoints)
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
@@ -305,7 +314,7 @@ func (s *Session) dialAndRun(ctx context.Context) (*session.Runtime, error) {
 	hcfg := session.DefaultHandshakeConfig()
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
-	result, err := session.DoHandshake(link, hcfg)
+	result, err := s.runInitiatorHandshake(ctx, ownHandshakeBudget, link, hcfg)
 	if err != nil {
 		link.Close()
 		return nil, fmt.Errorf("handshake: %w", err)
@@ -380,9 +389,10 @@ func (s *Session) reconnectWithBackoff() (*session.Runtime, bool) {
 
 		// Each dial attempt is bounded by the backoff MaxMs window AND
 		// cancelled immediately if the user calls Close — otherwise a
-		// blocking dial could delay shutdown up to MaxMs.
+		// blocking dial could delay shutdown up to MaxMs. The handshake
+		// gets its own budget so a small ReconnectMax cannot starve it.
 		attemptCtx, cancel := s.dialContext(time.Duration(s.backoff.MaxMs) * time.Millisecond)
-		rt, err := s.dialAndRun(attemptCtx)
+		rt, err := s.dialAndRun(attemptCtx, true)
 		cancel()
 		if err == nil {
 			return rt, true
@@ -398,9 +408,31 @@ func (s *Session) reconnectWithBackoff() (*session.Runtime, bool) {
 	}
 }
 
+// handshakeTimeout bounds an INIT/OPEN handshake that has no caller-owned
+// deadline: the responder side on accepted links, and the initiator side
+// of background dial attempts. Matches zenoh-rust's default
+// transport.unicast.accept_timeout.
+const handshakeTimeout = 10 * time.Second
+
+// runInitiatorHandshake runs the initiator handshake on link. With
+// ownBudget false it is bounded by ctx; with ownBudget true it instead
+// gets a fresh handshakeTimeout budget that is also cancelled on Close.
+// Background dial loops bound the dial by the backoff window, which can
+// be far shorter than a slow link's handshake round trips, so they use
+// the separate budget.
+func (s *Session) runInitiatorHandshake(ctx context.Context, ownBudget bool, link transport.Link, cfg session.HandshakeConfig) (*session.HandshakeResult, error) {
+	if ownBudget {
+		var cancel context.CancelFunc
+		ctx, cancel = s.dialContext(handshakeTimeout)
+		defer cancel()
+	}
+	return session.DoHandshake(ctx, link, cfg)
+}
+
 // dialContext returns a context bounded by timeout and cancelled on user
-// Close. The returned cancel must be called on success to release the
-// AfterFunc watcher.
+// Close. It bounds outbound dial attempts and handshakes on either side
+// alike. The returned cancel must be called on success to
+// release the AfterFunc watcher.
 func (s *Session) dialContext(timeout time.Duration) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	// context.AfterFunc fires cancel when userCloseCtx is Done OR

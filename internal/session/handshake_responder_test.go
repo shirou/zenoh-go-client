@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"testing"
@@ -34,11 +35,11 @@ func TestDoHandshakeResponderRoundtrip(t *testing.T) {
 	respCh := make(chan pair, 1)
 
 	go func() {
-		r, err := DoHandshake(initiator, initCfg)
+		r, err := DoHandshake(context.Background(), initiator, initCfg)
 		initCh <- pair{r, err}
 	}()
 	go func() {
-		r, err := DoHandshakeResponder(responder, respCfg)
+		r, err := DoHandshakeResponder(context.Background(), responder, respCfg)
 		respCh <- pair{r, err}
 	}()
 
@@ -111,11 +112,11 @@ func TestDoHandshakeResponderConnectionToSelf(t *testing.T) {
 
 	respCh := make(chan error, 1)
 	go func() {
-		_, err := DoHandshakeResponder(responder, respCfg)
+		_, err := DoHandshakeResponder(context.Background(), responder, respCfg)
 		respCh <- err
 	}()
 	// Initiator will detect the same condition on its INIT ACK; ignore that.
-	go func() { _, _ = DoHandshake(initiator, initCfg) }()
+	go func() { _, _ = DoHandshake(context.Background(), initiator, initCfg) }()
 
 	select {
 	case err := <-respCh:
@@ -143,7 +144,7 @@ func TestDoHandshakeResponderCookieMismatch(t *testing.T) {
 
 	respCh := make(chan error, 1)
 	go func() {
-		_, err := DoHandshakeResponder(responder, respCfg)
+		_, err := DoHandshakeResponder(context.Background(), responder, respCfg)
 		respCh <- err
 	}()
 

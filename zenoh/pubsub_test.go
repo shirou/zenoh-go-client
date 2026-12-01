@@ -3,10 +3,12 @@ package zenoh
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +38,14 @@ type mockRouter struct {
 	pushes     chan inboundPush // best-effort: dropped when full
 	injectCh   chan []byte      // framed network-msg bytes to send (wrapped in FRAME)
 	closed     chan struct{}
+	// initAckDelay, when non-zero, stalls each handshake before INIT ACK
+	// to model a slow or unresponsive link. Close cuts the stall short.
+	initAckDelay atomic.Int64 // time.Duration
+	// initSynSeen receives a token each time a handshake has read INIT
+	// SYN (best-effort: dropped when full).
+	initSynSeen chan struct{}
+	stop        chan struct{}
+	stopOnce    sync.Once
 }
 
 // setConn swaps in a freshly-accepted connection.
@@ -110,18 +120,20 @@ func newMockRouter(t *testing.T) *mockRouter {
 		t.Fatal(err)
 	}
 	m := &mockRouter{
-		t:          t,
-		ln:         ln,
-		declared:   make(chan declaredSubscriber, 8),
-		declaredQ:  make(chan declaredQueryable, 8),
-		declaredT:  make(chan declaredToken, 8),
-		undeclared: make(chan undeclaredEntity, 8),
-		interests:  make(chan observedInterest, 8),
-		requests:   make(chan inboundRequest, 8),
-		responses:  make(chan inboundResponse, 8),
-		pushes:     make(chan inboundPush, 16),
-		injectCh:   make(chan []byte, 8),
-		closed:     make(chan struct{}),
+		t:           t,
+		ln:          ln,
+		declared:    make(chan declaredSubscriber, 8),
+		declaredQ:   make(chan declaredQueryable, 8),
+		declaredT:   make(chan declaredToken, 8),
+		undeclared:  make(chan undeclaredEntity, 8),
+		interests:   make(chan observedInterest, 8),
+		requests:    make(chan inboundRequest, 8),
+		responses:   make(chan inboundResponse, 8),
+		pushes:      make(chan inboundPush, 16),
+		injectCh:    make(chan []byte, 8),
+		closed:      make(chan struct{}),
+		initSynSeen: make(chan struct{}, 8),
+		stop:        make(chan struct{}),
 	}
 	go m.serve()
 	return m
@@ -130,6 +142,7 @@ func newMockRouter(t *testing.T) *mockRouter {
 func (m *mockRouter) Addr() string { return m.ln.Addr().String() }
 
 func (m *mockRouter) Close() {
+	m.stopOnce.Do(func() { close(m.stop) })
 	select {
 	case <-m.closed:
 		return
@@ -152,6 +165,14 @@ func (m *mockRouter) serve() {
 
 		// --- Handshake as responder ---
 		if err := m.handshake(conn); err != nil {
+			select {
+			case <-m.stop:
+				// Close aborted the handshake, possibly after the test
+				// returned, when t.Logf is no longer allowed.
+				conn.Close()
+				return
+			default:
+			}
 			m.t.Logf("mockRouter handshake: %v", err)
 			conn.Close()
 			continue
@@ -202,7 +223,19 @@ func (m *mockRouter) handshake(conn net.Conn) error {
 		return err
 	}
 
+	select {
+	case m.initSynSeen <- struct{}{}:
+	default:
+	}
+
 	// INIT ACK
+	if d := time.Duration(m.initAckDelay.Load()); d > 0 {
+		select {
+		case <-time.After(d):
+		case <-m.stop:
+			return errors.New("router closed during stalled handshake")
+		}
+	}
 	cookie := make([]byte, 8)
 	_, _ = rand.Read(cookie)
 	initAck := &wire.Init{
@@ -1531,5 +1564,134 @@ func TestOpenFailsOnClosedEndpoint(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "dial") {
 		t.Errorf("expected dial error mention, got %v", err)
+	}
+}
+
+// TestOpenHonoursContextDuringHandshake covers a router that accepts the
+// TCP connection but never answers INIT SYN: Open must return once ctx
+// expires instead of blocking in the handshake read.
+func TestOpenHonoursContextDuringHandshake(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	accepted := make(chan net.Conn, 1)
+	gotInitSyn := make(chan struct{})
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		accepted <- c
+		buf := make([]byte, codec.MaxBatchSize)
+		if _, err := codec.ReadStreamBatch(c, buf); err == nil {
+			close(gotInitSyn)
+		}
+	}()
+	defer func() {
+		select {
+		case c := <-accepted:
+			c.Close()
+		default:
+		}
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := Open(ctx, NewConfig().WithEndpoint("tcp/"+ln.Addr().String()))
+		errCh <- err
+	}()
+	select {
+	case err = <-errCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Open did not return after a 200ms deadline")
+	}
+	if err == nil {
+		t.Fatal("expected handshake failure")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want context.DeadlineExceeded", err)
+	}
+	// Open must have reached the handshake, not timed out in the dial.
+	select {
+	case <-gotInitSyn:
+	default:
+		t.Error("router never received INIT SYN")
+	}
+}
+
+// TestReconnectHandshakeNotBoundByReconnectMax: a reconnect attempt bounds
+// the dial by ReconnectMax, but a handshake slower than that window must
+// still complete, or a small ReconnectMax would make the router
+// unreachable for good.
+func TestReconnectHandshakeNotBoundByReconnectMax(t *testing.T) {
+	router := newMockRouter(t)
+	defer router.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
+	cfg.ReconnectInitial = 20 * time.Millisecond
+	cfg.ReconnectMax = 40 * time.Millisecond
+	sess, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close()
+
+	ke, _ := NewKeyExpr("demo/slow/**")
+	sub, err := sess.DeclareSubscriber(ke, NewFifoChannel[Sample](4))
+	if err != nil {
+		t.Fatalf("DeclareSubscriber: %v", err)
+	}
+	defer sub.Drop()
+	drainSubscriberDeclare(t, router, "demo/slow/**")
+
+	router.initAckDelay.Store(int64(200 * time.Millisecond))
+	router.currentConn().Close()
+
+	// The replayed declaration only arrives once a reconnect handshake
+	// has completed despite taking 5x ReconnectMax.
+	drainSubscriberDeclare(t, router, "demo/slow/**")
+}
+
+// TestReconnectCloseAbortsStalledHandshake: Close during a reconnect whose
+// handshake the router never answers must abort it, not wait out the
+// handshake timeout.
+func TestReconnectCloseAbortsStalledHandshake(t *testing.T) {
+	router := newMockRouter(t)
+	defer router.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
+	cfg.ReconnectInitial = 20 * time.Millisecond
+	cfg.ReconnectMax = 40 * time.Millisecond
+	sess, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-router.initSynSeen // the handshake Open completed
+
+	router.initAckDelay.Store(int64(time.Hour))
+	router.currentConn().Close()
+	select {
+	case <-router.initSynSeen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reconnect handshake never started")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		_ = sess.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked on a stalled reconnect handshake")
 	}
 }

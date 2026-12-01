@@ -20,6 +20,13 @@ type HandshakeConfig struct {
 	Resolution     wire.Resolution
 	EnableQoS      bool // include QoS Unit ext in INIT SYN
 	MaxMessageSize int  // cap for FRAGMENT reassembly
+	// ExpectedZID, when non-empty, is the ZID the responder must present in
+	// its INIT ACK. Dials driven by a scouted HELLO set it to the HELLO's
+	// ZID so a locator that now answers with a different node is rejected
+	// (CLOSE INVALID) instead of being installed under the wrong identity.
+	// This guards against stale or reused locators only; it is not peer
+	// authentication, since HELLO and INIT ACK ZIDs are both unauthenticated.
+	ExpectedZID wire.ZenohID
 }
 
 // DefaultHandshakeConfig builds a config with the project-wide defaults
@@ -64,7 +71,9 @@ type HandshakeResult struct {
 //
 // Returns the negotiated parameters or an error on CLOSE / wire / version
 // failure. CONNECTION_TO_SELF (peer ZID equals ours) is detected at INIT ACK
-// and surfaced as the dedicated CLOSE reason.
+// and surfaced as the dedicated CLOSE reason. A non-empty cfg.ExpectedZID
+// that the INIT ACK does not match is likewise rejected there, with CLOSE
+// INVALID.
 func DoHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake: local ZID must be 1..16 bytes")
@@ -106,6 +115,11 @@ func DoHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 	if initAck.ZID.Equal(cfg.ZID) {
 		_ = sendClose(link, CloseReasonConnectionToSelf)
 		return nil, &CloseReasonErr{Reason: CloseReasonConnectionToSelf}
+	}
+	if cfg.ExpectedZID.Len() > 0 && !initAck.ZID.Equal(cfg.ExpectedZID) {
+		_ = sendClose(link, CloseReasonInvalid)
+		return nil, fmt.Errorf("handshake: peer ZID %x, want %x",
+			initAck.ZID.Bytes, cfg.ExpectedZID.Bytes)
 	}
 
 	// Negotiate: batch_size = min(proposed, peer's). The responder may

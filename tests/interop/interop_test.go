@@ -229,14 +229,16 @@ func openGoSession(t *testing.T, tweaks ...func(*zenoh.Config)) *zenoh.Session {
 // wire SampleKind) while reply_to_json emits a string ("ok"/"err"). Callers
 // use ReplyKind() or SampleKind() to pick the right decoding.
 type pyRecord struct {
-	Kind       json.RawMessage `json:"kind"`
-	Key        string          `json:"key"`
-	Payload    string          `json:"payload"` // base64
-	Encoding   string          `json:"encoding,omitempty"`
-	Priority   *int            `json:"priority,omitempty"`
-	Congestion *int            `json:"congestion,omitempty"`
-	Express    *bool           `json:"express,omitempty"`
-	Timestamp  *pyTimestamp    `json:"timestamp,omitempty"`
+	Kind            json.RawMessage `json:"kind"`
+	Key             string          `json:"key"`
+	Payload         string          `json:"payload"` // base64
+	Encoding        string          `json:"encoding,omitempty"`
+	Priority        *int            `json:"priority,omitempty"`
+	Congestion      *int            `json:"congestion,omitempty"`
+	Express         *bool           `json:"express,omitempty"`
+	Timestamp       *pyTimestamp    `json:"timestamp,omitempty"`
+	Attachment      *string         `json:"attachment,omitempty"`  // base64; nil when absent
+	ReplySampleKind *int            `json:"sample_kind,omitempty"` // "ok" replies only
 }
 
 // pyTimestamp mirrors the timestamp dict emitted by python_common.

@@ -3,6 +3,7 @@ package zenoh
 import (
 	"context"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -16,6 +17,8 @@ type Query struct {
 	requestID  uint32
 	keyExpr    KeyExpr
 	parameters string
+	att        ZBytes
+	hasAtt     bool
 }
 
 // KeyExpr returns the query's target key expression.
@@ -24,6 +27,10 @@ func (q *Query) KeyExpr() KeyExpr { return q.keyExpr }
 // Parameters returns the query's parameters string (may be empty).
 func (q *Query) Parameters() string { return q.parameters }
 
+// Attachment returns the attachment the querier sent and a bool
+// indicating presence.
+func (q *Query) Attachment() (ZBytes, bool) { return q.att, q.hasAtt }
+
 // QueryReplyOptions sets per-reply fields. A nil *QueryReplyOptions is
 // treated as "all defaults".
 type QueryReplyOptions struct {
@@ -31,6 +38,10 @@ type QueryReplyOptions struct {
 	HasEncoding  bool
 	TimeStamp    TimeStamp
 	HasTimeStamp bool
+	// Attachment is sent with the reply sample; the querier reads it with
+	// Sample.Attachment on the Reply. HasAttachment=false omits it.
+	Attachment    ZBytes
+	HasAttachment bool
 }
 
 // Reply sends a successful RESPONSE carrying a PUT sub-message.
@@ -43,9 +54,10 @@ func (q *Query) Reply(keyExpr KeyExpr, payload ZBytes, opts *QueryReplyOptions) 
 	}
 	body := &wire.ReplyBody{
 		Inner: &wire.PutBody{
-			Payload:   payload.unsafeBytes(),
-			Encoding:  encodingFromOpts(opts),
-			Timestamp: timestampFromOpts(opts),
+			Payload:    payload.unsafeBytes(),
+			Encoding:   encodingFromOpts(opts),
+			Timestamp:  timestampFromOpts(opts),
+			Extensions: replyAttachmentExts(opts, wire.PutExtIDAttachment),
 		},
 	}
 	return q.sendResponse(keyExpr, body)
@@ -58,7 +70,8 @@ func (q *Query) ReplyDel(keyExpr KeyExpr, opts *QueryReplyOptions) error {
 	}
 	body := &wire.ReplyBody{
 		Inner: &wire.DelBody{
-			Timestamp: timestampFromOpts(opts),
+			Timestamp:  timestampFromOpts(opts),
+			Extensions: replyAttachmentExts(opts, wire.DelExtIDAttachment),
 		},
 	}
 	return q.sendResponse(keyExpr, body)
@@ -100,6 +113,13 @@ func (s *Session) sendResponseFinal(requestID uint32) error {
 	return s.enqueueNetwork(context.Background(), rf, wire.QoSPriorityData, true, false)
 }
 
+func replyAttachmentExts(opts *QueryReplyOptions, id byte) []codec.Extension {
+	if opts == nil || !opts.HasAttachment {
+		return nil
+	}
+	return []codec.Extension{wire.AttachmentExt(id, opts.Attachment.unsafeBytes())}
+}
+
 func encodingFromOpts(opts *QueryReplyOptions) *wire.Encoding {
 	if opts == nil || !opts.HasEncoding {
 		return nil
@@ -123,5 +143,7 @@ func buildQuery(s *Session, q session.QueryReceived) *Query {
 		requestID:  q.RequestID,
 		keyExpr:    KeyExpr{inner: q.ParsedKeyExpr},
 		parameters: q.Parameters,
+		att:        NewZBytes(q.Attachment),
+		hasAtt:     q.HasAttachment,
 	}
 }

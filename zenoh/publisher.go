@@ -113,6 +113,9 @@ func (p *Publisher) mergeOptions(perCall *PublisherOptions) *PutOptions {
 	if perCall.IsExpress {
 		merged.IsExpress = true
 	}
+	if perCall.HasAttachment {
+		merged.Attachment, merged.HasAttachment = perCall.Attachment, true
+	}
 	return &merged
 }
 

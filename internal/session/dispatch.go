@@ -93,6 +93,9 @@ func (s *Session) onRequest(req *wire.Request) error {
 		if req.Body.Consolidation != nil {
 			qr.Consolidation = *req.Body.Consolidation
 		}
+		if att, ok := wire.FindAttachment(req.Body.Extensions, wire.QueryExtIDAttachment); ok {
+			qr.Attachment, qr.HasAttachment = bytes.Clone(att), true
+		}
 	}
 	if s.dispatchQuery(ke, qr) == 0 {
 		s.finaliseUnmatchedQuery(req.RequestID)
@@ -132,17 +135,22 @@ func (s *Session) onResponse(res *wire.Response) error {
 }
 
 // clonePutBody deep-copies the payload (which aliases the reader buffer)
-// plus any Timestamp / Encoding pointers.
+// plus any Timestamp / Encoding pointers and the extension chain (which
+// holds the attachment).
 func clonePutBody(p *wire.PutBody) *wire.PutBody {
 	return &wire.PutBody{
-		Payload:   bytes.Clone(p.Payload),
-		Encoding:  wire.CloneEncoding(p.Encoding),
-		Timestamp: wire.CloneTimestamp(p.Timestamp),
+		Payload:    bytes.Clone(p.Payload),
+		Encoding:   wire.CloneEncoding(p.Encoding),
+		Timestamp:  wire.CloneTimestamp(p.Timestamp),
+		Extensions: wire.CloneExtensions(p.Extensions),
 	}
 }
 
 func cloneDelBody(d *wire.DelBody) *wire.DelBody {
-	return &wire.DelBody{Timestamp: wire.CloneTimestamp(d.Timestamp)}
+	return &wire.DelBody{
+		Timestamp:  wire.CloneTimestamp(d.Timestamp),
+		Extensions: wire.CloneExtensions(d.Extensions),
+	}
 }
 
 func cloneErrBody(e *wire.ErrBody) *wire.ErrBody {
@@ -321,9 +329,11 @@ func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID) error {
 		sample.Payload = body.Payload
 		sample.Encoding = body.Encoding
 		sample.Timestamp = body.Timestamp
+		sample.Attachment, sample.HasAttachment = wire.FindAttachment(body.Extensions, wire.PutExtIDAttachment)
 	case *wire.DelBody:
 		sample.Kind = wire.IDDataDel
 		sample.Timestamp = body.Timestamp
+		sample.Attachment, sample.HasAttachment = wire.FindAttachment(body.Extensions, wire.DelExtIDAttachment)
 	default:
 		return fmt.Errorf("dispatch PUSH: unknown body type %T", p.Body)
 	}

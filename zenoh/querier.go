@@ -35,6 +35,9 @@ type QuerierGetOptions struct {
 	Timeout          time.Duration
 	Budget           uint32
 	Buffer           int
+	// Attachment is sent with this Get only; see GetOptions.Attachment.
+	Attachment    ZBytes
+	HasAttachment bool
 }
 
 // Querier is a handle that expresses a long-lived interest in a set of
@@ -132,6 +135,7 @@ func (q *Querier) mergeGetOptions(call *QuerierGetOptions) *GetOptions {
 		return out
 	}
 	out.Parameters = call.Parameters
+	out.Attachment, out.HasAttachment = call.Attachment, call.HasAttachment
 	if call.HasConsolidation {
 		out.Consolidation, out.HasConsolidation = call.Consolidation, true
 	}

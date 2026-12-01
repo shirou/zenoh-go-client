@@ -188,7 +188,8 @@ Runnable variants live under [`examples/`](examples/):
   - `Closure[T]` — dedicated dispatcher goroutine per subscriber
   - `FifoChannel[T]` — bounded channel, drop-on-full
   - `RingChannel[T]` — bounded channel, drop-oldest
-- Per-emission options: encoding, priority, congestion control (`Block` / `Drop`), express
+- Per-emission options: encoding, priority, congestion control (`Block` / `Drop`), express,
+  attachment (user metadata such as a W3C `traceparent`; read with `Sample.Attachment()`)
 - **Self-delivery** — A `Put` reaches matching Subscribers in the same
   Session via local dispatch (matching zenoh-rust's default
   `Locality::Any`). The wire round-trip through the router is
@@ -221,8 +222,10 @@ Runnable variants live under [`examples/`](examples/):
   - `Budget` (max replies)
   - `Timeout` (deadline, enforced client-side *and* advertised on the wire)
   - `Parameters` string
+  - `Attachment` (read by the queryable with `Query.Attachment()`)
 - `DeclareQueryable` with `Complete` option
-- `Query.Reply` / `ReplyDel` / `ReplyErr`; `RESPONSE_FINAL` auto-emitted
+- `Query.Reply` / `ReplyDel` (optional reply `Attachment`) / `ReplyErr`;
+  `RESPONSE_FINAL` auto-emitted
 - `Session.DeclareQuerier` — emits `INTEREST[Mode=CurrentFuture, Q=1,
   restricted=keyExpr]` so the router tracks matching queryables; successive
   `Querier.Get` / `Querier.GetWithContext` inherit the querier's defaults
@@ -450,6 +453,8 @@ Not yet implemented, in rough priority order:
 make interop-up    # build the Python test image + start zenohd
 make interop-test  # go test -race -tags interop ./tests/interop/...
 make interop-down
+# ZENOHD_VERSION=<tag> make interop-test  runs against another zenohd
+# (default 1.0.0; interop-test re-runs interop-up, so set it on that command)
 ```
 
 The multicast suite uses a host-networked zenohd plus a host-networked

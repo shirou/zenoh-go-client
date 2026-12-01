@@ -32,7 +32,8 @@ type mockRouter struct {
 	interests  chan observedInterest
 	requests   chan inboundRequest
 	responses  chan inboundResponse
-	injectCh   chan []byte // framed network-msg bytes to send (wrapped in FRAME)
+	pushes     chan inboundPush // best-effort: dropped when full
+	injectCh   chan []byte      // framed network-msg bytes to send (wrapped in FRAME)
 	closed     chan struct{}
 }
 
@@ -84,6 +85,7 @@ type inboundRequest struct {
 	key        string
 	parameters string
 	extensions []codec.Extension
+	bodyExts   []codec.Extension // QUERY sub-message extensions (owned copy)
 }
 
 type inboundResponse struct {
@@ -91,6 +93,13 @@ type inboundResponse struct {
 	key       string
 	payload   []byte
 	isErr     bool
+	replyExts []codec.Extension // PUT/DEL extensions inside the REPLY (owned copy)
+}
+
+type inboundPush struct {
+	key   string
+	isDel bool
+	exts  []codec.Extension // PUT/DEL extensions (owned copy)
 }
 
 func newMockRouter(t *testing.T) *mockRouter {
@@ -109,6 +118,7 @@ func newMockRouter(t *testing.T) *mockRouter {
 		interests:  make(chan observedInterest, 8),
 		requests:   make(chan inboundRequest, 8),
 		responses:  make(chan inboundResponse, 8),
+		pushes:     make(chan inboundPush, 16),
 		injectCh:   make(chan []byte, 8),
 		closed:     make(chan struct{}),
 	}
@@ -307,6 +317,7 @@ func (m *mockRouter) processFrameBody(body []byte) {
 				key:        req.KeyExpr.Suffix,
 				parameters: paramsOf(req.Body),
 				extensions: req.Extensions,
+				bodyExts:   bodyExtsOf(req.Body),
 			}
 		case wire.IDNetworkInterest:
 			msg, err := wire.DecodeInterest(r, h)
@@ -331,8 +342,12 @@ func (m *mockRouter) processFrameBody(body []byte) {
 			ir := inboundResponse{requestID: res.RequestID, key: res.KeyExpr.Suffix}
 			switch body := res.Body.(type) {
 			case *wire.ReplyBody:
-				if put, ok := body.Inner.(*wire.PutBody); ok {
-					ir.payload = put.Payload
+				switch inner := body.Inner.(type) {
+				case *wire.PutBody:
+					ir.payload = inner.Payload
+					ir.replyExts = wire.CloneExtensions(inner.Extensions)
+				case *wire.DelBody:
+					ir.replyExts = wire.CloneExtensions(inner.Extensions)
 				}
 			case *wire.ErrBody:
 				ir.isErr = true
@@ -342,12 +357,32 @@ func (m *mockRouter) processFrameBody(body []byte) {
 		case wire.IDNetworkResponseFinal:
 			_, _ = wire.DecodeResponseFinal(r, h)
 		case wire.IDNetworkPush:
-			_, _ = wire.DecodePush(r, h)
+			if push, err := wire.DecodePush(r, h); err == nil {
+				ip := inboundPush{key: push.KeyExpr.Suffix}
+				switch b := push.Body.(type) {
+				case *wire.PutBody:
+					ip.exts = wire.CloneExtensions(b.Extensions)
+				case *wire.DelBody:
+					ip.isDel = true
+					ip.exts = wire.CloneExtensions(b.Extensions)
+				}
+				select {
+				case m.pushes <- ip:
+				default:
+				}
+			}
 			return // PUSH consumes rest of body
 		default:
 			return
 		}
 	}
+}
+
+func bodyExtsOf(q *wire.QueryBody) []codec.Extension {
+	if q == nil {
+		return nil
+	}
+	return wire.CloneExtensions(q.Extensions)
 }
 
 func paramsOf(q *wire.QueryBody) string {

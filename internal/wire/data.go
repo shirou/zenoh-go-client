@@ -168,3 +168,51 @@ func decodeDelBody(r *codec.Reader, h codec.Header) (*DelBody, error) {
 	}
 	return d, nil
 }
+
+// Attachment extension IDs. The attachment is a user-supplied ZBuf carried
+// next to the payload; its ID differs per sub-message (zenoh-protocol
+// zenoh/put.rs, del.rs, query.rs). M=0 so a receiver that does not know
+// the extension skips it.
+const (
+	PutExtIDAttachment   byte = 0x03
+	DelExtIDAttachment   byte = 0x02
+	QueryExtIDAttachment byte = 0x05
+)
+
+// AttachmentExt builds the attachment extension with the given ID.
+func AttachmentExt(id byte, b []byte) codec.Extension {
+	return codec.Extension{
+		Header: codec.ExtHeader{ID: id, Encoding: codec.ExtEncZBuf},
+		ZBuf:   b,
+	}
+}
+
+// FindAttachment returns the body of the ZBuf extension with the given ID.
+// ok is false when the chain has none. An extension with the same ID but
+// another encoding is a different (unknown) extension and is skipped, as
+// the reference matches on the whole header. The returned slice aliases
+// exts.
+func FindAttachment(exts []codec.Extension, id byte) (b []byte, ok bool) {
+	for _, e := range exts {
+		if e.Header.ID == id && e.Header.Encoding == codec.ExtEncZBuf {
+			return e.ZBuf, true
+		}
+	}
+	return nil, false
+}
+
+// CloneExtensions deep-copies an extension chain so it survives reuse of
+// the reader buffer the ZBuf bodies alias. Returns nil for an empty chain.
+func CloneExtensions(exts []codec.Extension) []codec.Extension {
+	if len(exts) == 0 {
+		return nil
+	}
+	out := make([]codec.Extension, len(exts))
+	for i, e := range exts {
+		out[i] = e
+		if e.ZBuf != nil {
+			out[i].ZBuf = bytes.Clone(e.ZBuf)
+		}
+	}
+	return out
+}

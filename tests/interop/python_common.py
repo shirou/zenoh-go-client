@@ -20,6 +20,9 @@ Sample JSON schema (sample_to_json):
   congestion        — 0 (Drop) or 1 (Block); wire-level int
   express           — bool
   timestamp         — null or {"ntp64": uint64, "zid": "<hex>"}
+  attachment        — null or base64 of the attachment bytes
+                      (also on "ok" replies from reply_to_json, which add
+                      sample_kind — 0 (PUT) or 1 (DELETE))
 """
 
 import base64
@@ -54,6 +57,12 @@ def encode_payload(payload: bytes) -> str:
     return base64.b64encode(bytes(payload)).decode("ascii")
 
 
+def encode_attachment(att) -> str | None:
+    if att is None:
+        return None
+    return encode_payload(att.to_bytes())
+
+
 def _timestamp_to_dict(ts) -> dict | None:
     if ts is None:
         return None
@@ -80,6 +89,7 @@ def sample_to_json(sample) -> str:
             "congestion": int(sample.congestion_control),
             "express": bool(sample.express),
             "timestamp": _timestamp_to_dict(sample.timestamp),
+            "attachment": encode_attachment(sample.attachment),
         }
     )
 
@@ -93,6 +103,8 @@ def reply_to_json(reply) -> str:
                 "key": str(s.key_expr),
                 "payload": encode_payload(s.payload.to_bytes()),
                 "encoding": str(s.encoding),
+                "sample_kind": int(s.kind),
+                "attachment": encode_attachment(s.attachment),
             }
         )
     err = reply.err

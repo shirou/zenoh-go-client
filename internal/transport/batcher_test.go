@@ -228,3 +228,57 @@ func mustReadFrameSN(t *testing.T, batch []byte) uint64 {
 	}
 	return sn
 }
+
+// TestBatcherWithoutQoSSharesDataLane: without QoS the peer has one
+// sequence-number space per reliability, so messages of any priority,
+// fragmented or not, must share the Data lane of their reliability.
+func TestBatcherWithoutQoSSharesDataLane(t *testing.T) {
+	b, out := newCapturingBatcher(t, 64, false)
+	var stats TrafficStats
+	b.SetStats(&stats)
+
+	msgs := []*OutboundMessage{
+		{Encoded: []byte{0x01}, Priority: wire.QoSPriorityRealTime, Reliable: true, Express: true},
+		{Encoded: []byte{0x01}, Priority: wire.QoSPriorityBackground, Reliable: true, Express: true},
+		{Encoded: []byte{0x01}, Priority: wire.QoSPriorityRealTime, Express: true},       // best-effort
+		{Encoded: make([]byte, 200), Priority: wire.QoSPriorityRealTime, Reliable: true}, // fragmented
+		// After the fragments, so a seq_num they used is not reused.
+		{Encoded: []byte{0x01}, Priority: wire.QoSPriorityBackground, Reliable: true, Express: true},
+	}
+	for _, m := range msgs {
+		if err := b.Enqueue(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var reliable, bestEffort []uint64
+	fragments := 0
+	for _, c := range *out {
+		h, err := codec.NewReader(c.bytes).DecodeHeader()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if h.ID == wire.IDTransportFragment {
+			fragments++
+		}
+		if h.F1 {
+			reliable = append(reliable, mustReadFrameSN(t, c.bytes))
+		} else {
+			bestEffort = append(bestEffort, mustReadFrameSN(t, c.bytes))
+		}
+	}
+	if fragments < 2 {
+		t.Fatalf("got %d FRAGMENTs, want the large message split", fragments)
+	}
+	for i := 1; i < len(reliable); i++ {
+		if reliable[i] != reliable[i-1]+1 {
+			t.Errorf("reliable seq_nums %v, want one consecutive sequence", reliable)
+			break
+		}
+	}
+	if len(bestEffort) != 1 || bestEffort[0] != 100 {
+		t.Errorf("best-effort seq_nums %v, want [100]: a sequence of its own", bestEffort)
+	}
+	if got := stats.Snapshot().Priorities[wire.QoSPriorityData].TxMessages; got != 5 {
+		t.Errorf("Data TxMessages = %d, want all 5 messages counted as Data", got)
+	}
+}

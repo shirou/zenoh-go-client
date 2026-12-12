@@ -522,8 +522,9 @@ has had since `Open` (unicast and multicast, across reconnects):
 
 Every message queued on a link counts once, either in `Priorities[p]` or
 in `TxDropped` (one queued in the instant its link closes can be lost
-uncounted). Messages from a peer that did not negotiate QoS carry no
-priority and count as `Data`. Handshake messages are not counted. The struct has JSON tags, so it can be
+uncounted). On a link without QoS every message travels on the `Data`
+lanes and counts as `Data`; a PUSH still carries its own priority to the
+subscriber. Handshake messages are not counted. The struct has JSON tags, so it can be
 published with expvar as is:
 
 ```go

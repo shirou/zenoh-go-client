@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/transport"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -14,15 +14,15 @@ import (
 // until the link closes. It records KEEPALIVE counts so tests can assert
 // that the client's keepalive goroutine is emitting.
 type peerRunLoop struct {
-	link        transport.Link
+	link        link.Link
 	keepalives  chan struct{} // buffered, signals keepalive received
 	done        chan struct{}
 	closeReason *uint8 // captured if peer gets a CLOSE from client
 }
 
-func newPeerRunLoop(link transport.Link) *peerRunLoop {
+func newPeerRunLoop(lnk link.Link) *peerRunLoop {
 	return &peerRunLoop{
-		link:       link,
+		link:       lnk,
 		keepalives: make(chan struct{}, 16),
 		done:       make(chan struct{}),
 	}

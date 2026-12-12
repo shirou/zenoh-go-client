@@ -10,7 +10,7 @@ import (
 	"hash"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/transport"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -53,8 +53,8 @@ var (
 
 // sendAuthClose ends a handshake that failed authentication the way
 // zenoh-rust does: a link-level CLOSE with the generic reason.
-func sendAuthClose(link transport.Link) error {
-	return writeTransport(link, &wire.Close{Session: false, Reason: CloseReasonGeneric})
+func sendAuthClose(lnk link.Link) error {
+	return writeTransport(lnk, &wire.Close{Session: false, Reason: CloseReasonGeneric})
 }
 
 // usrpwdHMAC is the proof of the password for a nonce.

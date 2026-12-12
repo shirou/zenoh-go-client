@@ -1,4 +1,4 @@
-package multicast
+package link
 
 import (
 	"bytes"
@@ -6,12 +6,12 @@ import (
 	"time"
 )
 
-// TestOpenUnicastOnly verifies a Plan with no multicast group but a
+// TestOpenUnicastOnly verifies a MulticastPlan with no multicast group but a
 // single unicast target opens just the IPv4 send socket and resolves
 // the target.
 func TestOpenUnicastOnly(t *testing.T) {
-	plan := Plan{Unicast: []string{"127.0.0.1:7446"}}
-	s, err := Open(plan)
+	plan := MulticastPlan{Unicast: []string{"127.0.0.1:7446"}}
+	s, err := OpenMulticast(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestOpenUnicastOnly(t *testing.T) {
 // multicast group on 127.0.0.1 with EnableSend + EnableListen + loopback
 // on (the default) so the listen socket sees what the send socket emits.
 func TestOpenSendListenLoopback(t *testing.T) {
-	plan := Plan{
+	plan := MulticastPlan{
 		Group:        "224.0.0.225:0",
 		EnableSend:   true,
 		EnableListen: true,
@@ -42,9 +42,9 @@ func TestOpenSendListenLoopback(t *testing.T) {
 	port := 17460 + int(time.Now().UnixNano()%200)
 	plan.Group = "224.0.0.225:" + itoa(port)
 
-	s, err := Open(plan)
+	s, err := OpenMulticast(plan)
 	if err != nil {
-		t.Fatalf("Open: %v", err)
+		t.Fatalf("OpenMulticast: %v", err)
 	}
 	defer s.CloseAll()
 
@@ -86,11 +86,11 @@ func TestOpenSendListenLoopback(t *testing.T) {
 // blocked ReadFromUDP out with a deadline-exceeded error so the listen
 // goroutine can exit cleanly during shutdown.
 func TestUnblockReadersWakesPendingRead(t *testing.T) {
-	plan := Plan{
+	plan := MulticastPlan{
 		Group:        "224.0.0.226:18876",
 		EnableListen: true,
 	}
-	s, err := Open(plan)
+	s, err := OpenMulticast(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,8 +125,8 @@ func TestUnblockReadersWakesPendingRead(t *testing.T) {
 // malformed (no port). Uses syntactic — not DNS — failure so the test
 // completes synchronously.
 func TestOpenInvalidGroup(t *testing.T) {
-	plan := Plan{Group: "missing-port", EnableSend: true}
-	_, err := Open(plan)
+	plan := MulticastPlan{Group: "missing-port", EnableSend: true}
+	_, err := OpenMulticast(plan)
 	if err == nil {
 		t.Fatal("expected error from malformed group")
 	}

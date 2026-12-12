@@ -4,7 +4,7 @@
 // All schemes defined by zenoh are accepted by the parser from day 1 so that
 // configuration files stay compatible when new transport backends are added.
 // Whether a given scheme can actually dial is determined by whether a
-// matching transport.Dialer is registered.
+// matching link.Dialer is registered.
 package locator
 
 import (

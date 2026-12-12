@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -162,7 +163,7 @@ type MulticastInboundDispatch func(src *MulticastPeerEntry, h codec.Header, r *c
 
 // MulticastConfig captures the inputs the Multicast lifecycle needs.
 type MulticastConfig struct {
-	Link             *transport.UDPMulticastLink
+	Link             *link.UDPMulticastLink
 	ZID              wire.ZenohID
 	WhatAmI          wire.WhatAmI
 	LeaseMillis      uint64
@@ -199,7 +200,7 @@ type MulticastConfig struct {
 // eviction loop. The outbound writer is the same writerLoop the unicast
 // Runtime uses; multicast just feeds it a UDPMulticastLink.
 type MulticastRuntime struct {
-	link     *transport.UDPMulticastLink
+	link     *link.UDPMulticastLink
 	table    *MulticastPeerTable
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
@@ -213,7 +214,7 @@ type MulticastRuntime struct {
 	snMask   uint64
 	dropped  atomic.Uint64
 	// txLink is the link with its writes counted in stats.
-	txLink     transport.Link
+	txLink     link.Link
 	stats      *transport.TrafficStats
 	linkClosed chan struct{}
 	writerDone chan struct{}
@@ -282,7 +283,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 		cfg.EvictionInterval = time.Duration(cfg.LeaseMillis/4) * time.Millisecond
 	}
 	if cfg.BatchSize == 0 {
-		cfg.BatchSize = uint16(transport.MulticastBatchSize)
+		cfg.BatchSize = uint16(link.MulticastBatchSize)
 	}
 	if cfg.Resolution == 0 {
 		cfg.Resolution = wire.DefaultResolution
@@ -304,7 +305,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 	seeds := laneSeedsFromSNs(cfg.InitialSNs)
 	snMask := cfg.Resolution.Mask(wire.FieldFrameSN)
 	// Writes go through txLink so they are counted; reads are counted
-	// in runReadLoop, since ReadBatchFrom is not part of transport.Link.
+	// in runReadLoop, since ReadBatchFrom is not part of link.Link.
 	txLink := transport.NewCountingLink(cfg.Link, &s.stats)
 	batcher := transport.NewBatcherWithLaneSeeds(int(cfg.BatchSize), cfg.QoS, seeds, snMask, txLink.WriteBatch)
 	batcher.SetStats(&s.stats)
@@ -394,7 +395,7 @@ func (rt *MulticastRuntime) runReadLoop(ctx context.Context, cfg MulticastConfig
 		<-ctx.Done()
 		_ = rt.link.Close()
 	}()
-	buf := make([]byte, transport.MulticastBatchSize)
+	buf := make([]byte, link.MulticastBatchSize)
 	for {
 		n, src, err := rt.link.ReadBatchFrom(buf)
 		if err != nil {

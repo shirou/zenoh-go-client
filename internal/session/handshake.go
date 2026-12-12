@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/transport"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -87,13 +87,13 @@ type HandshakeResult struct {
 // is cancelled or its deadline passes, the link is closed to unblock the
 // pending read and the returned error wraps ctx.Err(). The link is
 // unusable after such an abort.
-func DoHandshake(ctx context.Context, link transport.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
-	return runHandshake(ctx, link, "handshake", func() (*HandshakeResult, error) {
-		return doHandshake(link, cfg)
+func DoHandshake(ctx context.Context, lnk link.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
+	return runHandshake(ctx, lnk, "handshake", func() (*HandshakeResult, error) {
+		return doHandshake(lnk, cfg)
 	})
 }
 
-func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
+func doHandshake(lnk link.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake: local ZID must be 1..16 bytes")
 	}
@@ -130,12 +130,12 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 		}
 		initSyn.Extensions = append(initSyn.Extensions, ext)
 	}
-	if err := writeTransport(link, initSyn); err != nil {
+	if err := writeTransport(lnk, initSyn); err != nil {
 		return nil, fmt.Errorf("send INIT SYN: %w", err)
 	}
 
 	// --- INIT ACK ---
-	initAck, err := readInitAck(link)
+	initAck, err := readInitAck(lnk)
 	if err != nil {
 		return nil, err
 	}
@@ -143,11 +143,11 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 		return nil, fmt.Errorf("handshake: peer version %#x, want %#x", initAck.Version, wire.ProtoVersion)
 	}
 	if initAck.ZID.Equal(cfg.ZID) {
-		_ = sendClose(link, CloseReasonConnectionToSelf)
+		_ = sendClose(lnk, CloseReasonConnectionToSelf)
 		return nil, &CloseReasonErr{Reason: CloseReasonConnectionToSelf}
 	}
 	if cfg.ExpectedZID.Len() > 0 && !initAck.ZID.Equal(cfg.ExpectedZID) {
-		_ = sendClose(link, CloseReasonInvalid)
+		_ = sendClose(lnk, CloseReasonInvalid)
 		return nil, fmt.Errorf("handshake: peer ZID %x, want %x",
 			initAck.ZID.Bytes, cfg.ExpectedZID.Bytes)
 	}
@@ -165,7 +165,7 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 	if initAck.HasSizeInfo {
 		for _, f := range []wire.Field{wire.FieldFrameSN, wire.FieldRequestID} {
 			if initAck.Resolution.Code(f) > cfg.Resolution.Code(f) {
-				_ = sendClose(link, CloseReasonInvalid)
+				_ = sendClose(lnk, CloseReasonInvalid)
 				return nil, fmt.Errorf("handshake: peer raised resolution field %d to code %d (offered %d)",
 					f, initAck.Resolution.Code(f), cfg.Resolution.Code(f))
 			}
@@ -195,17 +195,17 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 	if authenticate {
 		ext, err := usrpwdOpenSynExt(cfg.UsrPwd, initAck.Extensions)
 		if err != nil {
-			_ = sendAuthClose(link)
+			_ = sendAuthClose(lnk)
 			return nil, fmt.Errorf("handshake: %w", err)
 		}
 		openSyn.Extensions = append(openSyn.Extensions, ext)
 	}
-	if err := writeTransport(link, openSyn); err != nil {
+	if err := writeTransport(lnk, openSyn); err != nil {
 		return nil, fmt.Errorf("send OPEN SYN: %w", err)
 	}
 
 	// --- OPEN ACK ---
-	openAck, err := readOpenAck(link)
+	openAck, err := readOpenAck(lnk)
 	if err != nil {
 		if authenticate {
 			// A responder that rejects the credentials closes the link
@@ -216,7 +216,7 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 	}
 	if authenticate {
 		if err := checkUsrPwdOpenAck(openAck.Extensions); err != nil {
-			_ = sendAuthClose(link)
+			_ = sendAuthClose(lnk)
 			return nil, fmt.Errorf("handshake: %w", err)
 		}
 	}
@@ -260,11 +260,11 @@ func hasQoSExt(exts []codec.Extension) bool {
 // runHandshake runs fn while closing link if ctx ends first. The link's
 // Read/Write methods take no context, so closing it is the only way to
 // interrupt a read blocked on an unresponsive peer.
-func runHandshake(ctx context.Context, link transport.Link, errPrefix string, fn func() (*HandshakeResult, error)) (*HandshakeResult, error) {
+func runHandshake(ctx context.Context, lnk link.Link, errPrefix string, fn func() (*HandshakeResult, error)) (*HandshakeResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%s: aborted: %w", errPrefix, err)
 	}
-	stop := context.AfterFunc(ctx, func() { _ = link.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = lnk.Close() })
 	res, err := fn()
 	// stop() fails once the close has started, which makes even a
 	// handshake that just succeeded unusable. It can also win the race
@@ -273,18 +273,18 @@ func runHandshake(ctx context.Context, link transport.Link, errPrefix string, fn
 	// Either way the ctx error is the root cause of whatever read/write
 	// error fn saw.
 	if !stop() || ctx.Err() != nil {
-		_ = link.Close()
+		_ = lnk.Close()
 		return nil, fmt.Errorf("%s: aborted: %w", errPrefix, ctx.Err())
 	}
 	return res, err
 }
 
-func writeTransport(link transport.Link, msg codec.Encoder) error {
+func writeTransport(lnk link.Link, msg codec.Encoder) error {
 	w := codec.NewWriter(64)
 	if err := msg.EncodeTo(w); err != nil {
 		return err
 	}
-	return link.WriteBatch(w.Bytes())
+	return lnk.WriteBatch(w.Bytes())
 }
 
 // readHandshakeAck reads one transport message, translates a CLOSE into a
@@ -293,14 +293,14 @@ func writeTransport(link transport.Link, msg codec.Encoder) error {
 // the caller (different messages store Ack in different fields, so we
 // can't check it here).
 func readHandshakeAck[T any](
-	link transport.Link,
+	lnk link.Link,
 	label string,
 	wantID byte,
 	decode func(*codec.Reader, codec.Header) (T, error),
 ) (T, error) {
 	var zero T
 	buf := make([]byte, codec.MaxBatchSize)
-	n, err := link.ReadBatch(buf)
+	n, err := lnk.ReadBatch(buf)
 	if err != nil {
 		return zero, fmt.Errorf("read %s: %w", label, err)
 	}
@@ -322,8 +322,8 @@ func readHandshakeAck[T any](
 	return m, nil
 }
 
-func readInitAck(link transport.Link) (*wire.Init, error) {
-	m, err := readHandshakeAck(link, "INIT ACK", wire.IDTransportInit, wire.DecodeInit)
+func readInitAck(lnk link.Link) (*wire.Init, error) {
+	m, err := readHandshakeAck(lnk, "INIT ACK", wire.IDTransportInit, wire.DecodeInit)
 	if err != nil {
 		return nil, err
 	}
@@ -333,8 +333,8 @@ func readInitAck(link transport.Link) (*wire.Init, error) {
 	return m, nil
 }
 
-func readOpenAck(link transport.Link) (*wire.Open, error) {
-	m, err := readHandshakeAck(link, "OPEN ACK", wire.IDTransportOpen, wire.DecodeOpen)
+func readOpenAck(lnk link.Link) (*wire.Open, error) {
+	m, err := readHandshakeAck(lnk, "OPEN ACK", wire.IDTransportOpen, wire.DecodeOpen)
 	if err != nil {
 		return nil, err
 	}
@@ -354,8 +354,8 @@ func decodeCloseAsError(r *codec.Reader, h codec.Header) error {
 
 // sendClose emits a session-scoped CLOSE with the given reason. Errors are
 // suppressed because we're already in a failure path.
-func sendClose(link transport.Link, reason uint8) error {
-	return writeTransport(link, &wire.Close{Session: true, Reason: reason})
+func sendClose(lnk link.Link, reason uint8) error {
+	return writeTransport(lnk, &wire.Close{Session: true, Reason: reason})
 }
 
 // CloseReasonErr is the internal-transport equivalent of zenoh.ZError with

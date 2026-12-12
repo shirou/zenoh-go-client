@@ -1,6 +1,6 @@
 //go:build !(linux || darwin || freebsd || netbsd || openbsd || dragonfly)
 
-package transport
+package link
 
 // lockSocketPath is a no-op where flock is unavailable; the connect probe
 // in removeStaleSocket is the only guard against taking over a live

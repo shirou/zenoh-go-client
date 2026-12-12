@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/session"
-	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -97,7 +97,7 @@ func (s *Session) startMulticastEndpoint(endpoint string) error {
 	if err != nil {
 		return fmt.Errorf("parse %q: %w", endpoint, err)
 	}
-	link, err := transport.DialMulticastUDP(loc, transport.MulticastDialOpts{
+	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{
 		Interface: nil,
 		TTL:       s.cfg.Scouting.MulticastTTL,
 		// LoopbackDisabled is intentionally left false. Setting
@@ -118,11 +118,11 @@ func (s *Session) startMulticastEndpoint(endpoint string) error {
 	// "first JOIN arrives before we've stored the runtime pointer
 	// externally" race that a captured-pointer pattern would have.
 	cfg := session.MulticastConfig{
-		Link:        link,
+		Link:        lnk,
 		ZID:         s.zid.ToWireID(),
 		WhatAmI:     sessionModeToWire(s.cfg.Mode),
 		LeaseMillis: 10000,
-		BatchSize:   uint16(transport.MulticastBatchSize),
+		BatchSize:   uint16(link.MulticastBatchSize),
 		QoS:         s.cfg.MulticastQoS,
 		Dispatch:    s.inner.MulticastDispatcher(),
 		Logger:      s.inner.Logger(),
@@ -138,7 +138,7 @@ func (s *Session) startMulticastEndpoint(endpoint string) error {
 	}
 	rt, err := s.inner.StartMulticastPeer(cfg)
 	if err != nil {
-		_ = link.Close()
+		_ = lnk.Close()
 		return err
 	}
 	s.multicastMu.Lock()
@@ -236,14 +236,14 @@ func (s *Session) runPeerSupervisor() {
 	s.peerWG.Wait()
 }
 
-// bindListener resolves an endpoint string into a transport.Listener.
+// bindListener resolves an endpoint string into a link.Listener.
 // Errors out with a clear message if the scheme has no listener factory.
-func (s *Session) bindListener(ctx context.Context, endpoint string) (transport.Listener, error) {
+func (s *Session) bindListener(ctx context.Context, endpoint string) (link.Listener, error) {
 	loc, err := locator.Parse(endpoint)
 	if err != nil {
 		return nil, err
 	}
-	factory := transport.ListenerFactoryFor(loc.Scheme)
+	factory := link.ListenerFactoryFor(loc.Scheme)
 	if factory == nil {
 		return nil, fmt.Errorf("no listener factory for scheme %q", loc.Scheme)
 	}
@@ -253,13 +253,13 @@ func (s *Session) bindListener(ctx context.Context, endpoint string) (transport.
 // runAcceptLoop accepts incoming connections until the listener closes
 // or the user closes the session. Each successful accept is handed off
 // to a goroutine that runs the responder handshake.
-func (s *Session) runAcceptLoop(ln transport.Listener) {
+func (s *Session) runAcceptLoop(ln link.Listener) {
 	logger := s.inner.Logger()
 	closeCtx := s.userCloseCtx()
 	for {
-		link, err := ln.Accept(closeCtx)
+		lnk, err := ln.Accept(closeCtx)
 		if err != nil {
-			if errors.Is(err, transport.ErrListenerClosed) || errors.Is(err, context.Canceled) {
+			if errors.Is(err, link.ErrListenerClosed) || errors.Is(err, context.Canceled) {
 				return
 			}
 			// Transient accept errors: log and back off briefly.
@@ -271,28 +271,28 @@ func (s *Session) runAcceptLoop(ln transport.Listener) {
 			}
 			continue
 		}
-		s.peerWG.Go(func() { s.handleAccepted(link) })
+		s.peerWG.Go(func() { s.handleAccepted(lnk) })
 	}
 }
 
 // handleAccepted runs the responder handshake on link and installs the
 // resulting Runtime. On any failure the link is closed and we return so
 // the accept loop can take the next one.
-func (s *Session) handleAccepted(link transport.Link) {
+func (s *Session) handleAccepted(lnk link.Link) {
 	cfg := session.DefaultAcceptConfig()
 	cfg.ZID = s.zid.ToWireID()
 	cfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	cfg.UsrPwd = s.usrpwd
 	cfg.EnableCompression = s.cfg.Compression
 	if err := s.inner.BeginHandshake(); err != nil {
-		_ = link.Close()
+		_ = lnk.Close()
 		return
 	}
 	// Without a bound, a client that connects and never sends INIT SYN
 	// would keep this goroutine (and therefore Close, which waits for
 	// peerWG) blocked indefinitely.
 	ctx, cancel := s.dialContext(handshakeTimeout)
-	result, err := session.DoHandshakeResponder(ctx, link, cfg)
+	result, err := session.DoHandshakeResponder(ctx, lnk, cfg)
 	cancel()
 	if err != nil {
 		// A refused login is worth an operator's attention; other
@@ -302,10 +302,10 @@ func (s *Session) handleAccepted(link transport.Link) {
 		} else {
 			s.inner.Logger().Debug("responder handshake failed", "err", err)
 		}
-		_ = link.Close()
+		_ = lnk.Close()
 		return
 	}
-	s.startRuntimeForPeer(link, result, false)
+	s.startRuntimeForPeer(lnk, result, false)
 }
 
 // runOutboundLoop continuously dials endpoint, runs the initiator
@@ -352,12 +352,12 @@ func (s *Session) runOutboundLoop(endpoint string) {
 // and installs the runtime via the tiebreak-aware path. ctx bounds the
 // dial only; the handshake gets its own budget (see runInitiatorHandshake).
 func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZID wire.ZenohID) (*session.Runtime, error) {
-	link, err := session.DialOne(ctx, endpoint, s.linkConfig(true))
+	lnk, err := link.DialOne(ctx, endpoint, s.linkConfig(true))
 	if err != nil {
 		return nil, err
 	}
 	if err := s.inner.BeginHandshake(); err != nil {
-		_ = link.Close()
+		_ = lnk.Close()
 		return nil, err
 	}
 	hcfg := session.DefaultHandshakeConfig()
@@ -366,12 +366,12 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 	hcfg.ExpectedZID = expectedZID
 	hcfg.UsrPwd = s.usrpwd
 	hcfg.EnableCompression = s.cfg.Compression
-	result, err := s.runInitiatorHandshake(ctx, true, link, hcfg)
+	result, err := s.runInitiatorHandshake(ctx, true, lnk, hcfg)
 	if err != nil {
-		_ = link.Close()
+		_ = lnk.Close()
 		return nil, fmt.Errorf("handshake: %w", err)
 	}
-	rt, err := s.startRuntimeForPeer(link, result, true)
+	rt, err := s.startRuntimeForPeer(lnk, result, true)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +386,7 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 // it. The tiebreak rule keeps the link whose initiator has the
 // lexicographically-smaller ZID — both sides reach the same decision
 // because each evaluates the same predicate on the same pair.
-func (s *Session) startRuntimeForPeer(link transport.Link, result *session.HandshakeResult, isInitiator bool) (*session.Runtime, error) {
+func (s *Session) startRuntimeForPeer(lnk link.Link, result *session.HandshakeResult, isInitiator bool) (*session.Runtime, error) {
 	myZID := s.zid.ToWireID().Bytes
 	peerZID := result.PeerZID.Bytes
 
@@ -405,7 +405,7 @@ func (s *Session) startRuntimeForPeer(link transport.Link, result *session.Hands
 			// far end, doesn't see it drop. Hand the surviving runtime
 			// back so a dial-loop caller has something to observe via
 			// Done() instead of dereferencing nil.
-			_ = link.Close()
+			_ = lnk.Close()
 			return existing, nil
 		}
 		// New connection wins — drop the old one before installing.
@@ -413,12 +413,12 @@ func (s *Session) startRuntimeForPeer(link transport.Link, result *session.Hands
 	}
 
 	rt, err := s.inner.Run(session.RunConfig{
-		Link:     link,
+		Link:     lnk,
 		Result:   result,
 		Dispatch: s.inner.NetworkDispatcherForPeer(result.PeerZID),
 	})
 	if err != nil {
-		_ = link.Close()
+		_ = lnk.Close()
 		return nil, fmt.Errorf("run: %w", err)
 	}
 

@@ -1,9 +1,9 @@
-// Package multicast provides shared UDP multicast socket plumbing used
-// by both internal/scout (SCOUT/HELLO) and internal/transport's UDP
-// multicast Link (JOIN/FRAME). The two callers need the same IPv4 / IPv6
-// resolution, group join, TTL, interface, and loopback control logic;
-// keeping it in one place avoids drift.
-package multicast
+package link
+
+// The UDP multicast socket plumbing in this file is shared by
+// internal/scout (SCOUT/HELLO) and the UDP multicast Link (JOIN/FRAME).
+// Both need the same IPv4 / IPv6 resolution, group join, TTL, interface,
+// and loopback control logic; keeping it in one place avoids drift.
 
 import (
 	"fmt"
@@ -14,13 +14,13 @@ import (
 	"golang.org/x/net/ipv6"
 )
 
-// Plan describes which UDP sockets to open for a multicast operation.
+// MulticastPlan describes which UDP sockets to open for a multicast operation.
 //
-// The same Plan can request: a send socket targeting the multicast group
+// The same MulticastPlan can request: a send socket targeting the multicast group
 // (EnableSend), a listen socket joined to the group (EnableListen),
-// additional unicast send targets (Unicast), or a combination. Open
-// returns Sockets with the relevant fields populated and zeros the rest.
-type Plan struct {
+// additional unicast send targets (Unicast), or a combination. OpenMulticast
+// returns MulticastSockets with the relevant fields populated and zeros the rest.
+type MulticastPlan struct {
 	// Group is the multicast group as "host:port" (e.g. "224.0.0.224:7446"
 	// or "[ff02::224]:7446"). Empty means no multicast — only Unicast
 	// targets will be opened.
@@ -56,9 +56,9 @@ type Plan struct {
 	Unicast []string
 }
 
-// Sockets is the set of UDP sockets opened for a Plan. Any field may be
-// nil — for example, a listen-only Plan leaves SendV4/SendV6 nil.
-type Sockets struct {
+// MulticastSockets is the set of UDP sockets opened for a MulticastPlan. Any field may be
+// nil — for example, a listen-only MulticastPlan leaves SendV4/SendV6 nil.
+type MulticastSockets struct {
 	SendV4   *net.UDPConn
 	SendV6   *net.UDPConn
 	ListenV4 *net.UDPConn
@@ -72,7 +72,7 @@ type Sockets struct {
 }
 
 // Conns returns every non-nil socket as a flat slice for iteration.
-func (s *Sockets) Conns() []*net.UDPConn {
+func (s *MulticastSockets) Conns() []*net.UDPConn {
 	out := make([]*net.UDPConn, 0, 4)
 	for _, c := range []*net.UDPConn{s.SendV4, s.SendV6, s.ListenV4, s.ListenV6} {
 		if c != nil {
@@ -85,7 +85,7 @@ func (s *Sockets) Conns() []*net.UDPConn {
 // CloseAll closes every non-nil socket. Idempotent — closing an already-
 // closed UDPConn is a no-op for our purposes (the returned error is
 // silently dropped).
-func (s *Sockets) CloseAll() {
+func (s *MulticastSockets) CloseAll() {
 	for _, c := range s.Conns() {
 		_ = c.Close()
 	}
@@ -95,14 +95,14 @@ func (s *Sockets) CloseAll() {
 // already-elapsed deadline. Readers translate the resulting timeout into
 // a clean shutdown signal, so this should run before CloseAll to avoid
 // racing a close with an in-flight Read.
-func (s *Sockets) UnblockReaders() {
+func (s *MulticastSockets) UnblockReaders() {
 	now := time.Now()
 	for _, c := range s.Conns() {
 		_ = c.SetReadDeadline(now)
 	}
 }
 
-// resolved is the internal expansion of a Plan: parsed multicast group
+// resolved is the internal expansion of a MulticastPlan: parsed multicast group
 // + parsed unicast targets, split by IP family.
 type resolved struct {
 	targetsV4 []*net.UDPAddr
@@ -111,7 +111,7 @@ type resolved struct {
 	mcastV6   *net.UDPAddr
 }
 
-func resolvePlan(plan Plan) (*resolved, error) {
+func resolvePlan(plan MulticastPlan) (*resolved, error) {
 	r := &resolved{}
 	if plan.Group != "" && (plan.EnableSend || plan.EnableListen) {
 		u, err := net.ResolveUDPAddr("udp", plan.Group)
@@ -144,15 +144,15 @@ func resolvePlan(plan Plan) (*resolved, error) {
 	return r, nil
 }
 
-// Open resolves the Plan's targets and opens the requested UDP sockets.
-// Returns the Sockets bundle on success; a partially-opened bundle is
+// OpenMulticast resolves the MulticastPlan's targets and opens the requested UDP sockets.
+// Returns the MulticastSockets bundle on success; a partially-opened bundle is
 // closed before any error is returned.
-func Open(plan Plan) (*Sockets, error) {
+func OpenMulticast(plan MulticastPlan) (*MulticastSockets, error) {
 	r, err := resolvePlan(plan)
 	if err != nil {
 		return nil, err
 	}
-	out := &Sockets{
+	out := &MulticastSockets{
 		TargetsV4: r.targetsV4,
 		TargetsV6: r.targetsV6,
 		McastV4:   r.mcastV4,
@@ -199,7 +199,7 @@ func Open(plan Plan) (*Sockets, error) {
 // applySendOpts applies TTL / outgoing-interface / loopback overrides to
 // a send socket. IPv4 and IPv6 use separate x/net PacketConn types that
 // share the same method shape, so one helper covers both.
-func applySendOpts(c *net.UDPConn, isV6 bool, plan Plan) error {
+func applySendOpts(c *net.UDPConn, isV6 bool, plan MulticastPlan) error {
 	if isV6 {
 		p := ipv6.NewPacketConn(c)
 		if plan.TTL > 0 {

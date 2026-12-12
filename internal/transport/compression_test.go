@@ -7,12 +7,13 @@ import (
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 )
 
 // queueLink hands every written batch back to the next ReadBatch, so a
 // compressedLink can be read from what it wrote.
 type queueLink struct {
-	Link
+	link.Link
 	batches [][]byte
 }
 

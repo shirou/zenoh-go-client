@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
@@ -16,7 +17,7 @@ import (
 // RunConfig bundles everything Session.Run needs to start the per-runtime
 // goroutines once a link is up and a handshake has completed.
 type RunConfig struct {
-	Link      transport.Link
+	Link      link.Link
 	Result    *HandshakeResult
 	OutQSize  int             // buffered size of the outbound item queue
 	MaxMsgSz  int             // cap for FRAGMENT reassembly
@@ -47,7 +48,7 @@ type Runtime struct {
 	writerDone chan struct{}
 	stopOnce   sync.Once
 	done       chan struct{}
-	link       transport.Link
+	link       link.Link
 
 	// aliases holds the LocalAliases whose D_KEYEXPR this link has been
 	// sent. Only these may name their key by id here; a fresh link starts

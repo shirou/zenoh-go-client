@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -26,7 +27,7 @@ type InboundDispatch func(h codec.Header, r *codec.Reader) error
 
 // ReaderConfig bundles the stateful dependencies a reader loop needs.
 type ReaderConfig struct {
-	Link           transport.Link
+	Link           link.Link
 	Reassembler    *transport.Reassembler
 	Dispatch       InboundDispatch
 	Logger         *slog.Logger

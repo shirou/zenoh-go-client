@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
-	"github.com/shirou/zenoh-go-client/internal/transport"
 )
 
 // TLSConfig configures the tls/ scheme. Fields map to zenoh-rust's
@@ -91,10 +91,10 @@ func (t TLSConfig) redacted() tlsConfigFields {
 // serve a router and its clients: the listen pair when the session
 // listens on tls/, the connect pair when mTLS sends it. The root CA is
 // always read, since dials to scouted peers need it too.
-func buildLinkConfig(c Config) (transport.LinkConfig, error) {
+func buildLinkConfig(c Config) (link.LinkConfig, error) {
 	t := c.TLS
 	listening := c.Mode != ModeClient && hasScheme(c.ListenEndpoints, locator.SchemeTLS)
-	var opts transport.TLSOptions
+	var opts link.TLSOptions
 	items := []struct {
 		name      string
 		path, b64 string
@@ -113,7 +113,7 @@ func buildLinkConfig(c Config) (transport.LinkConfig, error) {
 		}
 		data, err := loadPEMSource(it.name, it.path, it.b64)
 		if err != nil {
-			return transport.LinkConfig{}, err
+			return link.LinkConfig{}, err
 		}
 		*it.dst = data
 	}
@@ -121,17 +121,17 @@ func buildLinkConfig(c Config) (transport.LinkConfig, error) {
 	opts.VerifyName = !t.SkipNameVerification
 	opts.CloseOnExpiration = t.CloseLinkOnExpiration
 
-	tc, err := transport.NewTLSConfig(opts)
+	tc, err := link.NewTLSConfig(opts)
 	if err != nil {
-		return transport.LinkConfig{}, fmt.Errorf("zenoh: %w", err)
+		return link.LinkConfig{}, fmt.Errorf("zenoh: %w", err)
 	}
 	if hasScheme(c.Endpoints, locator.SchemeTLS) && tc.ClientErr() != nil {
-		return transport.LinkConfig{}, fmt.Errorf("zenoh: %w", tc.ClientErr())
+		return link.LinkConfig{}, fmt.Errorf("zenoh: %w", tc.ClientErr())
 	}
 	if listening && tc.ServerErr() != nil {
-		return transport.LinkConfig{}, fmt.Errorf("zenoh: %w", tc.ServerErr())
+		return link.LinkConfig{}, fmt.Errorf("zenoh: %w", tc.ServerErr())
 	}
-	return transport.LinkConfig{TLS: tc}, nil
+	return link.LinkConfig{TLS: tc}, nil
 }
 
 // loadPEMSource returns the bytes of one certificate or key given either as

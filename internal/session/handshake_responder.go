@@ -7,7 +7,7 @@ import (
 	"fmt"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/transport"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -60,13 +60,13 @@ func DefaultAcceptConfig() AcceptConfig {
 // ctx bounds the exchange the same way as in DoHandshake. Callers should
 // give it a deadline: otherwise a client that connects and stays silent
 // pins the accepting goroutine for as long as the connection stays open.
-func DoHandshakeResponder(ctx context.Context, link transport.Link, cfg AcceptConfig) (*HandshakeResult, error) {
-	return runHandshake(ctx, link, "handshake-responder", func() (*HandshakeResult, error) {
-		return doHandshakeResponder(link, cfg)
+func DoHandshakeResponder(ctx context.Context, lnk link.Link, cfg AcceptConfig) (*HandshakeResult, error) {
+	return runHandshake(ctx, lnk, "handshake-responder", func() (*HandshakeResult, error) {
+		return doHandshakeResponder(lnk, cfg)
 	})
 }
 
-func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResult, error) {
+func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*HandshakeResult, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake-responder: local ZID must be 1..16 bytes")
 	}
@@ -78,16 +78,16 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 	}
 
 	// --- INIT SYN ---
-	initSyn, err := readInitSyn(link)
+	initSyn, err := readInitSyn(lnk)
 	if err != nil {
 		return nil, err
 	}
 	if initSyn.Version != wire.ProtoVersion {
-		_ = sendClose(link, CloseReasonInvalid)
+		_ = sendClose(lnk, CloseReasonInvalid)
 		return nil, fmt.Errorf("handshake-responder: peer version %#x, want %#x", initSyn.Version, wire.ProtoVersion)
 	}
 	if initSyn.ZID.Equal(cfg.ZID) {
-		_ = sendClose(link, CloseReasonConnectionToSelf)
+		_ = sendClose(lnk, CloseReasonConnectionToSelf)
 		return nil, &CloseReasonErr{Reason: CloseReasonConnectionToSelf}
 	}
 
@@ -141,22 +141,22 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 		var ext codec.Extension
 		nonce, ext, err = usrpwdChallenge(initSyn.Extensions)
 		if err != nil {
-			_ = sendAuthClose(link)
+			_ = sendAuthClose(lnk)
 			return nil, fmt.Errorf("handshake-responder: %w", err)
 		}
 		initAck.Extensions = append(initAck.Extensions, ext)
 	}
-	if err := writeTransport(link, initAck); err != nil {
+	if err := writeTransport(lnk, initAck); err != nil {
 		return nil, fmt.Errorf("send INIT ACK: %w", err)
 	}
 
 	// --- OPEN SYN ---
-	openSyn, err := readOpenSyn(link)
+	openSyn, err := readOpenSyn(lnk)
 	if err != nil {
 		return nil, err
 	}
 	if !bytes.Equal(openSyn.Cookie, cookie) {
-		_ = sendClose(link, CloseReasonInvalid)
+		_ = sendClose(lnk, CloseReasonInvalid)
 		return nil, fmt.Errorf("handshake-responder: OPEN SYN cookie mismatch")
 	}
 
@@ -184,12 +184,12 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 	if cfg.UsrPwd != nil {
 		ext, err := verifyUsrPwd(cfg.UsrPwd, nonce, openSyn.Extensions)
 		if err != nil {
-			_ = sendAuthClose(link)
+			_ = sendAuthClose(lnk)
 			return nil, fmt.Errorf("handshake-responder: %w", err)
 		}
 		openAck.Extensions = append(openAck.Extensions, ext)
 	}
-	if err := writeTransport(link, openAck); err != nil {
+	if err := writeTransport(lnk, openAck); err != nil {
 		return nil, fmt.Errorf("send OPEN ACK: %w", err)
 	}
 
@@ -207,8 +207,8 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 	}, nil
 }
 
-func readInitSyn(link transport.Link) (*wire.Init, error) {
-	m, err := readHandshakeAck(link, "INIT SYN", wire.IDTransportInit, wire.DecodeInit)
+func readInitSyn(lnk link.Link) (*wire.Init, error) {
+	m, err := readHandshakeAck(lnk, "INIT SYN", wire.IDTransportInit, wire.DecodeInit)
 	if err != nil {
 		return nil, err
 	}
@@ -218,8 +218,8 @@ func readInitSyn(link transport.Link) (*wire.Init, error) {
 	return m, nil
 }
 
-func readOpenSyn(link transport.Link) (*wire.Open, error) {
-	m, err := readHandshakeAck(link, "OPEN SYN", wire.IDTransportOpen, wire.DecodeOpen)
+func readOpenSyn(lnk link.Link) (*wire.Open, error) {
+	m, err := readHandshakeAck(lnk, "OPEN SYN", wire.IDTransportOpen, wire.DecodeOpen)
 	if err != nil {
 		return nil, err
 	}

@@ -1,7 +1,10 @@
-// Package transport provides the link abstraction over which Zenoh protocol
-// messages are exchanged. Concrete TCP/TLS implementations register
-// themselves via RegisterDialer.
-package transport
+// Package link provides the physical link abstraction over which Zenoh
+// batches are exchanged: TCP, TLS, Unix sockets, WebSocket and UDP
+// multicast. A Link moves opaque batches; it knows nothing about the
+// messages inside them, so this package does not depend on internal/wire.
+// Concrete implementations register themselves via RegisterDialer and
+// RegisterListenerFactory.
+package link
 
 import (
 	"context"

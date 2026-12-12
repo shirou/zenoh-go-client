@@ -1,6 +1,10 @@
 package transport
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+
+	"github.com/shirou/zenoh-go-client/internal/link"
+)
 
 // TrafficStats holds cumulative traffic counters. Every method is safe
 // for concurrent use and does nothing on a nil receiver, so code paths
@@ -97,16 +101,16 @@ func (t *TrafficStats) Snapshot() TrafficSnapshot {
 	return s
 }
 
-// countingLink counts the batches that pass through a Link.
+// countingLink counts the batches that pass through a link.Link.
 type countingLink struct {
-	Link
+	link.Link
 	stats *TrafficStats
 }
 
 // NewCountingLink wraps l so every batch it reads or writes is counted in
 // stats. Wrap the raw link, beneath any compression, so the counts are
 // the bytes that cross the network.
-func NewCountingLink(l Link, stats *TrafficStats) Link {
+func NewCountingLink(l link.Link, stats *TrafficStats) link.Link {
 	return &countingLink{Link: l, stats: stats}
 }
 

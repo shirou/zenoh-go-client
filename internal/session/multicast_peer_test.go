@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
@@ -27,18 +28,18 @@ func startMulticast(t *testing.T, group string, zid wire.ZenohID) (*Session, *Mu
 func startMulticastWithDispatch(t *testing.T, group string, zid wire.ZenohID, dispatch MulticastInboundDispatch) (*Session, *MulticastRuntime) {
 	t.Helper()
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: group}
-	link, err := transport.DialMulticastUDP(loc, transport.MulticastDialOpts{})
+	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
 		t.Fatalf("DialMulticastUDP: %v", err)
 	}
 	s := New()
 	rt, err := s.StartMulticastPeer(MulticastConfig{
-		Link:             link,
+		Link:             lnk,
 		ZID:              zid,
 		WhatAmI:          wire.WhatAmIPeer,
 		LeaseMillis:      1000,
 		KeepAliveDivisor: 4, // 250ms send cadence
-		BatchSize:        uint16(transport.MulticastBatchSize),
+		BatchSize:        uint16(link.MulticastBatchSize),
 		Resolution:       wire.DefaultResolution,
 		EvictionInterval: 200 * time.Millisecond,
 		Dispatch:         dispatch,
@@ -108,7 +109,7 @@ func TestMulticastPeerLeaseEviction(t *testing.T) {
 
 	// listener-only session — populates a peer table but emits no JOIN.
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: group}
-	listener, err := transport.DialMulticastUDP(loc, transport.MulticastDialOpts{})
+	listener, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
 		t.Fatalf("Dial(listener): %v", err)
 	}
@@ -120,7 +121,7 @@ func TestMulticastPeerLeaseEviction(t *testing.T) {
 		WhatAmI:          wire.WhatAmIPeer,
 		LeaseMillis:      300, // tiny lease so eviction is fast
 		KeepAliveDivisor: 4,
-		BatchSize:        uint16(transport.MulticastBatchSize),
+		BatchSize:        uint16(link.MulticastBatchSize),
 		Resolution:       wire.DefaultResolution,
 		EvictionInterval: 100 * time.Millisecond,
 	})
@@ -130,7 +131,7 @@ func TestMulticastPeerLeaseEviction(t *testing.T) {
 	defer listenRt.Close()
 
 	// transient peer that emits one JOIN then dies.
-	peerLink, err := transport.DialMulticastUDP(loc, transport.MulticastDialOpts{})
+	peerLink, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +142,7 @@ func TestMulticastPeerLeaseEviction(t *testing.T) {
 		WhatAmI:          wire.WhatAmIPeer,
 		LeaseMillis:      300,
 		KeepAliveDivisor: 4,
-		BatchSize:        uint16(transport.MulticastBatchSize),
+		BatchSize:        uint16(link.MulticastBatchSize),
 		Resolution:       wire.DefaultResolution,
 		EvictionInterval: 100 * time.Millisecond,
 	})
@@ -189,19 +190,19 @@ func TestMulticastPeerSelfFilter(t *testing.T) {
 	group := fmt.Sprintf("224.0.0.232:%d", port)
 
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: group}
-	link, err := transport.DialMulticastUDP(loc, transport.MulticastDialOpts{})
+	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := New()
 	defer s.Close()
 	rt, err := s.StartMulticastPeer(MulticastConfig{
-		Link:             link,
+		Link:             lnk,
 		ZID:              wire.ZenohID{Bytes: []byte{0xFE, 0xFE}},
 		WhatAmI:          wire.WhatAmIPeer,
 		LeaseMillis:      1000,
 		KeepAliveDivisor: 4,
-		BatchSize:        uint16(transport.MulticastBatchSize),
+		BatchSize:        uint16(link.MulticastBatchSize),
 		Resolution:       wire.DefaultResolution,
 		EvictionInterval: 200 * time.Millisecond,
 	})
@@ -387,7 +388,7 @@ func TestMulticastFragmentPropagation(t *testing.T) {
 	}
 
 	// Build a payload > MulticastBatchSize so the fragmenter kicks in.
-	payload := []byte(strings.Repeat("X", transport.MulticastBatchSize*2))
+	payload := []byte(strings.Repeat("X", link.MulticastBatchSize*2))
 	push := &wire.Push{
 		KeyExpr: wire.WireExpr{Suffix: "demo/big"},
 		Body:    &wire.PutBody{Payload: payload},
@@ -456,7 +457,7 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: group}
 	// LoopbackDisabled defaults to false → our datagrams come back.
-	link, err := transport.DialMulticastUDP(loc, transport.MulticastDialOpts{})
+	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -464,12 +465,12 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 	defer s.Close()
 	zid := wire.ZenohID{Bytes: []byte{0xCA, 0xFE}}
 	rt, err := s.StartMulticastPeer(MulticastConfig{
-		Link:             link,
+		Link:             lnk,
 		ZID:              zid,
 		WhatAmI:          wire.WhatAmIPeer,
 		LeaseMillis:      1000,
 		KeepAliveDivisor: 4,
-		BatchSize:        uint16(transport.MulticastBatchSize),
+		BatchSize:        uint16(link.MulticastBatchSize),
 		Resolution:       wire.DefaultResolution,
 		EvictionInterval: 200 * time.Millisecond,
 		Dispatch:         dispatch,
@@ -509,19 +510,19 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 // owns is joined by Close.
 func TestMulticastPeerCloseLeaks(t *testing.T) {
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: "224.0.0.233:19501"}
-	link, err := transport.DialMulticastUDP(loc, transport.MulticastDialOpts{})
+	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := New()
 	defer s.Close()
 	rt, err := s.StartMulticastPeer(MulticastConfig{
-		Link:             link,
+		Link:             lnk,
 		ZID:              wire.ZenohID{Bytes: []byte{0x77}},
 		WhatAmI:          wire.WhatAmIPeer,
 		LeaseMillis:      1000,
 		KeepAliveDivisor: 4,
-		BatchSize:        uint16(transport.MulticastBatchSize),
+		BatchSize:        uint16(link.MulticastBatchSize),
 		Resolution:       wire.DefaultResolution,
 		EvictionInterval: 200 * time.Millisecond,
 	})

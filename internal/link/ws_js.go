@@ -1,6 +1,6 @@
 //go:build js
 
-package transport
+package link
 
 import "github.com/shirou/zenoh-go-client/internal/locator"
 

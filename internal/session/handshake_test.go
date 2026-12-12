@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/transport"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -28,9 +28,9 @@ type mockPeer struct {
 
 // RunOnce reads INIT SYN then OPEN SYN on link and writes the matching ACKs.
 // Returns after OPEN ACK is written.
-func (p *mockPeer) RunOnce(link transport.Link) error {
+func (p *mockPeer) RunOnce(lnk link.Link) error {
 	// ---- INIT SYN ----
-	initSyn, err := readTransportMsg[*wire.Init](link, wire.IDTransportInit, wire.DecodeInit)
+	initSyn, err := readTransportMsg[*wire.Init](lnk, wire.IDTransportInit, wire.DecodeInit)
 	if err != nil {
 		return err
 	}
@@ -69,12 +69,12 @@ func (p *mockPeer) RunOnce(link transport.Link) error {
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
 	}
-	if err := writeTransport(link, ack); err != nil {
+	if err := writeTransport(lnk, ack); err != nil {
 		return err
 	}
 
 	// ---- OPEN SYN ----
-	openSyn, err := readTransportMsg[*wire.Open](link, wire.IDTransportOpen, wire.DecodeOpen)
+	openSyn, err := readTransportMsg[*wire.Open](lnk, wire.IDTransportOpen, wire.DecodeOpen)
 	if err != nil {
 		return err
 	}
@@ -94,15 +94,15 @@ func (p *mockPeer) RunOnce(link transport.Link) error {
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
 	}
-	return writeTransport(link, openAck)
+	return writeTransport(lnk, openAck)
 }
 
 // readTransportMsg reads one batch, expects header id, and decodes via the
 // provided decoder. Type parameter T is the concrete message pointer type.
-func readTransportMsg[T any](link transport.Link, wantID byte, dec func(*codec.Reader, codec.Header) (T, error)) (T, error) {
+func readTransportMsg[T any](lnk link.Link, wantID byte, dec func(*codec.Reader, codec.Header) (T, error)) (T, error) {
 	var zero T
 	buf := make([]byte, codec.MaxBatchSize)
-	n, err := link.ReadBatch(buf)
+	n, err := lnk.ReadBatch(buf)
 	if err != nil {
 		return zero, err
 	}

@@ -1,4 +1,4 @@
-package session
+package link
 
 import (
 	"context"
@@ -6,16 +6,15 @@ import (
 	"fmt"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
-	"github.com/shirou/zenoh-go-client/internal/transport"
 )
 
 // DialOne dials a single endpoint and returns the resulting Link.
-func DialOne(ctx context.Context, endpoint string, cfg transport.LinkConfig) (transport.Link, error) {
+func DialOne(ctx context.Context, endpoint string, cfg LinkConfig) (Link, error) {
 	loc, err := locator.Parse(endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("parse %q: %w", endpoint, err)
 	}
-	d := transport.DialerFor(loc.Scheme)
+	d := DialerFor(loc.Scheme)
 	if d == nil {
 		return nil, fmt.Errorf("no dialer for scheme %q", loc.Scheme)
 	}
@@ -32,7 +31,7 @@ func DialOne(ctx context.Context, endpoint string, cfg transport.LinkConfig) (tr
 //
 // ctx is passed through to each dialer, so a deadline or cancellation
 // short-circuits the remaining attempts.
-func DialFirst(ctx context.Context, endpoints []string, cfg transport.LinkConfig) (transport.Link, error) {
+func DialFirst(ctx context.Context, endpoints []string, cfg LinkConfig) (Link, error) {
 	if len(endpoints) == 0 {
 		return nil, fmt.Errorf("dialer: no endpoints")
 	}
@@ -48,7 +47,7 @@ func DialFirst(ctx context.Context, endpoints []string, cfg transport.LinkConfig
 			attempts = append(attempts, fmt.Errorf("parse %q: %w", ep, err))
 			continue
 		}
-		d := transport.DialerFor(loc.Scheme)
+		d := DialerFor(loc.Scheme)
 		if d == nil {
 			attempts = append(attempts, fmt.Errorf("%s: no dialer for scheme %q", ep, loc.Scheme))
 			continue

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	intkeyexpr "github.com/shirou/zenoh-go-client/internal/keyexpr"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/session"
-	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -42,7 +42,7 @@ type Session struct {
 	backoff session.ReconnectConfig
 	// linkCfg is the transport configuration built from cfg at Open
 	// (certificates already loaded) and handed to every dial and listen.
-	linkCfg transport.LinkConfig
+	linkCfg link.LinkConfig
 	// usrpwd authenticates handshakes; nil when it is off.
 	usrpwd *session.UsrPwd
 	inner  *session.Session
@@ -95,10 +95,10 @@ type Session struct {
 	// both see no existing entry and overwrite each other, leaving the
 	// non-canonical link installed and triggering a teardown cascade.
 	peerInstallMu sync.Mutex
-	// listeners is the list of bound transport.Listener instances in peer
+	// listeners is the list of bound link.Listener instances in peer
 	// mode. Close iterates them.
 	listenersMu sync.Mutex
-	listeners   []transport.Listener
+	listeners   []link.Listener
 
 	// multicastRuntimes holds every MulticastRuntime opened for a UDP
 	// endpoint in peer mode. Close iterates them.
@@ -273,7 +273,7 @@ func (s *Session) MulticastPeers() []Id {
 	return out
 }
 
-// closeAllListeners closes every transport.Listener registered by the
+// closeAllListeners closes every link.Listener registered by the
 // peer-mode supervisor. Idempotent.
 func (s *Session) closeAllListeners() {
 	s.listenersMu.Lock()
@@ -322,12 +322,12 @@ func (s *Session) peerIDsByRole(role wire.WhatAmI) []Id {
 // true so the dial window does not cut the handshake short (see
 // runInitiatorHandshake).
 func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*session.Runtime, error) {
-	link, err := session.DialFirst(ctx, s.cfg.Endpoints, s.linkConfig(ownHandshakeBudget))
+	lnk, err := link.DialFirst(ctx, s.cfg.Endpoints, s.linkConfig(ownHandshakeBudget))
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
 	if err := s.inner.BeginHandshake(); err != nil {
-		link.Close()
+		lnk.Close()
 		return nil, err
 	}
 	hcfg := session.DefaultHandshakeConfig()
@@ -335,18 +335,18 @@ func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*ses
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	hcfg.UsrPwd = s.usrpwd
 	hcfg.EnableCompression = s.cfg.Compression
-	result, err := s.runInitiatorHandshake(ctx, ownHandshakeBudget, link, hcfg)
+	result, err := s.runInitiatorHandshake(ctx, ownHandshakeBudget, lnk, hcfg)
 	if err != nil {
-		link.Close()
+		lnk.Close()
 		return nil, fmt.Errorf("handshake: %w", err)
 	}
 	rt, err := s.inner.Run(session.RunConfig{
-		Link:     link,
+		Link:     lnk,
 		Result:   result,
 		Dispatch: s.inner.NetworkDispatcherForPeer(result.PeerZID),
 	})
 	if err != nil {
-		link.Close()
+		lnk.Close()
 		return nil, fmt.Errorf("run: %w", err)
 	}
 	return rt, nil
@@ -441,19 +441,19 @@ const handshakeTimeout = 10 * time.Second
 // Background dial loops bound the dial by the backoff window, which can
 // be far shorter than a slow link's handshake round trips, so they use
 // the separate budget.
-func (s *Session) runInitiatorHandshake(ctx context.Context, ownBudget bool, link transport.Link, cfg session.HandshakeConfig) (*session.HandshakeResult, error) {
+func (s *Session) runInitiatorHandshake(ctx context.Context, ownBudget bool, lnk link.Link, cfg session.HandshakeConfig) (*session.HandshakeResult, error) {
 	if ownBudget {
 		var cancel context.CancelFunc
 		ctx, cancel = s.dialContext(handshakeTimeout)
 		defer cancel()
 	}
-	return session.DoHandshake(ctx, link, cfg)
+	return session.DoHandshake(ctx, lnk, cfg)
 }
 
 // linkConfig returns the transport configuration for one dial. With
 // ownHandshakeBudget a TLS handshake gets handshakeTimeout of its own, as
 // the zenoh handshake does, instead of whatever the dial window has left.
-func (s *Session) linkConfig(ownHandshakeBudget bool) transport.LinkConfig {
+func (s *Session) linkConfig(ownHandshakeBudget bool) link.LinkConfig {
 	cfg := s.linkCfg
 	if ownHandshakeBudget {
 		cfg.HandshakeTimeout = handshakeTimeout

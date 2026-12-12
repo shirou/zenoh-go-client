@@ -6,6 +6,7 @@ import (
 	"net"
 	"runtime/debug"
 
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 )
 
@@ -45,7 +46,7 @@ type OutboundItem struct {
 func writerLoop(
 	outQ <-chan OutboundItem,
 	batcher *transport.Batcher,
-	link transport.Link,
+	lnk link.Link,
 	closing <-chan struct{},
 	drain <-chan struct{},
 	writerDone chan<- struct{},
@@ -75,7 +76,7 @@ func writerLoop(
 				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link, logger); err != nil {
+			if err := handleItem(item, batcher, lnk, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed, draining outQ", err)
 				writeDead = true
 				continue
@@ -83,13 +84,13 @@ func writerLoop(
 			// Coalesce: opportunistically drain items already queued, then
 			// flush. Bursts batch together; idle single messages still
 			// reach the wire promptly.
-			writeDead = drainAvailable(outQ, batcher, link, logger, writeDead)
+			writeDead = drainAvailable(outQ, batcher, lnk, logger, writeDead)
 		case <-drain:
 			// Graceful stop: process whatever is already in outQ, then
 			// exit. The link is still open so the items make it to the
 			// wire; GracefulShutdown closes the link only after we
 			// finish.
-			drainOnExit(outQ, batcher, link, logger, writeDead)
+			drainOnExit(outQ, batcher, lnk, logger, writeDead)
 			return
 		case <-closing:
 			discardQueued(outQ, batcher)
@@ -117,7 +118,7 @@ func discardQueued(outQ <-chan OutboundItem, batcher *transport.Batcher) {
 func drainOnExit(
 	outQ <-chan OutboundItem,
 	batcher *transport.Batcher,
-	link transport.Link,
+	lnk link.Link,
 	logger *slog.Logger,
 	writeDead bool,
 ) {
@@ -128,7 +129,7 @@ func drainOnExit(
 				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link, logger); err != nil {
+			if err := handleItem(item, batcher, lnk, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed during drain", err)
 				writeDead = true
 			}
@@ -149,7 +150,7 @@ func drainOnExit(
 func drainAvailable(
 	outQ <-chan OutboundItem,
 	batcher *transport.Batcher,
-	link transport.Link,
+	lnk link.Link,
 	logger *slog.Logger,
 	writeDead bool,
 ) bool {
@@ -160,7 +161,7 @@ func drainAvailable(
 				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link, logger); err != nil {
+			if err := handleItem(item, batcher, lnk, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed, draining outQ", err)
 				writeDead = true
 			}
@@ -186,7 +187,7 @@ func countDropped(batcher *transport.Batcher, item OutboundItem) {
 	}
 }
 
-func handleItem(item OutboundItem, batcher *transport.Batcher, link transport.Link, logger *slog.Logger) error {
+func handleItem(item OutboundItem, batcher *transport.Batcher, lnk link.Link, logger *slog.Logger) error {
 	switch {
 	case item.NetworkMsg != nil:
 		err := batcher.Enqueue(item.NetworkMsg)
@@ -202,7 +203,7 @@ func handleItem(item OutboundItem, batcher *transport.Batcher, link transport.Li
 		if err := batcher.FlushAll(); err != nil {
 			return err
 		}
-		return link.WriteBatch(item.RawBatch)
+		return lnk.WriteBatch(item.RawBatch)
 	default:
 		return nil // empty item
 	}

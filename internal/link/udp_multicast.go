@@ -1,4 +1,4 @@
-package transport
+package link
 
 import (
 	"errors"
@@ -6,7 +6,6 @@ import (
 	"net"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
-	"github.com/shirou/zenoh-go-client/internal/multicast"
 )
 
 // MulticastBatchSize is the default batch size for multicast (datagram)
@@ -56,7 +55,7 @@ func DialMulticastUDP(loc locator.Locator, opts MulticastDialOpts) (*UDPMulticas
 	if loc.Scheme != locator.SchemeUDP {
 		return nil, fmt.Errorf("udp_multicast: expected udp scheme, got %q", loc.Scheme)
 	}
-	plan := multicast.Plan{
+	plan := MulticastPlan{
 		Group:            loc.Address,
 		Interface:        opts.Interface,
 		TTL:              opts.TTL,
@@ -64,7 +63,7 @@ func DialMulticastUDP(loc locator.Locator, opts MulticastDialOpts) (*UDPMulticas
 		EnableListen:     true,
 		LoopbackDisabled: opts.LoopbackDisabled,
 	}
-	sockets, err := multicast.Open(plan)
+	sockets, err := OpenMulticast(plan)
 	if err != nil {
 		return nil, fmt.Errorf("udp_multicast: open sockets: %w", err)
 	}

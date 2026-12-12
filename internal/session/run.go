@@ -209,6 +209,8 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	// size that also holds the length prefix, and drops the link when a
 	// batch does not fit, so the prefix counts toward the limit.
 	batchSize := int(cfg.Result.NegotiatedBatchSize) - codec.StreamLengthSize
+	// Count beneath compression, so the bytes are what crosses the network.
+	cfg.Link = transport.NewCountingLink(cfg.Link, &s.stats)
 	if cfg.Result.CompressionEnabled {
 		// Leave room for the header byte the compressing link adds too, so
 		// a batch that does not shrink still fits.
@@ -222,6 +224,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		snMask,
 		cfg.Link.WriteBatch,
 	)
+	batcher.SetStats(&s.stats)
 
 	rt := &Runtime{
 		OutQ:       outQ,
@@ -247,6 +250,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 			Reassembler:    reasm,
 			Dispatch:       cfg.Dispatch,
 			Logger:         s.logger,
+			Stats:          &s.stats,
 			LastRecvUnixMs: lastRecv,
 			OnClose: func(reason uint8) {
 				select {

@@ -30,7 +30,8 @@ type ReaderConfig struct {
 	Reassembler    *transport.Reassembler
 	Dispatch       InboundDispatch
 	Logger         *slog.Logger
-	LastRecvUnixMs *atomic.Int64 // set on every inbound batch for lease watchdog
+	Stats          *transport.TrafficStats // counts received network messages; may be nil
+	LastRecvUnixMs *atomic.Int64           // set on every inbound batch for lease watchdog
 	// OnClose is invoked if the peer sends a CLOSE. Receives the reason code.
 	OnClose func(reason uint8)
 }
@@ -113,10 +114,12 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 			}
 			return nil
 		case wire.IDTransportFrame:
-			if _, err := wire.DecodeFrame(r, h); err != nil {
+			frame, err := wire.DecodeFrame(r, h)
+			if err != nil {
 				return fmt.Errorf("FRAME: %w", err)
 			}
-			if err := dispatchFrameMessages(cfg, r); err != nil {
+			prio := transport.LanePriorityFromExts(frame.Extensions)
+			if err := dispatchFrameMessages(cfg, r, prio); err != nil {
 				return err
 			}
 			// Keep iterating: the frame body ended at the first
@@ -140,7 +143,7 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 				return nil
 			}
 			if complete != nil {
-				if err := dispatchFrameBody(cfg, complete); err != nil {
+				if err := dispatchFrameBody(cfg, complete, lane.Priority); err != nil {
 					return err
 				}
 			}
@@ -162,7 +165,7 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 // the batch is exhausted or the next header byte is not a network message —
 // the following transport message of the same batch (e.g. a new FRAME for a
 // different reliability/priority lane) starts there.
-func dispatchFrameMessages(cfg ReaderConfig, r *codec.Reader) error {
+func dispatchFrameMessages(cfg ReaderConfig, r *codec.Reader, prio uint8) error {
 	for r.Len() > 0 {
 		b, err := r.PeekByte()
 		if err != nil {
@@ -171,6 +174,7 @@ func dispatchFrameMessages(cfg ReaderConfig, r *codec.Reader) error {
 		if !wire.IsNetworkMessageID(b & codec.HdrIDMask) {
 			return nil
 		}
+		start := r.Len()
 		h, err := r.DecodeHeader()
 		if err != nil {
 			return fmt.Errorf("network header: %w", err)
@@ -179,6 +183,7 @@ func dispatchFrameMessages(cfg ReaderConfig, r *codec.Reader) error {
 		if err := cfg.Dispatch(h, r); err != nil {
 			return err
 		}
+		cfg.Stats.AddRxMessage(prio, start-r.Len())
 		// Safety net: if bytes remain but Dispatch didn't consume any,
 		// we'd loop forever on the same header. Empty-body messages
 		// legitimately leave r.Len() == 0 here, so only error when there
@@ -194,9 +199,10 @@ func dispatchFrameMessages(cfg ReaderConfig, r *codec.Reader) error {
 // reassembled FRAGMENT chain. Unlike a FRAME body inside a batch, the buffer
 // contains nothing but NetworkMessages, so a non-network header byte is
 // corruption rather than a frame boundary.
-func dispatchFrameBody(cfg ReaderConfig, body []byte) error {
+func dispatchFrameBody(cfg ReaderConfig, body []byte, prio uint8) error {
 	r := codec.NewReader(body)
 	for r.Len() > 0 {
+		start := r.Len()
 		h, err := r.DecodeHeader()
 		if err != nil {
 			return fmt.Errorf("network header: %w", err)
@@ -205,6 +211,7 @@ func dispatchFrameBody(cfg ReaderConfig, body []byte) error {
 		if err := cfg.Dispatch(h, r); err != nil {
 			return err
 		}
+		cfg.Stats.AddRxMessage(prio, start-r.Len())
 		if r.Len() > 0 && r.Len() == before {
 			return fmt.Errorf("dispatch did not consume network message id=%#x", h.ID)
 		}

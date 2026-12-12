@@ -163,6 +163,8 @@ Runnable variants live under [`examples/`](examples/):
   the Authentication section
 - LZ4 batch compression on unicast links (`transport/unicast/compression`);
   see the Compression section
+- Cumulative traffic counters (`Session.Stats`), per priority, for expvar
+  or Prometheus; see the Traffic statistics section
 - INIT / OPEN 4-message handshake (initiator and responder)
 - Session lease + KEEPALIVE ticker
 - Lease watchdog (detects silent peer)
@@ -505,8 +507,37 @@ ZID + role, negotiated batch size + resolution + leases, QoS and
 compression flags). Returns
 `nil` when the session is closed or mid-reconnect.
 
-Per-lane byte / message counters (cumulative traffic statistics) are not yet
-exposed — only the negotiated handshake parameters above.
+### Traffic statistics
+
+`Session.Stats()` returns cumulative counters for every link the session
+has had since `Open` (unicast and multicast, across reconnects):
+
+- `TxBytes` / `TxBatches` / `RxBytes` / `RxBatches`: batches on the wire,
+  in bytes after compression and without the stream length prefix
+- `Priorities[p]`: network messages and their encoded bytes on each
+  priority. A message counts as sent once the batch carrying it is
+  written to the link, and as received once it is handed to the session
+- `TxDropped`: network messages queued for sending that never reached the
+  link, because a write failed or the multicast queue was full
+
+Every message queued on a link counts once, either in `Priorities[p]` or
+in `TxDropped` (one queued in the instant its link closes can be lost
+uncounted). Messages from a peer that did not negotiate QoS carry no
+priority and count as `Data`. Handshake messages are not counted. The struct has JSON tags, so it can be
+published with expvar as is:
+
+```go
+expvar.Publish("zenoh", expvar.Func(func() any { return session.Stats() }))
+```
+
+For Prometheus, read the counters at scrape time:
+
+```go
+prometheus.MustRegister(prometheus.NewCounterFunc(
+    prometheus.CounterOpts{Name: "zenoh_tx_bytes_total", Help: "Bytes sent on zenoh links."},
+    func() float64 { return float64(session.Stats().TxBytes) },
+))
+```
 
 ### Context / cancellation
 
@@ -547,8 +578,6 @@ Not yet implemented, in rough priority order:
   `GetOptions.WithCancellation` accepts one; extend to liveliness Get /
   Querier Get for symmetry with zenoh-rust
 - **`SourceInfo` extension** (behind unstable)
-- **Per-lane traffic counters** — cumulative byte / message / drop counters
-  on top of the existing `Session.LinkInfo` snapshot
 - **QUIC**, **WebSocket**, **Serial** transports
   (dialer stubs are already registered; they return scheme-not-supported
   errors until a real implementation lands)
@@ -568,7 +597,6 @@ Not yet implemented, in rough priority order:
   closes this when Timestamp is set.
 - **Patch ≥ 1 wire features** (`BlockFirst`, FRAGMENT First/Drop markers)
 - Benchmark suite
-- expvar / Prometheus metrics hooks
 - Router-side entity-level ACL support
 
 ## Running the interop suite

@@ -19,7 +19,6 @@ func init() {
 var stubSchemes = []locator.Scheme{
 	locator.SchemeUDP,
 	locator.SchemeQUIC,
-	locator.SchemeWS,
 	locator.SchemeWSS,
 	locator.SchemeSerial,
 }
@@ -30,7 +29,6 @@ var stubSchemes = []locator.Scheme{
 var stubListenSchemes = []locator.Scheme{
 	locator.SchemeUDP,
 	locator.SchemeQUIC,
-	locator.SchemeWS,
 	locator.SchemeWSS,
 }
 

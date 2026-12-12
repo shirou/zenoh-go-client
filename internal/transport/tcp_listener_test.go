@@ -139,7 +139,7 @@ func TestTCPListenerContextCancel(t *testing.T) {
 }
 
 func TestStubListenerFactoryFails(t *testing.T) {
-	for _, s := range []locator.Scheme{locator.SchemeUDP, locator.SchemeQUIC} {
+	for _, s := range []locator.Scheme{locator.SchemeUDP, locator.SchemeQUIC, locator.SchemeWSS} {
 		f := ListenerFactoryFor(s)
 		if f == nil {
 			t.Errorf("scheme %q has no listener factory", s)

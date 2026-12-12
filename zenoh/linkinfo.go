@@ -6,8 +6,8 @@ package zenoh
 // track subsequent reconnects or CLOSE events. Session.LinkInfo returns nil
 // when no link is active (session closed, or reconnect in progress).
 type LinkInfo struct {
-	// Scheme is the transport scheme (e.g. "tcp", "tls" or
-	// "unixsock-stream").
+	// Scheme is the transport scheme (e.g. "tcp", "tls",
+	// "unixsock-stream" or "ws").
 	Scheme string
 
 	// LocalAddress is the local endpoint of the connection (e.g.

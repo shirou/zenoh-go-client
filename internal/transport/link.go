@@ -22,7 +22,8 @@ var ErrListenerClosed = errors.New("transport: listener closed")
 // and serializes Read calls.
 //
 // Each Read and Write operates on one framed batch (stream-based transports
-// prepend a u16 LE length; datagram transports use the datagram boundary).
+// prepend a u16 LE length; datagram transports use the datagram boundary;
+// WebSocket uses the message boundary).
 type Link interface {
 	// ReadBatch fills buf with one framed batch and returns the number of
 	// bytes read. Returns io.EOF on clean close.
@@ -48,11 +49,11 @@ type LinkConfig struct {
 	// and no client certificate, and refuses to listen. zenoh.Open always
 	// sets it; nil is what a bare LinkConfig{} gets.
 	TLS *TLSConfig
-	// HandshakeTimeout, when positive, gives a TLS handshake its own
-	// budget instead of the remainder of the dial context's deadline, so a
-	// short dial window cannot cut every handshake short. Cancelling the
-	// dial context still aborts the handshake. Zero bounds the handshake
-	// by the dial context alone.
+	// HandshakeTimeout, when positive, gives a TLS or WebSocket handshake
+	// its own budget instead of the remainder of the dial context's
+	// deadline, so a short dial window cannot cut every handshake short.
+	// Cancelling the dial context still aborts the handshake. Zero bounds
+	// the handshake by the dial context alone.
 	HandshakeTimeout time.Duration
 }
 

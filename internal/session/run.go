@@ -48,6 +48,49 @@ type Runtime struct {
 	stopOnce   sync.Once
 	done       chan struct{}
 	link       transport.Link
+
+	// aliases holds the LocalAliases whose D_KEYEXPR this link has been
+	// sent. Only these may name their key by id here; a fresh link starts
+	// empty and gets the full key until replay declares them.
+	aliasesMu sync.RWMutex
+	aliases   map[*LocalAlias]struct{}
+	// aliasSendMu serializes this link's D_KEYEXPR and U_KEYEXPR sends,
+	// each with the liveness check that decides it.
+	aliasSendMu sync.Mutex
+}
+
+// LockAliasSends and UnlockAliasSends bracket one D_KEYEXPR or U_KEYEXPR
+// decision and send on this link.
+func (rt *Runtime) LockAliasSends()   { rt.aliasSendMu.Lock() }
+func (rt *Runtime) UnlockAliasSends() { rt.aliasSendMu.Unlock() }
+
+// MarkAliasDeclared records that a's D_KEYEXPR is queued ahead of
+// anything queued after this call.
+func (rt *Runtime) MarkAliasDeclared(a *LocalAlias) {
+	rt.aliasesMu.Lock()
+	if rt.aliases == nil {
+		rt.aliases = map[*LocalAlias]struct{}{}
+	}
+	rt.aliases[a] = struct{}{}
+	rt.aliasesMu.Unlock()
+}
+
+// HasAlias reports whether messages on this link may use a.
+func (rt *Runtime) HasAlias(a *LocalAlias) bool {
+	rt.aliasesMu.RLock()
+	_, ok := rt.aliases[a]
+	rt.aliasesMu.RUnlock()
+	return ok
+}
+
+// ForgetAlias removes a and reports whether this link had it, so the
+// caller knows to send U_KEYEXPR.
+func (rt *Runtime) ForgetAlias(a *LocalAlias) bool {
+	rt.aliasesMu.Lock()
+	_, ok := rt.aliases[a]
+	delete(rt.aliases, a)
+	rt.aliasesMu.Unlock()
+	return ok
 }
 
 // LinkLocalAddress returns the local endpoint string of the underlying link,

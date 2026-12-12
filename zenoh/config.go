@@ -57,6 +57,12 @@ type Config struct {
 	// (transport/unicast/compression/enabled). It is used on a link only
 	// when the other side enables it too; zenohd leaves it off by default.
 	Compression bool
+
+	// DisableKeyAliases makes Publishers and Queriers send their key in
+	// full on every message instead of declaring it once with D_KEYEXPR
+	// and naming it by a short id. For a peer or tool that mishandles
+	// aliases; zenoh-rust has no such setting.
+	DisableKeyAliases bool
 }
 
 // SessionMode selects the local role advertised in INIT/OPEN handshakes

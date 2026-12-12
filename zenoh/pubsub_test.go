@@ -46,6 +46,9 @@ type mockRouter struct {
 	initSynSeen chan struct{}
 	stop        chan struct{}
 	stopOnce    sync.Once
+	// keyLog records, in wire order, each D_KEYEXPR / U_KEYEXPR and how
+	// each PUSH / REQUEST names its key (best-effort: dropped when full).
+	keyLog chan string
 }
 
 // setConn swaps in a freshly-accepted connection.
@@ -130,6 +133,7 @@ func newMockRouter(t *testing.T) *mockRouter {
 		requests:    make(chan inboundRequest, 8),
 		responses:   make(chan inboundResponse, 8),
 		pushes:      make(chan inboundPush, 16),
+		keyLog:      make(chan string, 64),
 		injectCh:    make(chan []byte, 8),
 		closed:      make(chan struct{}),
 		initSynSeen: make(chan struct{}, 8),
@@ -140,6 +144,22 @@ func newMockRouter(t *testing.T) *mockRouter {
 }
 
 func (m *mockRouter) Addr() string { return m.ln.Addr().String() }
+
+func (m *mockRouter) logKey(entry string) {
+	select {
+	case m.keyLog <- entry:
+	default:
+	}
+}
+
+// wireExprString renders a WireExpr as "scope/M/suffix" for keyLog.
+func wireExprString(we wire.WireExpr) string {
+	m := 0
+	if we.Mapping {
+		m = 1
+	}
+	return fmt.Sprintf("%d/%d/%s", we.Scope, m, we.Suffix)
+}
 
 func (m *mockRouter) Close() {
 	m.stopOnce.Do(func() { close(m.stop) })
@@ -329,6 +349,10 @@ func (m *mockRouter) processFrameBody(body []byte) {
 				return
 			}
 			switch body := d.Body.(type) {
+			case *wire.DeclareKeyExpr:
+				m.logKey(fmt.Sprintf("D_KEYEXPR %d %s", body.ExprID, body.Suffix))
+			case *wire.UndeclareKeyExpr:
+				m.logKey(fmt.Sprintf("U_KEYEXPR %d", body.ExprID))
 			case *wire.DeclareEntity:
 				switch body.Kind {
 				case wire.IDDeclareSubscriber:
@@ -346,6 +370,7 @@ func (m *mockRouter) processFrameBody(body []byte) {
 			if err != nil {
 				return
 			}
+			m.logKey("REQUEST " + wireExprString(req.KeyExpr))
 			m.requests <- inboundRequest{
 				requestID:  req.RequestID,
 				key:        req.KeyExpr.Suffix,
@@ -392,6 +417,7 @@ func (m *mockRouter) processFrameBody(body []byte) {
 			_, _ = wire.DecodeResponseFinal(r, h)
 		case wire.IDNetworkPush:
 			if push, err := wire.DecodePush(r, h); err == nil {
+				m.logKey("PUSH " + wireExprString(push.KeyExpr))
 				ip := inboundPush{key: push.KeyExpr.Suffix}
 				switch b := push.Body.(type) {
 				case *wire.PutBody:

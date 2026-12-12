@@ -190,6 +190,18 @@ Runnable variants live under [`examples/`](examples/):
 - Canonical form validation and autocanonize (`**/**` collapse, `**/*` → `*/**`)
 - `Intersects` / `Includes` (classical recursive, literal-only fast path)
 - `Join` / `Concat`
+- **Key aliases (`D_KEYEXPR`)** — a Publisher or Querier declares its key
+  once, as zenoh-rust does, and each PUSH or REQUEST then names it by a
+  short id instead of the full string. Publishers and Queriers on the
+  same key share one id, released (`U_KEYEXPR`) when the last is
+  dropped. Ids are used on unicast links only, once the link has the
+  declaration; multicast and a link still being caught up after
+  reconnect get the full key. `Session.Put` and `Session.Get` always
+  send the full key. Inbound aliases are resolved per link (or per
+  multicast peer), in the sender's mapping or, when zenohd names a key
+  we declared, in ours. A packet capture therefore shows such messages
+  with the id, not the key. `Config.DisableKeyAliases` turns this off,
+  so every message carries the full key.
 
 ### Publish / Subscribe
 
@@ -595,9 +607,9 @@ Not yet implemented, in rough priority order:
 - **Scout enhancements** — IPv6 fully but `MulticastInterface` / TTL
   exercised only on IPv4; periodic-advertisement emitter not yet ported
   (we only listen for them when `MulticastListen` is set)
-- **`D_KEYEXPR` send side** — today we resolve inbound aliases but never
-  declare our own; a send-side implementation shrinks outbound messages
-  by letting the router reuse a scope id for a long key expression
+- **`Session.DeclareKeyExpr`** — Publishers and Queriers alias their key
+  automatically; a public call would let `Session.Put`, Subscribers and
+  Queryables use an alias too
 - **`CancellationToken` wiring on other operations** — currently only
   `GetOptions.WithCancellation` accepts one; extend to liveliness Get /
   Querier Get for symmetry with zenoh-rust

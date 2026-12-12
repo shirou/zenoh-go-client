@@ -48,7 +48,7 @@ func TestOnRequestCopiesAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.onRequest(req); err != nil {
+	if err := s.onRequest(req, newRemoteAliases()); err != nil {
 		t.Fatal(err)
 	}
 	scribble(buf)
@@ -88,7 +88,7 @@ func TestOnResponseCopiesAttachment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.onResponse(res); err != nil {
+			if err := s.onResponse(res, newRemoteAliases()); err != nil {
 				t.Fatal(err)
 			}
 			scribble(buf)

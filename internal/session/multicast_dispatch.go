@@ -19,21 +19,25 @@ import (
 //     dropped with a Debug log so a misconfigured peer (or a future
 //     extension) is visible in the trace but does not crash dispatch.
 //   - Network OAM is consumed and ignored, matching unicast.
+//
+// Each sending peer has its own alias table (on its peer entry), as
+// each unicast link does.
 func (s *Session) MulticastDispatcher() MulticastInboundDispatch {
-	return func(srcZID wire.ZenohID, h codec.Header, r *codec.Reader) error {
+	return func(src *MulticastPeerEntry, h codec.Header, r *codec.Reader) error {
+		srcZID := src.ZID
 		switch h.ID {
 		case wire.IDNetworkPush:
 			push, err := wire.DecodePush(r, h)
 			if err != nil {
 				return fmt.Errorf("multicast dispatch PUSH: %w", err)
 			}
-			return s.onPushFromPeer(push, srcZID)
+			return s.onPushFromPeer(push, srcZID, src.aliases)
 		case wire.IDNetworkDeclare:
 			d, err := wire.DecodeDeclare(r, h)
 			if err != nil {
 				return fmt.Errorf("multicast dispatch DECLARE: %w", err)
 			}
-			return s.onDeclareFromPeer(d, srcZID)
+			return s.onDeclareFromPeer(d, srcZID, src.aliases)
 		case wire.IDNetworkRequest, wire.IDNetworkResponse,
 			wire.IDNetworkResponseFinal, wire.IDNetworkInterest:
 			// Multicast queries are not in the supported feature set.

@@ -45,8 +45,8 @@ type Session struct {
 	livelinessQueriesOnce sync.Once
 	livelinessQueries     *livelinessQueries
 
-	remoteAliasesOnce sync.Once
-	remoteAliases     *remoteAliases
+	localAliasesOnce sync.Once
+	localAliases     *localAliases
 
 	inboundTokensOnce sync.Once
 	inboundTokens     *inboundTokens

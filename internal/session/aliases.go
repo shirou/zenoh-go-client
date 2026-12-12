@@ -6,84 +6,200 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// remoteAliases is the receive-side ExprId → full-key mapping. Populated
-// by inbound D_KEYEXPR, consumed by any dispatcher that sees a WireExpr
-// with Scope != 0 (PUSH, REQUEST, DECLARE[D_TOKEN/U_TOKEN/…]).
+// remoteAliases is one remote face's ExprId → full-key mapping, filled by
+// the D_KEYEXPR that face sends. A WireExpr whose M flag is set (the
+// sender's mapping) resolves here. Each unicast link and each multicast
+// peer has its own table: ExprIds are chosen by the sender, so two peers
+// can use the same id for different keys.
 //
 // zenoh-rust's DeclareKeyExpr carries (ExprID, Scope, Suffix): ExprID is
 // the alias being declared, Scope is an optional base alias to prefix,
-// Suffix extends it. Resolution is the same concat formula applied to
-// WireExpr at use time.
+// Suffix extends it.
 type remoteAliases struct {
 	mu   sync.RWMutex
 	byID map[uint16]string
 }
 
-func (s *Session) regRemoteAliases() *remoteAliases {
-	s.remoteAliasesOnce.Do(func() {
-		s.remoteAliases = &remoteAliases{byID: map[uint16]string{}}
-	})
-	return s.remoteAliases
+func newRemoteAliases() *remoteAliases {
+	return &remoteAliases{byID: map[uint16]string{}}
 }
 
-// declareRemoteAlias records an alias binding. scope=0 means the alias
-// is just suffix; scope != 0 means suffix extends the key that scope
-// already denotes.
+// declare binds exprID to key, the full key the D_KEYEXPR names.
+func (a *remoteAliases) declare(exprID uint16, key string) {
+	a.mu.Lock()
+	a.byID[exprID] = key
+	a.mu.Unlock()
+}
+
+func (a *remoteAliases) undeclare(exprID uint16) {
+	a.mu.Lock()
+	delete(a.byID, exprID)
+	a.mu.Unlock()
+}
+
+func (a *remoteAliases) lookup(exprID uint16) (string, bool) {
+	a.mu.RLock()
+	key, ok := a.byID[exprID]
+	a.mu.RUnlock()
+	return key, ok
+}
+
+// LocalAlias is an ExprId this session declared with D_KEYEXPR, so that
+// messages on its key can name it by id instead of by string. It is
+// shared by every Publisher and Querier on the same key and released
+// when the last one is dropped.
+type LocalAlias struct {
+	ID  uint16
+	Key string
+
+	refs int // guarded by localAliases.mu
+}
+
+// localAliases is the session-wide table of LocalAlias. Ids are the same
+// on every link; each Runtime records which aliases it has sent.
 //
-// We store the fully-concatenated key, not a scope reference. A later
-// U_KEYEXPR on the base alias therefore does NOT invalidate aliases
-// declared transitively on top of it — matching zenoh-rust, which also
-// snapshots the key at declare time. (The router never retracts a
-// parent alias while a child is still in use in practice.)
-func (s *Session) declareRemoteAlias(exprID uint16, scope uint16, suffix string) {
-	reg := s.regRemoteAliases()
+// An alias released by its last holder stays in byID, its id not reused,
+// until FreeLocalAlias: its U_KEYEXPR must be queued on every link before
+// a D_KEYEXPR can give the id another key. Once freed, its key stays in
+// past, so that what zenohd sent by the id before it saw the U_KEYEXPR
+// still resolves; reusing the id drops it.
+type localAliases struct {
+	mu    sync.RWMutex
+	byKey map[string]*LocalAlias // held aliases
+	byID  map[uint16]*LocalAlias // held and released, not yet freed
+	past  map[uint16]string
+	last  uint16 // last id handed out; 0 is the global scope
+}
+
+func (s *Session) regLocalAliases() *localAliases {
+	s.localAliasesOnce.Do(func() {
+		s.localAliases = &localAliases{
+			byKey: map[string]*LocalAlias{},
+			byID:  map[uint16]*LocalAlias{},
+			past:  map[uint16]string{},
+		}
+	})
+	return s.localAliases
+}
+
+// AcquireLocalAlias returns the alias for key, creating it when no other
+// holder has one; created tells the caller to send its D_KEYEXPR. It
+// returns nil when every id is in use, and the caller then sends the key
+// in full.
+func (s *Session) AcquireLocalAlias(key string) (a *LocalAlias, created bool) {
+	reg := s.regLocalAliases()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
-	if scope == 0 {
-		reg.byID[exprID] = suffix
-		return
+	if a := reg.byKey[key]; a != nil {
+		a.refs++
+		return a, false
 	}
-	base, ok := reg.byID[scope]
+	id, ok := reg.nextID()
 	if !ok {
-		// Stale scope — treat as empty base, same as zenoh-rust's
-		// best-effort behaviour. Future D_KEYEXPRs may still arrive.
-		reg.byID[exprID] = suffix
-		return
+		return nil, false
 	}
-	reg.byID[exprID] = base + suffix
+	a = &LocalAlias{ID: id, Key: key, refs: 1}
+	reg.byKey[key] = a
+	reg.byID[id] = a
+	delete(reg.past, id)
+	return a, true
 }
 
-func (s *Session) undeclareRemoteAlias(exprID uint16) {
-	reg := s.regRemoteAliases()
+// nextID finds a free id after the last one handed out, wrapping past
+// 0xFFFF and skipping 0. Must be called with mu held.
+func (reg *localAliases) nextID() (uint16, bool) {
+	for range 0xFFFF {
+		reg.last++
+		if reg.last == 0 {
+			reg.last = 1
+		}
+		if reg.byID[reg.last] == nil {
+			return reg.last, true
+		}
+	}
+	return 0, false
+}
+
+// LocalAliasLive reports whether a is still held, not released by its
+// last holder.
+func (s *Session) LocalAliasLive(a *LocalAlias) bool {
+	reg := s.regLocalAliases()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.byID[a.ID] == a && a.refs > 0
+}
+
+// ReleaseLocalAlias drops one hold on a. When it was the last, the
+// caller sends U_KEYEXPR on the links that have a and then frees it.
+func (s *Session) ReleaseLocalAlias(a *LocalAlias) (last bool) {
+	reg := s.regLocalAliases()
 	reg.mu.Lock()
-	delete(reg.byID, exprID)
-	reg.mu.Unlock()
+	defer reg.mu.Unlock()
+	if reg.byID[a.ID] != a || a.refs == 0 {
+		return false
+	}
+	a.refs--
+	if a.refs > 0 {
+		return false
+	}
+	delete(reg.byKey, a.Key)
+	return true
 }
 
-// ResetRemoteAliases drops every inbound alias. The reconnect orchestrator
-// calls this before re-registering entities on the new link because the
-// router's fresh session has not issued any D_KEYEXPR yet and may reuse
-// the same ExprIDs for different keys.
-func (s *Session) ResetRemoteAliases() {
-	reg := s.regRemoteAliases()
+// FreeLocalAlias lets a's id be reused, once a is released and its
+// U_KEYEXPR queued on every link.
+func (s *Session) FreeLocalAlias(a *LocalAlias) {
+	reg := s.regLocalAliases()
 	reg.mu.Lock()
-	reg.byID = map[uint16]string{}
-	reg.mu.Unlock()
+	defer reg.mu.Unlock()
+	if reg.byID[a.ID] == a && a.refs == 0 {
+		delete(reg.byID, a.ID)
+		reg.past[a.ID] = a.Key
+	}
 }
 
-// resolveRemoteKey expands a WireExpr into its full string form using
-// the inbound alias table. Returns (key, true) on success, ("", false)
-// if the scope references an unknown alias — which a well-behaved router
-// should never send after the handshake, but a reconnect mid-stream
-// could conceivably cause.
-func (s *Session) resolveRemoteKey(we wire.WireExpr) (string, bool) {
+// ForEachLocalAlias calls fn for every held alias, for replay on a new
+// link. fn runs after the table lock is released.
+func (s *Session) ForEachLocalAlias(fn func(*LocalAlias)) {
+	reg := s.regLocalAliases()
+	reg.mu.RLock()
+	live := make([]*LocalAlias, 0, len(reg.byKey))
+	for _, a := range reg.byKey {
+		live = append(live, a)
+	}
+	reg.mu.RUnlock()
+	for _, a := range live {
+		fn(a)
+	}
+}
+
+func (s *Session) localAliasKey(id uint16) (string, bool) {
+	reg := s.regLocalAliases()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	if a := reg.byID[id]; a != nil {
+		return a.Key, true
+	}
+	key, ok := reg.past[id]
+	return key, ok
+}
+
+// resolveKey expands a WireExpr into its full string form. A set M flag
+// names the sender's mapping, which remote holds; a clear one names ours:
+// zenohd refers to a key we declared by our own id (zenoh-rust
+// Resource::get_best_key prefers it). Returns ("", false) for an id the
+// table does not hold, which a reconnect mid-stream can cause.
+func (s *Session) resolveKey(we wire.WireExpr, remote *remoteAliases) (string, bool) {
 	if we.Scope == 0 {
 		return we.Suffix, true
 	}
-	reg := s.regRemoteAliases()
-	reg.mu.RLock()
-	base, ok := reg.byID[we.Scope]
-	reg.mu.RUnlock()
+	var base string
+	var ok bool
+	if we.Mapping {
+		base, ok = remote.lookup(we.Scope)
+	} else {
+		base, ok = s.localAliasKey(we.Scope)
+	}
 	if !ok {
 		return "", false
 	}

@@ -501,7 +501,6 @@ func (s *Session) userCloseCtx() context.Context {
 // peer-mode lifecycle code can target a specific newly-installed Link
 // or a freshly-discovered multicast peer.
 func (s *Session) replayEntities() error {
-	s.inner.ResetRemoteAliases()
 	s.inner.ResetInboundTokens()
 	// Matching counts/flags are tied to the old router's INTEREST snapshot;
 	// clear them so the fresh link's snapshot-complete re-delivers the
@@ -531,6 +530,16 @@ func (s *Session) replayToTarget(target session.EntityReplayTarget) error {
 	}
 	var plan []replayEntry
 
+	// Key aliases go first, and only to unicast links: the link can use
+	// an alias once its D_KEYEXPR is queued. Multicast keeps full keys,
+	// since a peer that joins later never sees the declaration.
+	if rt, ok := target.(*session.Runtime); ok {
+		s.inner.ForEachLocalAlias(func(a *session.LocalAlias) {
+			plan = append(plan, replayEntry{uint32(a.ID), "D_KEYEXPR", func() error {
+				return s.declareAliasOn(rt, a)
+			}})
+		})
+	}
 	s.inner.ForEachSubscriber(func(id uint32, ke intkeyexpr.KeyExpr) {
 		k := KeyExpr{inner: ke}
 		plan = append(plan, replayEntry{id, "D_SUBSCRIBER", func() error {

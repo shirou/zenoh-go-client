@@ -56,14 +56,6 @@ func TestIDAllocators(t *testing.T) {
 	s := New()
 	defer s.Close()
 
-	// ExprID must start at 1 (0 reserved for global scope).
-	if got := s.IDs().AllocExprID(); got != 1 {
-		t.Errorf("first ExprID = %d, want 1", got)
-	}
-	if got := s.IDs().AllocExprID(); got != 2 {
-		t.Errorf("second ExprID = %d, want 2", got)
-	}
-
 	// Each allocator is independent.
 	if got := s.IDs().AllocSubsID(); got != 1 {
 		t.Errorf("first SubsID = %d, want 1", got)

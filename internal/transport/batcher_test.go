@@ -198,6 +198,24 @@ func TestBatcherExpressImmediate(t *testing.T) {
 	}
 }
 
+// A FlushAll message follows what is pending on other lanes; a plain
+// express one flushes only its own lane.
+func TestBatcherFlushAllWritesOtherLanesFirst(t *testing.T) {
+	b, out := newCapturingBatcher(t, 1024, true)
+	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{0x10}, Priority: wire.QoSPriorityData})
+	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{0x20}, Priority: wire.QoSPriorityControl, Reliable: true, Express: true, FlushAll: true})
+
+	if len(*out) != 2 {
+		t.Fatalf("expected 2 flushes, got %d", len(*out))
+	}
+	for i, want := range []byte{0x10, 0x20} {
+		batch := (*out)[i].bytes
+		if got := batch[len(batch)-1]; got != want {
+			t.Errorf("batch %d ends with %#x, want %#x", i, got, want)
+		}
+	}
+}
+
 // TestBatcherNoQoSExtension: when AttachQoS=false, the FRAME header has Z=0
 // and the batch lacks the QoS extension bytes.
 func TestBatcherNoQoSExtension(t *testing.T) {

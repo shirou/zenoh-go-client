@@ -43,11 +43,15 @@ type QuerierGetOptions struct {
 // queryables: on declare it sends INTEREST (Mode=CurrentFuture, Filter=Q,
 // restricted to keyExpr) so the router starts tracking them; subsequent
 // Get calls inherit the Querier's defaults. Drop emits INTEREST Final.
+//
+// Like a Publisher, the querier declares its key with D_KEYEXPR so its
+// requests name it by a short id.
 type Querier struct {
 	session    *Session
 	keyExpr    KeyExpr
 	opts       QuerierOptions
 	interestID uint32
+	alias      aliasUse
 	dropped    atomic.Bool
 }
 
@@ -80,7 +84,9 @@ func (s *Session) DeclareQuerier(keyExpr KeyExpr, opts *QuerierOptions) (*Querie
 		s.inner.UnregisterMatching(id)
 		return nil, fmt.Errorf("send INTEREST: %w", err)
 	}
-	return &Querier{session: s, keyExpr: keyExpr, opts: *opts, interestID: id}, nil
+	q := &Querier{session: s, keyExpr: keyExpr, opts: *opts, interestID: id}
+	q.alias.alias = s.acquireAlias(keyExpr)
+	return q, nil
 }
 
 // KeyExpr returns the querier's bound key expression.
@@ -89,19 +95,17 @@ func (q *Querier) KeyExpr() KeyExpr { return q.keyExpr }
 // Get issues a REQUEST using the Querier's key expression. Overrides in
 // callOpts (if any) take precedence over the Querier's defaults.
 func (q *Querier) Get(callOpts *QuerierGetOptions) (<-chan Reply, error) {
-	if q.dropped.Load() {
-		return nil, ErrAlreadyDropped
-	}
-	getOpts := q.mergeGetOptions(callOpts)
-	return q.session.Get(q.keyExpr, getOpts)
+	return q.GetWithContext(context.Background(), callOpts)
 }
 
 // GetWithContext is Get with a caller-supplied context.
 func (q *Querier) GetWithContext(ctx context.Context, callOpts *QuerierGetOptions) (<-chan Reply, error) {
-	if q.dropped.Load() {
+	alias, ok := q.alias.begin()
+	if !ok {
 		return nil, ErrAlreadyDropped
 	}
-	return q.session.GetWithContext(ctx, q.keyExpr, q.mergeGetOptions(callOpts))
+	defer q.alias.end(q.session)
+	return q.session.GetWithContext(ctx, q.keyExpr, q.mergeGetOptions(callOpts, alias))
 }
 
 // Drop emits INTEREST Final for the querier's interest_id and marks it
@@ -119,16 +123,18 @@ func (q *Querier) Drop() {
 	q.session.queriersMu.Unlock()
 	q.session.inner.UnregisterMatching(q.interestID)
 	_ = q.session.sendInterestFinal(q.interestID)
+	q.alias.close(q.session)
 }
 
 // mergeGetOptions overlays a QuerierGetOptions on the Querier defaults.
-func (q *Querier) mergeGetOptions(call *QuerierGetOptions) *GetOptions {
+func (q *Querier) mergeGetOptions(call *QuerierGetOptions, alias *session.LocalAlias) *GetOptions {
 	out := &GetOptions{
 		Consolidation:    q.opts.Consolidation,
 		HasConsolidation: q.opts.HasConsolidation,
 		Target:           q.opts.Target,
 		HasTarget:        q.opts.HasTarget,
 		Timeout:          q.opts.Timeout,
+		alias:            alias,
 	}
 	if call == nil {
 		return out

@@ -479,3 +479,19 @@ func TestParseJSON5ErrorPosition(t *testing.T) {
 		t.Errorf("error lacks line/col: %q", msg)
 	}
 }
+
+// transport/multicast/qos/enabled is rust's key; it lands in
+// Config.MulticastQoS in both the document and the path form.
+func TestMulticastQoSConfigKey(t *testing.T) {
+	c, err := NewConfigFromString(`{ transport: { multicast: { qos: { enabled: true } } } }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.MulticastQoS {
+		t.Error("qos/enabled=true did not set MulticastQoS")
+	}
+	mustInsert(t, &c, "transport/multicast/qos/enabled", "false")
+	if c.MulticastQoS {
+		t.Error("qos/enabled=false did not clear MulticastQoS")
+	}
+}

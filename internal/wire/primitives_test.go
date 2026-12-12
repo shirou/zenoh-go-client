@@ -52,6 +52,21 @@ func TestZIDInvalidLen(t *testing.T) {
 	}
 }
 
+// TestDecodeZIDNormalizes: a received ZID is read as rust reads it, so the
+// zero high-order bytes an older Go peer sends are dropped, and a zero or
+// oversized ZID is rejected (a timestamp's z8 length can say 17 or more).
+func TestDecodeZIDNormalizes(t *testing.T) {
+	z, err := DecodeZIDBytes(codec.NewReader([]byte{0x01, 0x00, 0x00, 0xff}), 3)
+	if err != nil || !bytes.Equal(z.Bytes, []byte{0x01}) {
+		t.Errorf("DecodeZIDBytes(01 00 00) = % x, %v; want 01", z.Bytes, err)
+	}
+	for _, in := range [][]byte{{0x00, 0x00}, append([]byte{0x01}, make([]byte, 16)...)} {
+		if _, err := DecodeZIDBytes(codec.NewReader(in), len(in)); err == nil {
+			t.Errorf("DecodeZIDBytes(% x): want error", in)
+		}
+	}
+}
+
 func TestResolutionDefault(t *testing.T) {
 	if byte(DefaultResolution) != 0x0A {
 		t.Errorf("default resolution byte = %#x, want 0x0A", byte(DefaultResolution))

@@ -57,7 +57,11 @@ func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) InboundDispatch
 			_, err := wire.DecodeInterest(r, h)
 			return err
 		case wire.IDNetworkOAM:
-			_ = r.Skip(r.Len())
+			// Decode exactly one OAM so the messages after it in the same
+			// batch (routers send link-state OAM next to DECLAREs) survive.
+			if _, err := wire.DecodeOAM(r, h); err != nil {
+				return fmt.Errorf("dispatch OAM: %w", err)
+			}
 			return nil
 		default:
 			return fmt.Errorf("dispatch: unexpected network msg id=%#x", h.ID)
@@ -195,7 +199,7 @@ func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID, aliase
 	case *wire.DeclareEntity:
 		switch body.Kind {
 		case wire.IDDeclareToken:
-			return s.onTokenDeclare(d, body, aliases)
+			return s.onTokenDeclare(d, srcZID, body, aliases)
 		case wire.IDDeclareSubscriber:
 			return s.onMatchingEntityDeclare(MatchingSubscribers, srcZID, body, aliases)
 		case wire.IDDeclareQueryable:
@@ -204,7 +208,7 @@ func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID, aliase
 	case *wire.UndeclareEntity:
 		switch body.Kind {
 		case wire.IDUndeclareToken:
-			return s.onTokenUndeclare(body, aliases)
+			return s.onTokenUndeclare(d, srcZID, body, aliases)
 		case wire.IDUndeclareSubscriber:
 			return s.onMatchingEntityUndeclare(MatchingSubscribers, srcZID, body, aliases)
 		case wire.IDUndeclareQueryable:
@@ -266,7 +270,12 @@ func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, ki
 	return ke, nil
 }
 
-func (s *Session) onTokenDeclare(d *wire.Declare, body *wire.DeclareEntity, aliases *remoteAliases) error {
+// onTokenDeclare follows zenoh-rust's DeclareToken handling
+// (api/session.rs): a reply to a liveliness Get goes to that Get only. Any
+// other D_TOKEN is delivered the first time its (peer, entity id) is seen
+// (rust keys by entity id alone; see inboundTokenKey) and, if it answers
+// an INTEREST's Current part, only to subscribers with history.
+func (s *Session) onTokenDeclare(d *wire.Declare, srcZID wire.ZenohID, body *wire.DeclareEntity, aliases *remoteAliases) error {
 	full, ok := s.resolveKey(body.KeyExpr, aliases)
 	if !ok {
 		s.logger.Warn("dispatch D_TOKEN with unknown ExprId alias",
@@ -278,25 +287,37 @@ func (s *Session) onTokenDeclare(d *wire.Declare, body *wire.DeclareEntity, alia
 		s.logger.Warn("dispatch D_TOKEN: unsupported key; skipping", "key", full, "err", err)
 		return nil
 	}
-	s.RememberInboundToken(body.EntityID, full)
 	ev := LivelinessEvent{
 		KeyExpr:       full,
 		ParsedKeyExpr: ke,
 		IsAlive:       true,
 	}
-	s.dispatchLiveliness(ke, ev)
 	if d.HasInterestID {
-		s.deliverLivelinessReply(d.InterestID, ev)
+		if s.deliverLivelinessReply(d.InterestID, ev) {
+			return nil
+		}
+		if body.EntityID == 0 && !s.hasLivelinessSubscriber(d.InterestID) {
+			// A late reply to a Get that already finished: the router
+			// gives Get replies entity id 0, so remembering it would make
+			// a later U_TOKEN with id 0 resolve to this key. rust
+			// remembers it; this is a deliberate difference. A reply with
+			// a real id (to a subscriber dropped meanwhile) is remembered:
+			// the router undeclares that token by id alone.
+			s.logger.Debug("dispatch D_TOKEN: reply to a finished liveliness Get; dropping",
+				"interestID", d.InterestID, "key", full)
+			return nil
+		}
 	}
+	s.rememberInboundToken(newInboundTokenKey(srcZID, body.EntityID), ev, d.HasInterestID)
 	return nil
 }
 
-func (s *Session) onTokenUndeclare(body *wire.UndeclareEntity, aliases *remoteAliases) error {
+func (s *Session) onTokenUndeclare(d *wire.Declare, srcZID wire.ZenohID, body *wire.UndeclareEntity, aliases *remoteAliases) error {
 	// zenohd typically sends U_TOKEN with an empty WireExpr and relies
 	// on the client having cached the D_TOKEN's entity_id → key mapping.
 	// Try the local cache first; fall back to the WireExpr (possibly
 	// aliased) if the entity wasn't seen.
-	full, fromCache := s.ForgetInboundToken(body.EntityID)
+	full, fromCache := s.forgetInboundToken(newInboundTokenKey(srcZID, body.EntityID))
 	if !fromCache {
 		resolved, ok := s.resolveKey(body.WireExpr, aliases)
 		if !ok || resolved == "" {
@@ -315,7 +336,7 @@ func (s *Session) onTokenUndeclare(body *wire.UndeclareEntity, aliases *remoteAl
 		KeyExpr:       full,
 		ParsedKeyExpr: ke,
 		IsAlive:       false,
-	})
+	}, d.HasInterestID)
 	return nil
 }
 

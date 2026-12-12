@@ -28,12 +28,9 @@ def open_multicast_peer_session() -> zenoh.Session:
     cfg.insert_json5("mode", '"peer"')
     cfg.insert_json5("listen/endpoints", json.dumps([group]))
     cfg.insert_json5("scouting/multicast/enabled", "false")
-    # Match the Go peer's wire: we always attach the QoS extension to
-    # JOINs and FRAMEs (16 lane SNs). Rust drops a JOIN with ext_qos
-    # when transport/multicast/qos/enabled is false (the default in
-    # DEFAULT_CONFIG.json5), so explicitly opt in here. See
-    # io/zenoh-transport/src/multicast/rx.rs:137 for the gate.
-    cfg.insert_json5("transport/multicast/qos/enabled", "true")
+    # transport/multicast/qos/enabled stays at its default (false): the
+    # Go peer must interoperate with rust's default multicast config,
+    # which ignores a JOIN carrying the QoS extension.
     return zenoh.open(cfg)
 
 

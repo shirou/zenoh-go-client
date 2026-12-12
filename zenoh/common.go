@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/hex"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -99,32 +101,72 @@ func (w WhatAmI) String() string {
 // IsValid reports whether the WhatAmI value is one of the three defined roles.
 func (w WhatAmI) IsValid() bool { return w <= WhatAmIClient }
 
-// Id is a ZenohID: between 1 and 16 bytes.
+// Id is a ZenohID: a non-zero 128-bit number, carried on the wire as its
+// little-endian bytes without the zero high-order bytes (1..16 bytes), as
+// zenoh-rust's ZenohIdProto (an uhlc::ID) is.
 // The zero-value is an empty (invalid) ID.
 type Id struct {
-	bytes []byte // 1..16 bytes; stored in little-endian wire order
+	bytes []byte // 1..16 bytes; little-endian wire order, last byte non-zero
 }
 
-// NewIdFromBytes constructs an Id from a slice of 1..16 bytes.
-// The input is copied.
+// NewIdFromBytes constructs an Id from its little-endian wire bytes
+// (1..16 bytes). Zero high-order bytes are dropped, as zenoh-rust does, so
+// the Id encodes the way a rust node echoes it back; an all-zero input is
+// rejected. The input is copied.
 func NewIdFromBytes(b []byte) (Id, error) {
 	if len(b) == 0 || len(b) > 16 {
 		return Id{}, fmt.Errorf("zenoh: Id length must be 1..16, got %d", len(b))
 	}
+	b = trimZIDBytes(b)
+	if len(b) == 0 {
+		return Id{}, fmt.Errorf("zenoh: Id must not be zero")
+	}
 	return Id{bytes: bytes.Clone(b)}, nil
 }
 
-// NewIdFromHex parses a lowercase hex string (no separators, no 0x prefix).
+// trimZIDBytes drops the zero high-order (trailing, in little-endian
+// order) bytes of a ZenohID.
+func trimZIDBytes(b []byte) []byte {
+	for len(b) > 0 && b[len(b)-1] == 0 {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+// NewIdFromHex parses the hexadecimal number zenoh-rust prints for a
+// ZenohID (e.g. "a1b2c3d4e5f6": most significant digit first, a non-zero
+// value of at most 128 bits, so 32 digits after any leading zeros). Rust
+// rejects leading zeros and upper case; they are accepted here, since they
+// do not change the value.
 func NewIdFromHex(s string) (Id, error) {
-	b, err := hex.DecodeString(s)
+	if s == "" {
+		return Id{}, fmt.Errorf("zenoh: Id hex is empty")
+	}
+	digits := strings.TrimLeft(s, "0")
+	if len(digits) > 32 {
+		return Id{}, fmt.Errorf("zenoh: Id hex %q exceeds 128 bits", s)
+	}
+	if len(digits)%2 == 1 {
+		digits = "0" + digits
+	}
+	be, err := hex.DecodeString(digits)
 	if err != nil {
 		return Id{}, fmt.Errorf("zenoh: Id hex decode: %w", err)
 	}
-	return NewIdFromBytes(b)
+	if len(be) == 0 {
+		return Id{}, fmt.Errorf("zenoh: Id must not be zero")
+	}
+	slices.Reverse(be)
+	return Id{bytes: be}, nil
 }
 
-// String returns the lowercase hex representation.
-func (id Id) String() string { return hex.EncodeToString(id.bytes) }
+// String returns the Id as zenoh-rust prints it: the lowercase hex of the
+// 128-bit number, most significant digit first, without leading zeros.
+func (id Id) String() string {
+	be := slices.Clone(id.bytes)
+	slices.Reverse(be)
+	return strings.TrimLeft(hex.EncodeToString(be), "0")
+}
 
 // Bytes returns a copy of the Id bytes.
 func (id Id) Bytes() []byte { return bytes.Clone(id.bytes) }
@@ -149,10 +191,12 @@ func (id Id) ToWireID() wire.ZenohID {
 	return wire.ZenohID{Bytes: bytes.Clone(id.bytes)}
 }
 
-// IdFromWireID builds a public Id from a wire ZenohID. A zero-length wire
-// ZenohID maps to the zero Id.
+// IdFromWireID builds a public Id from a wire ZenohID, dropping zero
+// high-order bytes as NewIdFromBytes does: a peer such as an older version
+// of this client may send them, and the Id must still Equal the one built
+// from its hex. A zero-length or all-zero wire ZenohID maps to the zero Id.
 func IdFromWireID(z wire.ZenohID) Id {
-	return Id{bytes: bytes.Clone(z.Bytes)}
+	return Id{bytes: bytes.Clone(trimZIDBytes(z.Bytes))}
 }
 
 // TimeStamp is an HLC timestamp: NTP64 time + originating ZenohID.

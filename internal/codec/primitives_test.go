@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -64,5 +65,23 @@ func TestDecodeBytesZ16Truncated(t *testing.T) {
 	r := NewReader([]byte{0x05, 0x01, 0x02})
 	if _, err := r.DecodeBytesZ16(); !errors.Is(err, ErrUnexpectedEOF) {
 		t.Errorf("expected ErrUnexpectedEOF, got %v", err)
+	}
+}
+
+// TestReaderHugeLengthNoOverflow: a hostile length near MaxInt must be
+// rejected, not wrap r.off+n negative and slice out of range.
+func TestReaderHugeLengthNoOverflow(t *testing.T) {
+	r := NewReader([]byte{1, 2, 3})
+	if _, err := r.ReadByte(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ReadN(math.MaxInt); !errors.Is(err, ErrUnexpectedEOF) {
+		t.Errorf("ReadN(MaxInt) = %v, want ErrUnexpectedEOF", err)
+	}
+	if err := r.Skip(math.MaxInt); !errors.Is(err, ErrUnexpectedEOF) {
+		t.Errorf("Skip(MaxInt) = %v, want ErrUnexpectedEOF", err)
+	}
+	if r.Len() != 2 {
+		t.Errorf("Len = %d after rejected reads, want 2", r.Len())
 	}
 }

@@ -79,10 +79,24 @@ func EncodeZIDBytes(w *codec.Writer, zid ZenohID, zidLen int) error {
 // DecodeZIDBytes reads zid_len bytes and returns a ZenohID whose Bytes
 // aliases the reader's backing buffer. Callers that retain the ZenohID past
 // the next batch read must clone it (e.g. via zenoh.IdFromWireID).
+//
+// Like zenoh-rust (uhlc::ID's TryFrom<&[u8]>), it rejects more than 16
+// bytes and a zero value, and drops zero high-order bytes, so an ID sent
+// with them (by an older version of this client) compares equal to the
+// same ID sent without.
 func DecodeZIDBytes(r *codec.Reader, zidLen int) (ZenohID, error) {
+	if zidLen > 16 {
+		return ZenohID{}, fmt.Errorf("wire: ZID length %d exceeds 16", zidLen)
+	}
 	b, err := r.ReadN(zidLen)
 	if err != nil {
 		return ZenohID{}, err
+	}
+	for len(b) > 0 && b[len(b)-1] == 0 {
+		b = b[:len(b)-1]
+	}
+	if len(b) == 0 {
+		return ZenohID{}, fmt.Errorf("wire: ZID is zero")
 	}
 	return ZenohID{Bytes: b}, nil
 }

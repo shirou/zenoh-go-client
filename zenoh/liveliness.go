@@ -145,7 +145,7 @@ func (l *Liveliness) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample],
 	internalDeliver := func(ev session.LivelinessEvent) {
 		deliver(livelinessEventToSample(ev))
 	}
-	s.inner.RegisterLivelinessSubscriber(id, keyExpr.internalKeyExpr(), internalDeliver)
+	replay := s.inner.RegisterLivelinessSubscriber(id, keyExpr.internalKeyExpr(), history, internalDeliver)
 
 	s.livelinessSubsMu.Lock()
 	s.livelinessSubsReplay[id] = livelinessSubReplayState{keyExpr: keyExpr, history: history}
@@ -159,6 +159,7 @@ func (l *Liveliness) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample],
 		handlerDrop()
 		return nil, fmt.Errorf("send liveliness INTEREST: %w", err)
 	}
+	go replay()
 	return &LivelinessSubscriber{
 		session:    s,
 		keyExpr:    keyExpr,

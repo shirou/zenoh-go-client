@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/keyexpr"
+	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // LivelinessEvent is one D_TOKEN / U_TOKEN delivery handed to a
@@ -21,6 +22,7 @@ type LivelinessDeliverFn func(LivelinessEvent)
 type livelinessSubEntry struct {
 	id      uint32
 	keyExpr keyexpr.KeyExpr
+	history bool
 	deliver LivelinessDeliverFn
 }
 
@@ -36,13 +38,68 @@ func (s *Session) regLivelinessSubs() *livelinessSubs {
 	return s.livelinessSubs
 }
 
-// RegisterLivelinessSubscriber adds a liveliness subscriber. The caller
-// has already emitted the INTEREST.
-func (s *Session) RegisterLivelinessSubscriber(id uint32, ke keyexpr.KeyExpr, deliver LivelinessDeliverFn) {
+// RegisterLivelinessSubscriber adds a liveliness subscriber; the caller
+// emits the INTEREST afterwards. With history the subscriber also
+// receives every token already known to the session, as zenoh-rust's
+// declare_liveliness_subscriber does: the router's replies to the new
+// INTEREST repeat entity ids the session has seen, and those are
+// deduplicated away, so without this replay the subscriber would miss
+// them.
+//
+// The tokens are snapshotted here and delivered by the returned replay
+// func, which the caller runs on its own goroutine once the INTEREST is
+// out (and not at all if sending it failed), as rust spawns its replay.
+// Like every delivery, the replay drops what overflows the handler's
+// buffer; running it apart from the declaration at least lets the user
+// start reading first.
+func (s *Session) RegisterLivelinessSubscriber(id uint32, ke keyexpr.KeyExpr, history bool, deliver LivelinessDeliverFn) (replay func()) {
+	tokens := s.regInboundTokens()
 	reg := s.regLivelinessSubs()
+	entry := &livelinessSubEntry{id: id, keyExpr: ke, history: history, deliver: deliver}
+	// Lock order inboundTokens → livelinessSubs, as in onTokenDeclare, so
+	// a token arriving concurrently is either in the replay snapshot or
+	// dispatched to the new subscriber, never both or neither.
+	tokens.mu.RLock()
 	reg.mu.Lock()
-	reg.byID[id] = &livelinessSubEntry{id: id, keyExpr: ke, deliver: deliver}
+	reg.byID[id] = entry
 	reg.mu.Unlock()
+	type knownToken struct {
+		k   inboundTokenKey
+		tok *inboundToken
+	}
+	var known []knownToken
+	if history {
+		for k, tok := range tokens.byKey {
+			if ke.Intersects(tok.ke) {
+				known = append(known, knownToken{k, tok})
+			}
+		}
+	}
+	tokens.mu.RUnlock()
+	return func() {
+		if len(known) == 0 {
+			return
+		}
+		// Deliver under the registry's read lock, and only while the
+		// subscriber is still registered: Drop unregisters before closing
+		// the handler's channel, so this never sends on a closed channel.
+		// The table's read lock, taken first as everywhere, skips tokens
+		// undeclared (or whose id was reused) since the snapshot and holds
+		// off a U_TOKEN until the Put is out, so the subscriber never sees
+		// Put after Delete.
+		tokens.mu.RLock()
+		defer tokens.mu.RUnlock()
+		reg.mu.RLock()
+		defer reg.mu.RUnlock()
+		if reg.byID[id] != entry {
+			return
+		}
+		for _, kt := range known {
+			if tokens.byKey[kt.k] == kt.tok {
+				deliver(LivelinessEvent{KeyExpr: kt.tok.key, ParsedKeyExpr: kt.tok.ke, IsAlive: true})
+			}
+		}
+	}
 }
 
 // UnregisterLivelinessSubscriber removes a liveliness subscriber.
@@ -51,6 +108,16 @@ func (s *Session) UnregisterLivelinessSubscriber(id uint32) {
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()
+}
+
+// hasLivelinessSubscriber reports whether id names a registered
+// liveliness subscriber (whose INTEREST id is the subscriber id).
+func (s *Session) hasLivelinessSubscriber(id uint32) bool {
+	reg := s.regLivelinessSubs()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	_, ok := reg.byID[id]
+	return ok
 }
 
 // ForEachLivelinessSubscriber lets the reconnect orchestrator replay
@@ -64,13 +131,21 @@ func (s *Session) ForEachLivelinessSubscriber(fn func(id uint32, ke keyexpr.KeyE
 	}
 }
 
-// dispatchLiveliness fans a D_TOKEN / U_TOKEN out to every subscriber
-// whose key expression intersects the token's key.
-func (s *Session) dispatchLiveliness(tokenKE keyexpr.KeyExpr, ev LivelinessEvent) {
+// dispatchLiveliness delivers a token event to every subscriber whose key
+// expression intersects the token's. A historical event (one answering an
+// INTEREST's Current part) skips subscribers declared without history,
+// like zenoh-rust's subscriber_callbacks.
+//
+// The read lock is held across the deliveries so Drop, which unregisters
+// before closing the handler's channel, never races a send onto it.
+func (s *Session) dispatchLiveliness(tokenKE keyexpr.KeyExpr, ev LivelinessEvent, historical bool) {
 	reg := s.regLivelinessSubs()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {
+		if historical && !sub.history {
+			continue
+		}
 		if sub.keyExpr.Intersects(tokenKE) {
 			sub.deliver(ev)
 		}
@@ -79,49 +154,77 @@ func (s *Session) dispatchLiveliness(tokenKE keyexpr.KeyExpr, ev LivelinessEvent
 
 // ---- Inbound token tracking ----
 
-// inboundTokens maps router-assigned token entity_id → the full key the
-// client resolved at D_TOKEN time. Needed because zenohd's U_TOKEN
-// typically carries an empty WireExpr (the client is expected to
-// remember which key the entity_id denoted).
+// inboundTokenKey names a token by the peer that declared it and the
+// entity id that peer gave it. Each link (a router, or each peer in peer
+// mode) numbers its tokens independently; zenoh-rust keys by entity id
+// alone because its session has a single upstream face.
+type inboundTokenKey struct {
+	peer     string
+	entityID uint32
+}
+
+func newInboundTokenKey(peer wire.ZenohID, entityID uint32) inboundTokenKey {
+	return inboundTokenKey{peer: string(peer.Bytes), entityID: entityID}
+}
+
+// inboundToken is a remote token's key, kept parsed for matching new
+// history subscribers.
+type inboundToken struct {
+	key string
+	ke  keyexpr.KeyExpr
+}
+
+// inboundTokens is the session's view of the remote tokens alive, the
+// counterpart of zenoh-rust's SessionState::remote_tokens. It
+// deduplicates D_TOKENs (a router repeats the tokens it already sent
+// when it answers a new INTEREST), resolves a U_TOKEN that carries only
+// the entity id, and seeds new history subscribers. Replies to a
+// liveliness Get never enter it.
 //
-// Known limitation: in some deployments zenohd forwards multiple foreign
-// tokens to a single subscriber with the same (EntityID=0) — in which
-// case a later D_TOKEN overwrites the earlier entry, and the
-// corresponding U_TOKENs resolve to whichever key was most recently
-// written. The live-interop tests exercise the single-token path that
-// this handles correctly; multi-token-per-id fidelity is a follow-up.
+// Entries leave only on U_TOKEN or ResetInboundTokens (client reconnect).
+// A peer that drops without undeclaring leaves its tokens here, as the
+// matching registry leaves its entities; forgetting them by peer ZID
+// belongs with that registry's equivalent.
 type inboundTokens struct {
-	mu   sync.RWMutex
-	byID map[uint32]string
+	mu    sync.RWMutex
+	byKey map[inboundTokenKey]*inboundToken
 }
 
 func (s *Session) regInboundTokens() *inboundTokens {
 	s.inboundTokensOnce.Do(func() {
-		s.inboundTokens = &inboundTokens{byID: map[uint32]string{}}
+		s.inboundTokens = &inboundTokens{byKey: map[inboundTokenKey]*inboundToken{}}
 	})
 	return s.inboundTokens
 }
 
-// RememberInboundToken records the key for a router-forwarded D_TOKEN so
-// a later U_TOKEN with only the entity_id can resolve back to it.
-func (s *Session) RememberInboundToken(entityID uint32, fullKey string) {
-	reg := s.regInboundTokens()
-	reg.mu.Lock()
-	reg.byID[entityID] = fullKey
-	reg.mu.Unlock()
-}
-
-// ForgetInboundToken looks up and removes an entity_id; returns the
-// stored key if one was tracked.
-func (s *Session) ForgetInboundToken(entityID uint32) (string, bool) {
+// rememberInboundToken records a new remote token and delivers its Put.
+// It returns false, delivering nothing, when the token was already
+// known. Delivery happens under the table's lock so a concurrent history
+// subscriber sees the token either in its replay or here, not both.
+func (s *Session) rememberInboundToken(k inboundTokenKey, ev LivelinessEvent, historical bool) bool {
 	reg := s.regInboundTokens()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
-	key, ok := reg.byID[entityID]
-	if ok {
-		delete(reg.byID, entityID)
+	if _, dup := reg.byKey[k]; dup {
+		return false
 	}
-	return key, ok
+	reg.byKey[k] = &inboundToken{key: ev.KeyExpr, ke: ev.ParsedKeyExpr}
+	s.dispatchLiveliness(ev.ParsedKeyExpr, ev, historical)
+	return true
+}
+
+// forgetInboundToken looks up and removes a token; returns the stored
+// key if one was tracked.
+func (s *Session) forgetInboundToken(k inboundTokenKey) (string, bool) {
+	reg := s.regInboundTokens()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	tok, ok := reg.byKey[k]
+	if !ok {
+		return "", false
+	}
+	delete(reg.byKey, k)
+	return tok.key, true
 }
 
 // ResetInboundTokens drops every inbound-token mapping. Called on
@@ -131,7 +234,7 @@ func (s *Session) ForgetInboundToken(entityID uint32) (string, bool) {
 func (s *Session) ResetInboundTokens() {
 	reg := s.regInboundTokens()
 	reg.mu.Lock()
-	reg.byID = map[uint32]string{}
+	reg.byKey = map[inboundTokenKey]*inboundToken{}
 	reg.mu.Unlock()
 }
 
@@ -169,26 +272,28 @@ func (s *Session) RegisterLivelinessQuery(interestID uint32, bufferSize int) <-c
 	return e.replies
 }
 
-// deliverLivelinessReply pushes one event onto the query's channel.
+// deliverLivelinessReply pushes one event onto the query's channel. It
+// reports whether interestID names an in-flight liveliness Get.
 //
 // The read lock is held across the send so finaliseLivelinessQuery (which
 // closes the channel under the write lock) can never run concurrently with
 // it — otherwise the non-blocking send races with close(replies) and can
 // panic with "send on closed channel" whenever a liveliness Get is
 // cancelled while a token arrives. Same discipline as get_collector.go.
-func (s *Session) deliverLivelinessReply(interestID uint32, ev LivelinessEvent) {
+func (s *Session) deliverLivelinessReply(interestID uint32, ev LivelinessEvent) bool {
 	reg := s.regLivelinessQueries()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	e, ok := reg.byID[interestID]
 	if !ok {
-		return
+		return false
 	}
 	select {
 	case e.replies <- ev:
 	default:
 		// Full — drop silently (no Budget mechanism for liveliness get today).
 	}
+	return true
 }
 
 // finaliseLivelinessQuery closes the query's channel and removes it.

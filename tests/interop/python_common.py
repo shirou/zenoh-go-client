@@ -66,16 +66,10 @@ def encode_attachment(att) -> str | None:
 def _timestamp_to_dict(ts) -> dict | None:
     if ts is None:
         return None
-    # zenoh-python versions differ on the ntp attribute name. Check each
-    # with "is None" so an on-the-wire ntp of 0 is not mistaken for missing.
-    ntp = getattr(ts, "ntp64_time", None)
-    if ntp is None:
-        ntp = getattr(ts, "time", None)
-    zid = getattr(ts, "id", None)
-    return {
-        "ntp64": int(ntp) if ntp is not None else 0,
-        "zid": str(zid) if zid is not None else "",
-    }
+    # zenoh-python prints a Timestamp as "<ntp64>/<zid>", the zid as
+    # zenoh-rust displays it; the object exposes neither as a plain field.
+    ntp, _, zid = str(ts).partition("/")
+    return {"ntp64": int(ntp), "zid": zid}
 
 
 def sample_to_json(sample) -> str:
@@ -104,6 +98,7 @@ def reply_to_json(reply) -> str:
                 "payload": encode_payload(s.payload.to_bytes()),
                 "encoding": str(s.encoding),
                 "sample_kind": int(s.kind),
+                "timestamp": _timestamp_to_dict(s.timestamp),
                 "attachment": encode_attachment(s.attachment),
             }
         )

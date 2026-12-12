@@ -21,7 +21,7 @@ func TestTCPListenerAcceptDial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	ln, err := factory.Listen(ctx, loc)
+	ln, err := factory.Listen(ctx, loc, LinkConfig{})
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestTCPListenerAcceptDial(t *testing.T) {
 	if dialer == nil {
 		t.Fatal("no TCP dialer registered")
 	}
-	dialed, err := dialer.Dial(ctx, bound)
+	dialed, err := dialer.Dial(ctx, bound, LinkConfig{})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
 	}
@@ -81,7 +81,7 @@ func TestTCPListenerCloseUnblocksAccept(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 
-	ln, err := factory.Listen(ctx, loc)
+	ln, err := factory.Listen(ctx, loc, LinkConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +113,7 @@ func TestTCPListenerContextCancel(t *testing.T) {
 	loc, _ := locator.Parse("tcp/127.0.0.1:0")
 	bg := context.Background()
 
-	ln, err := factory.Listen(bg, loc)
+	ln, err := factory.Listen(bg, loc, LinkConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,13 +139,13 @@ func TestTCPListenerContextCancel(t *testing.T) {
 }
 
 func TestStubListenerFactoryFails(t *testing.T) {
-	for _, s := range []locator.Scheme{locator.SchemeUDP, locator.SchemeTLS, locator.SchemeQUIC} {
+	for _, s := range []locator.Scheme{locator.SchemeUDP, locator.SchemeQUIC} {
 		f := ListenerFactoryFor(s)
 		if f == nil {
 			t.Errorf("scheme %q has no listener factory", s)
 			continue
 		}
-		_, err := f.Listen(context.Background(), locator.Locator{Scheme: s, Address: "127.0.0.1:0"})
+		_, err := f.Listen(context.Background(), locator.Locator{Scheme: s, Address: "127.0.0.1:0"}, LinkConfig{})
 		if err == nil {
 			t.Errorf("stub scheme %q.Listen should fail", s)
 		}
@@ -153,5 +153,25 @@ func TestStubListenerFactoryFails(t *testing.T) {
 	// Serial intentionally has no listener factory.
 	if f := ListenerFactoryFor(locator.SchemeSerial); f != nil {
 		t.Errorf("serial should have no listener factory, got %T", f)
+	}
+}
+
+// TestTCPListenFailureReturnsNilListener guards against a typed-nil
+// *streamListener leaking out through the Listener interface, which callers
+// would see as non-nil.
+func TestTCPListenFailureReturnsNilListener(t *testing.T) {
+	f := ListenerFactoryFor(locator.SchemeTCP)
+	held, err := f.Listen(context.Background(), locator.Locator{Scheme: locator.SchemeTCP, Address: "127.0.0.1:0"}, LinkConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	ln, err := f.Listen(context.Background(), held.Addr(), LinkConfig{})
+	if err == nil {
+		_ = ln.Close()
+		t.Fatal("second Listen on a bound port succeeded")
+	}
+	if ln != nil {
+		t.Errorf("failed Listen returned non-nil Listener %#v", ln)
 	}
 }

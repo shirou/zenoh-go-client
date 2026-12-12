@@ -40,10 +40,15 @@ func sessionModeToWire(m SessionMode) wire.WhatAmI {
 type Session struct {
 	cfg     Config
 	backoff session.ReconnectConfig
-	inner   *session.Session
-	zid     Id
-	closed  atomic.Bool
-	done    chan struct{} // closed when reconnect goroutine has exited
+	// linkCfg is the transport configuration built from cfg at Open
+	// (certificates already loaded) and handed to every dial and listen.
+	linkCfg transport.LinkConfig
+	// usrpwd authenticates handshakes; nil when it is off.
+	usrpwd *session.UsrPwd
+	inner  *session.Session
+	zid    Id
+	closed atomic.Bool
+	done   chan struct{} // closed when reconnect goroutine has exited
 
 	// curRuntime is the reconnect orchestrator's view of the live client
 	// runtime, swapped atomically so the hot path stays lock-free. The
@@ -128,6 +133,18 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	linkCfg, err := buildLinkConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	usrpwd, err := buildUsrPwd(cfg.Auth.UsrPwd)
+	if err != nil {
+		return nil, err
+	}
+	// usrpwd holds what handshakes need. Dropping the password from the
+	// stored Config keeps it out of a formatted *Session, whose unexported
+	// cfg field fmt prints without calling UsrPwdConfig.String.
+	cfg.Auth.UsrPwd.Password = ""
 
 	innerOpts := []session.Option{}
 	if cfg.Mode == ModePeer {
@@ -137,6 +154,8 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	s := &Session{
 		cfg:                  cfg,
 		backoff:              reconnectConfigFromUser(cfg),
+		linkCfg:              linkCfg,
+		usrpwd:               usrpwd,
 		inner:                inner,
 		zid:                  zid,
 		done:                 make(chan struct{}),
@@ -303,7 +322,7 @@ func (s *Session) peerIDsByRole(role wire.WhatAmI) []Id {
 // true so the dial window does not cut the handshake short (see
 // runInitiatorHandshake).
 func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*session.Runtime, error) {
-	link, err := session.DialFirst(ctx, s.cfg.Endpoints)
+	link, err := session.DialFirst(ctx, s.cfg.Endpoints, s.linkConfig(ownHandshakeBudget))
 	if err != nil {
 		return nil, fmt.Errorf("dial: %w", err)
 	}
@@ -314,6 +333,7 @@ func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*ses
 	hcfg := session.DefaultHandshakeConfig()
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
+	hcfg.UsrPwd = s.usrpwd
 	result, err := s.runInitiatorHandshake(ctx, ownHandshakeBudget, link, hcfg)
 	if err != nil {
 		link.Close()
@@ -427,6 +447,17 @@ func (s *Session) runInitiatorHandshake(ctx context.Context, ownBudget bool, lin
 		defer cancel()
 	}
 	return session.DoHandshake(ctx, link, cfg)
+}
+
+// linkConfig returns the transport configuration for one dial. With
+// ownHandshakeBudget a TLS handshake gets handshakeTimeout of its own, as
+// the zenoh handshake does, instead of whatever the dial window has left.
+func (s *Session) linkConfig(ownHandshakeBudget bool) transport.LinkConfig {
+	cfg := s.linkCfg
+	if ownHandshakeBudget {
+		cfg.HandshakeTimeout = handshakeTimeout
+	}
+	return cfg
 }
 
 // dialContext returns a context bounded by timeout and cancelled on user

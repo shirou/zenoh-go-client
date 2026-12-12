@@ -49,7 +49,7 @@ func TestTCPLinkRoundtrip(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	link, err := d.Dial(ctx, loc)
+	link, err := d.Dial(ctx, loc, LinkConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestTCPReadEOF(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	link, err := DialerFor(locator.SchemeTCP).Dial(ctx, loc)
+	link, err := DialerFor(locator.SchemeTCP).Dial(ctx, loc, LinkConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,14 +118,12 @@ func TestStubDialers(t *testing.T) {
 			}
 			var addr string
 			switch s {
-			case locator.SchemeUnix:
-				addr = "/tmp/x.sock"
 			case locator.SchemeSerial:
 				addr = "/dev/null"
 			default:
 				addr = "example.com:7447"
 			}
-			_, err := d.Dial(context.Background(), locator.Locator{Scheme: s, Address: addr})
+			_, err := d.Dial(context.Background(), locator.Locator{Scheme: s, Address: addr}, LinkConfig{})
 			if err == nil {
 				t.Fatalf("%q stub dial should fail", s)
 			}
@@ -145,7 +143,7 @@ func TestTCPDialContextCanceled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = DialerFor(locator.SchemeTCP).Dial(ctx, loc)
+	_, err = DialerFor(locator.SchemeTCP).Dial(ctx, loc, LinkConfig{})
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("expected context.Canceled, got %v", err)
 	}
@@ -172,7 +170,7 @@ func TestTCPWriteBatchOversize(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	link, err := DialerFor(locator.SchemeTCP).Dial(ctx, loc)
+	link, err := DialerFor(locator.SchemeTCP).Dial(ctx, loc, LinkConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -204,7 +202,7 @@ func TestTCPReadAfterClose(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	link, err := DialerFor(locator.SchemeTCP).Dial(ctx, loc)
+	link, err := DialerFor(locator.SchemeTCP).Dial(ctx, loc, LinkConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}

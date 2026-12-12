@@ -1,11 +1,12 @@
 // Package transport provides the link abstraction over which Zenoh protocol
-// messages are exchanged. Concrete TCP/TLS/QUIC implementations register
+// messages are exchanged. Concrete TCP/TLS implementations register
 // themselves via RegisterDialer.
 package transport
 
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
@@ -38,10 +39,27 @@ type Link interface {
 	LocalAddress() string
 }
 
+// LinkConfig carries the per-session settings that some transports need
+// on top of the locator itself. The zero value is valid: transports that
+// need a setting that is absent fail the Dial or Listen with an error
+// naming what is missing.
+type LinkConfig struct {
+	// TLS configures the tls scheme. nil dials with the system root CAs
+	// and no client certificate, and refuses to listen. zenoh.Open always
+	// sets it; nil is what a bare LinkConfig{} gets.
+	TLS *TLSConfig
+	// HandshakeTimeout, when positive, gives a TLS handshake its own
+	// budget instead of the remainder of the dial context's deadline, so a
+	// short dial window cannot cut every handshake short. Cancelling the
+	// dial context still aborts the handshake. Zero bounds the handshake
+	// by the dial context alone.
+	HandshakeTimeout time.Duration
+}
+
 // Dialer establishes a new Link to the given locator.
 type Dialer interface {
 	Scheme() locator.Scheme
-	Dial(ctx context.Context, loc locator.Locator) (Link, error)
+	Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Link, error)
 }
 
 // Listener accepts incoming Links. Implementations must be safe for one
@@ -63,7 +81,7 @@ type Listener interface {
 // ListenerFactory opens a Listener bound to the given locator.
 type ListenerFactory interface {
 	Scheme() locator.Scheme
-	Listen(ctx context.Context, loc locator.Locator) (Listener, error)
+	Listen(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Listener, error)
 }
 
 // dialers is populated by init() functions of concrete transport files.

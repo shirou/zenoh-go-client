@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/testutil"
+	"github.com/shirou/zenoh-go-client/internal/transport"
 )
 
 func TestDialFirstPicksFirstReachable(t *testing.T) {
@@ -33,7 +34,7 @@ func TestDialFirstPicksFirstReachable(t *testing.T) {
 		"tcp/" + testutil.RefusedTCPAddr(t), // refuses immediately
 		"tcp/" + ln.Addr().String(),
 	}
-	link, err := DialFirst(ctx, eps)
+	link, err := DialFirst(ctx, eps, transport.LinkConfig{})
 	if err != nil {
 		t.Fatalf("DialFirst: %v", err)
 	}
@@ -46,7 +47,7 @@ func TestDialFirstPicksFirstReachable(t *testing.T) {
 func TestDialFirstAllFail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err := DialFirst(ctx, []string{"tcp/" + testutil.RefusedTCPAddr(t), "tcp/" + testutil.RefusedTCPAddr(t)})
+	_, err := DialFirst(ctx, []string{"tcp/" + testutil.RefusedTCPAddr(t), "tcp/" + testutil.RefusedTCPAddr(t)}, transport.LinkConfig{})
 	if err == nil {
 		t.Fatal("expected failure")
 	}
@@ -56,7 +57,7 @@ func TestDialFirstAllFail(t *testing.T) {
 }
 
 func TestDialFirstEmpty(t *testing.T) {
-	_, err := DialFirst(context.Background(), nil)
+	_, err := DialFirst(context.Background(), nil, transport.LinkConfig{})
 	if err == nil {
 		t.Fatal("empty endpoints should fail")
 	}
@@ -64,7 +65,7 @@ func TestDialFirstEmpty(t *testing.T) {
 
 func TestDialFirstUnknownScheme(t *testing.T) {
 	ctx := context.Background()
-	_, err := DialFirst(ctx, []string{"bogus/x:1"})
+	_, err := DialFirst(ctx, []string{"bogus/x:1"}, transport.LinkConfig{})
 	if err == nil {
 		t.Fatal("expected unknown-scheme failure")
 	}

@@ -159,6 +159,8 @@ Runnable variants live under [`examples/`](examples/):
 - TLS unicast (`tls/host:port`), including mutual TLS; see the TLS section
 - Unix domain sockets (`unixsock-stream//path/to/zenohd.sock`), for
   dialing and, in peer mode, for listening; see the Unix socket section
+- WebSocket (`ws/host:port`), for dialing and, in peer mode, for
+  listening; see the WebSocket section
 - User/password authentication (zenohd's `transport/auth/usrpwd`); see
   the Authentication section
 - LZ4 batch compression on unicast links (`transport/unicast/compression`);
@@ -444,6 +446,27 @@ the process umask, so restrict who may connect through the permissions
 of the directory that holds it. The path must fit the OS limit for
 socket addresses (about 100 bytes).
 
+### WebSocket
+
+`ws/host:port` reaches a zenohd or peer listening on WebSocket, as
+zenohd does with `-l ws/[::]:7450`. Each batch travels as one binary
+WebSocket message, as in zenoh-link-ws, so a WebSocket-aware proxy or
+load balancer can sit between the two ends. A peer can listen too:
+
+```go
+cfg := zenoh.Config{Mode: zenoh.ModePeer, ListenEndpoints: []string{"ws/0.0.0.0:7450"}}
+```
+
+The listener upgrades requests on any path and does not check the
+`Origin` header, as zenohd does not. Any web page open in a browser on a
+host that can reach the listener can therefore connect to it and speak
+zenoh: bind it to an interface browsers cannot reach, or enable
+`transport/auth/usrpwd`. zenoh has no `wss` scheme: put a
+TLS-terminating proxy in front of the listener for encryption. zenohd
+before 1.10 stops its WebSocket listener after a TCP connection that does
+not complete the WebSocket handshake, such as a port check; probe it with
+a WebSocket client instead.
+
 ### Authentication
 
 `Config.Auth.UsrPwd` matches zenohd's `transport/auth/usrpwd`. A client
@@ -579,7 +602,7 @@ Not yet implemented, in rough priority order:
   `GetOptions.WithCancellation` accepts one; extend to liveliness Get /
   Querier Get for symmetry with zenoh-rust
 - **`SourceInfo` extension** (behind unstable)
-- **QUIC**, **WebSocket**, **Serial** transports
+- **QUIC**, **Serial** transports
   (dialer stubs are already registered; they return scheme-not-supported
   errors until a real implementation lands)
 - **Public-key authentication** (`transport/auth/pubkey`)

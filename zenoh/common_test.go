@@ -1,8 +1,11 @@
 package zenoh
 
 import (
+	"bytes"
 	"errors"
 	"testing"
+
+	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 func TestPriority(t *testing.T) {
@@ -33,21 +36,45 @@ func TestWhatAmI(t *testing.T) {
 	}
 }
 
-func TestIdHex(t *testing.T) {
-	orig := []byte{0x12, 0x34, 0x56, 0x78}
-	id, err := NewIdFromBytes(orig)
-	if err != nil {
-		t.Fatal(err)
+// TestIdHexMatchesRust: the hex string is the 128-bit number with its most
+// significant digit first, and the wire bytes are that number in
+// little-endian order without zero high-order bytes (uhlc::ID's Display,
+// FromStr and to_le_bytes, which zenoh-protocol's ZenohIdProto wraps).
+func TestIdHexMatchesRust(t *testing.T) {
+	cases := []struct {
+		hex  string
+		wire []byte
+		str  string
+	}{
+		{"a1b2c3d4e5f6", []byte{0xf6, 0xe5, 0xd4, 0xc3, 0xb2, 0xa1}, "a1b2c3d4e5f6"},
+		{"1", []byte{0x01}, "1"},
+		{"abc", []byte{0xbc, 0x0a}, "abc"},
+		{"100", []byte{0x00, 0x01}, "100"},
+		{"0123456789abcdef", []byte{0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01}, "123456789abcdef"},
+		{"ABCD", []byte{0xcd, 0xab}, "abcd"},
+		{"ffffffffffffffffffffffffffffffff", bytes.Repeat([]byte{0xff}, 16), "ffffffffffffffffffffffffffffffff"},
 	}
-	if id.String() != "12345678" {
-		t.Errorf("Id.String() = %q, want %q", id.String(), "12345678")
+	for _, tc := range cases {
+		id, err := NewIdFromHex(tc.hex)
+		if err != nil {
+			t.Errorf("NewIdFromHex(%q): %v", tc.hex, err)
+			continue
+		}
+		if !bytes.Equal(id.Bytes(), tc.wire) {
+			t.Errorf("NewIdFromHex(%q) bytes = % x, want % x", tc.hex, id.Bytes(), tc.wire)
+		}
+		if id.String() != tc.str {
+			t.Errorf("NewIdFromHex(%q).String() = %q, want %q", tc.hex, id.String(), tc.str)
+		}
+		fromWire, err := NewIdFromBytes(tc.wire)
+		if err != nil || !fromWire.Equal(id) {
+			t.Errorf("NewIdFromBytes(% x) = %v, %v; want %v", tc.wire, fromWire, err, id)
+		}
 	}
-	id2, err := NewIdFromHex("12345678")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !id.Equal(id2) {
-		t.Errorf("Id.Equal() mismatch: %v vs %v", id, id2)
+	for _, bad := range []string{"", "0", "000", "xyz", "1ffffffffffffffffffffffffffffffff"} {
+		if _, err := NewIdFromHex(bad); err == nil {
+			t.Errorf("NewIdFromHex(%q): want error", bad)
+		}
 	}
 }
 
@@ -58,13 +85,29 @@ func TestIdBounds(t *testing.T) {
 	if _, err := NewIdFromBytes(make([]byte, 17)); err == nil {
 		t.Error("expected error for 17-byte Id")
 	}
-	id, err := NewIdFromBytes(make([]byte, 1))
+	if _, err := NewIdFromBytes(make([]byte, 4)); err == nil {
+		t.Error("expected error for all-zero Id")
+	}
+	id, err := NewIdFromBytes([]byte{7})
 	if err != nil || id.Len() != 1 {
 		t.Errorf("1-byte Id: err=%v len=%d", err, id.Len())
 	}
-	id16, err := NewIdFromBytes(make([]byte, 16))
+	id16, err := NewIdFromBytes(bytes.Repeat([]byte{1}, 16))
 	if err != nil || id16.Len() != 16 {
 		t.Errorf("16-byte Id: err=%v len=%d", err, id16.Len())
+	}
+	// A wire ID with zero high-order bytes (an older Go peer) equals the
+	// normalized one; an all-zero wire ID is the zero Id.
+	if !IdFromWireID(wire.ZenohID{Bytes: []byte{1, 2, 0, 0}}).Equal(mustId(t, []byte{1, 2})) {
+		t.Error("IdFromWireID(01 02 00 00) != Id(01 02)")
+	}
+	if !IdFromWireID(wire.ZenohID{Bytes: []byte{0, 0}}).IsZero() {
+		t.Error("IdFromWireID(00 00) is not the zero Id")
+	}
+	// Zero high-order bytes are dropped, as rust does.
+	trimmed, err := NewIdFromBytes([]byte{1, 2, 0, 0})
+	if err != nil || !bytes.Equal(trimmed.Bytes(), []byte{1, 2}) {
+		t.Errorf("NewIdFromBytes(01 02 00 00) = % x, %v; want 01 02", trimmed.Bytes(), err)
 	}
 }
 
@@ -146,4 +189,13 @@ func TestSentinelCodesDistinct(t *testing.T) {
 	if errors.Is(ErrSessionNotReady, ErrNotImplemented) {
 		t.Error("ErrSessionNotReady should not match ErrNotImplemented")
 	}
+}
+
+func mustId(t *testing.T, b []byte) Id {
+	t.Helper()
+	id, err := NewIdFromBytes(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
 }

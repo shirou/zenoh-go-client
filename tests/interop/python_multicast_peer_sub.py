@@ -20,9 +20,8 @@ def open_multicast_peer_session() -> zenoh.Session:
     cfg.insert_json5("mode", '"peer"')
     cfg.insert_json5("listen/endpoints", json.dumps([group]))
     cfg.insert_json5("scouting/multicast/enabled", "false")
-    # See python_multicast_peer_pub.py for why we opt in to multicast
-    # QoS — rust's default config drops our QoS-enabled JOIN otherwise.
-    cfg.insert_json5("transport/multicast/qos/enabled", "true")
+    # transport/multicast/qos/enabled stays at its default (false); see
+    # python_multicast_peer_pub.py.
     return zenoh.open(cfg)
 
 

@@ -43,9 +43,10 @@ func TestSessionLinkInfo(t *testing.T) {
 	if info.PeerWhatAmI != WhatAmIRouter {
 		t.Errorf("PeerWhatAmI = %v, want Router", info.PeerWhatAmI)
 	}
-	// mockRouter advertises ZID 0xAB 0xCD.
-	if info.PeerZID.String() != "abcd" {
-		t.Errorf("PeerZID = %q, want abcd", info.PeerZID.String())
+	// mockRouter advertises the wire bytes AB CD, the little-endian form
+	// of 0xcdab.
+	if info.PeerZID.String() != "cdab" {
+		t.Errorf("PeerZID = %q, want cdab", info.PeerZID.String())
 	}
 	if info.NegotiatedBatchSize == 0 {
 		t.Error("NegotiatedBatchSize = 0")

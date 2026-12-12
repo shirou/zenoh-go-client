@@ -25,8 +25,11 @@ type Config struct {
 	// "tcp/0.0.0.0:7447"). Ignored in client mode.
 	ListenEndpoints []string
 
-	// ZID is the local ZenohID (1..16 bytes hex). Empty means "generate a
-	// random 16-byte ID at Open time".
+	// ZID is the local ZenohID, written as zenoh-rust prints it: a
+	// non-zero hexadecimal number of at most 128 bits, most significant first
+	// (see NewIdFromHex). Earlier versions of this client took the hex as
+	// raw wire bytes, so the same string now gives the reversed bytes.
+	// Empty means "generate a random ID at Open time".
 	ZID string
 
 	// ReconnectInitial / ReconnectMax / ReconnectFactor control the
@@ -57,6 +60,16 @@ type Config struct {
 	// (transport/unicast/compression/enabled). It is used on a link only
 	// when the other side enables it too; zenohd leaves it off by default.
 	Compression bool
+
+	// MulticastQoS makes the multicast transport carry per-priority lanes:
+	// JOIN advertises an SN for every priority and each FRAME names its
+	// priority (transport/multicast/qos/enabled). Off by default, as in
+	// zenoh-rust, whose multicast transport ignores a JOIN with QoS unless
+	// it enables QoS too. Enable it on every node of the group or none: a
+	// zenoh-rust peer that enables it panics on the first FRAME from a
+	// peer that does not (it indexes a per-priority table it built with
+	// one entry).
+	MulticastQoS bool
 
 	// DisableKeyAliases makes Publishers and Queriers send their key in
 	// full on every message instead of declaring it once with D_KEYEXPR
@@ -192,6 +205,7 @@ const (
 	keyDictionaryFile       = "dictionary_file"
 	keyUnicast              = "unicast"
 	keyCompression          = "compression"
+	keyQoS                  = "qos"
 
 	keyRootCACertificate        = "root_ca_certificate"
 	keyRootCACertificateBase64  = "root_ca_certificate_base64"
@@ -228,6 +242,7 @@ const (
 //	scouting/multicast/ttl                  // number
 //	scouting/multicast/listen               // bool  (rust per-role object form is not yet supported)
 //	transport/unicast/compression/enabled             // bool
+//	transport/multicast/qos/enabled                   // bool
 //	transport/link/tls/root_ca_certificate[_base64]   // string
 //	transport/link/tls/listen_certificate[_base64]    // string
 //	transport/link/tls/listen_private_key[_base64]    // string
@@ -509,6 +524,18 @@ var transportHandlers = subtree{
 					return err
 				}
 				c.Compression = b
+				return nil
+			}),
+		},
+	},
+	keyMulticast: subtree{
+		keyQoS: subtree{
+			keyEnabled: leaf(func(c *Config, v any, p string) error {
+				b, err := asBool(v, p)
+				if err != nil {
+					return err
+				}
+				c.MulticastQoS = b
 				return nil
 			}),
 		},

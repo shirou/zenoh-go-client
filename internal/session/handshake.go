@@ -382,14 +382,27 @@ const (
 	CloseReasonConnectionToSelf uint8 = 0x07
 )
 
-// GenerateZID returns a 16-byte random ZenohID backed by crypto/rand.
+// GenerateZID returns a random ZenohID of up to 16 bytes backed by crypto/rand.
 //
 // crypto/rand.Read never returns an error on modern Go (stdlib panics
 // internally instead), so we don't propagate one.
+//
+// The bytes are a random non-zero 128-bit number in little-endian order
+// without its zero high-order bytes, the form zenoh-rust gives every
+// ZenohID: a rust node that echoes the ID back (timestamps, source info)
+// then sends the same bytes.
 func GenerateZID() wire.ZenohID {
-	var b [16]byte
-	_, _ = rand.Read(b[:])
-	return wire.ZenohID{Bytes: b[:]}
+	for {
+		var b [16]byte
+		_, _ = rand.Read(b[:])
+		n := len(b)
+		for n > 0 && b[n-1] == 0 {
+			n--
+		}
+		if n > 0 {
+			return wire.ZenohID{Bytes: b[:n]}
+		}
+	}
 }
 
 // IsConnectionToSelf reports whether err is a CLOSE with CONNECTION_TO_SELF.

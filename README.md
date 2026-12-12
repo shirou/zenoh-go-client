@@ -258,10 +258,11 @@ Runnable variants live under [`examples/`](examples/):
 - `Session.Liveliness().DeclareToken(keyExpr, nil)` → `LivelinessToken` —
   own-side presence marker, auto-replayed on reconnect
 - `Session.Liveliness().DeclareSubscriber(keyExpr, handler, opts)` — emits
-  `INTEREST[Mode=Future|CurrentFuture, K+T, restricted=keyExpr]`. Each
-  D_TOKEN arrives as a `Put` Sample, each U_TOKEN as a `Delete` Sample.
-  `opts.History=true` asks the router to also replay currently-alive
-  tokens at declare time. Auto-replayed on reconnect.
+  `INTEREST[Mode=Future|CurrentFuture, K+T, restricted=keyExpr]`. A token
+  arrives as a `Put` Sample the first time it is seen, and as a `Delete`
+  Sample when undeclared. `opts.History=true` also delivers the tokens
+  alive at declare time; without it the subscriber sees only later
+  changes. Auto-replayed on reconnect.
 - `Session.Liveliness().Get(keyExpr, opts)` (+ `GetWithContext`) — emits
   `INTEREST[Mode=Current, K+T, restricted=keyExpr]`. Returns a reply
   channel that yields one `Put` Sample per currently-alive matching
@@ -322,6 +323,15 @@ cfg := zenoh.Config{
 }
 ```
 
+Per-priority lanes on the group are off by default, as in zenoh-rust;
+`Config.MulticastQoS` (`transport/multicast/qos/enabled`) turns them on.
+Set it the same on every node of the group. A zenoh-rust peer without it
+ignores JOINs that carry QoS, and one with it panics on FRAMEs from a
+peer without it. Earlier versions of this client always sent QoS, so a
+zenoh-rust peer configured with `transport/multicast/qos/enabled: true`
+to talk to them needs either that setting removed or
+`Config.MulticastQoS = true` here.
+
 What works end-to-end:
 
 - **Pub/sub propagation** — `Put` / `Delete` on one peer reach matching
@@ -364,7 +374,7 @@ varies by host configuration; use at your own risk.
 ```go
 // Programmatic
 cfg := zenoh.NewConfig().WithEndpoint("tcp/127.0.0.1:7447")
-cfg.ZID = "deadbeef"
+cfg.ZID = "deadbeef" // the hex zenoh-rust prints, most significant digit first
 cfg.ReconnectInitial = 500 * time.Millisecond
 
 // From a JSON5 file (Rust-compatible key paths)
@@ -384,6 +394,15 @@ cfg, err := zenoh.NewConfigFromString(`{
 cfg.InsertJSON5("connect/endpoints", `["tcp/127.0.0.1:7447"]`)
 cfg.InsertJSON5("scouting/multicast/ttl", `4`)
 ```
+
+`ZID` (JSON5 `id`) is the hexadecimal number zenoh-rust prints for a
+ZenohID, most significant digit first, and `Id.String()` prints it the same
+way. Earlier versions of this client read and printed the hex in wire-byte
+order, so a pinned ZID now puts the reversed bytes on the wire. To keep the
+old wire bytes, reverse the hex string byte by byte (`"deadbeef"` becomes
+`"efbeadde"`). That cannot keep trailing zero bytes, which zenoh-rust drops
+from every ZenohID (`"1200"`, wire `12 00`, can only become wire `12`), and
+an all-zero ZID is now rejected and needs a new value.
 
 JSON5 features supported: `//` and `/* */` comments, single-quoted strings,
 trailing commas, unquoted identifier keys, hex integer literals. Keys the

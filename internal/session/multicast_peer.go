@@ -173,7 +173,15 @@ type MulticastConfig struct {
 	// batcher. Why both: receivers validate FRAME SNs against what
 	// JOIN announced, mirroring rust's tct.sync(*sn). Zero-valued =
 	// auto-generate via GenerateMulticastInitialSNs.
-	InitialSNs       wire.LaneSNs
+	InitialSNs wire.LaneSNs
+	// QoS selects per-priority lanes: JOIN carries the QoS lane-SN
+	// extension and FRAMEs carry a QoS extension. When false the group
+	// uses one lane per reliability and neither extension is sent. Every
+	// node of the group must agree: a rust peer without
+	// transport/multicast/qos/enabled ignores a JOIN that has the
+	// extension, and one with it panics on FRAMEs from a peer without it
+	// (multicast/rx.rs).
+	QoS              bool
 	MaxMsgSz         int // per-peer FRAGMENT reassembly cap; 0 → 1 GiB
 	OutQSize         int // outbound buffer depth; 0 → 1024
 	Dispatch         MulticastInboundDispatch
@@ -298,7 +306,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 	// Writes go through txLink so they are counted; reads are counted
 	// in runReadLoop, since ReadBatchFrom is not part of transport.Link.
 	txLink := transport.NewCountingLink(cfg.Link, &s.stats)
-	batcher := transport.NewBatcherWithLaneSeeds(int(cfg.BatchSize), true /* attachQoS */, seeds, snMask, txLink.WriteBatch)
+	batcher := transport.NewBatcherWithLaneSeeds(int(cfg.BatchSize), cfg.QoS, seeds, snMask, txLink.WriteBatch)
 	batcher.SetStats(&s.stats)
 	rt := &MulticastRuntime{
 		link:       cfg.Link,
@@ -422,6 +430,13 @@ func (rt *MulticastRuntime) handleDatagram(cfg MulticastConfig, src *net.UDPAddr
 				continue
 			}
 			entry, isNew := rt.table.Insert(j, src)
+			if isNew && (entry.LaneSNs != nil) != cfg.QoS {
+				// Multicast has no handshake to agree on QoS, and a rust
+				// peer either ignores our JOINs or crashes on our FRAMEs
+				// when the settings differ; this is the only trace of it.
+				rt.logger.Warn("multicast: peer's QoS setting differs from ours; set transport/multicast/qos/enabled the same on every node",
+					"peer", entry.ZID, "peer_qos", entry.LaneSNs != nil, "local_qos", cfg.QoS)
+			}
 			if isNew && cfg.OnPeerJoin != nil {
 				cfg.OnPeerJoin(rt, entry)
 			}
@@ -605,10 +620,10 @@ func (rt *MulticastRuntime) runEvictionLoop(ctx context.Context, cfg MulticastCo
 }
 
 // encodeJoin builds a JOIN message body from the multicast config. The
-// per-lane initial SNs go in the QoS-ZBuf extension via AttachLaneSNs;
-// the legacy aggregate NextSNRel/NextSNBE fields are filled from the
-// Data-priority lane so non-QoS receivers still have a usable starting
-// SN.
+// NextSNRel/NextSNBE fields carry the Data-priority lane: without QoS it
+// is the one lane the batcher sends on and the one a receiver without
+// QoS reads. With QoS the per-lane initial SNs also go in the QoS-ZBuf
+// extension via AttachLaneSNs.
 func encodeJoin(cfg MulticastConfig) ([]byte, error) {
 	j := &wire.Join{
 		Version:     wire.ProtoVersion,
@@ -621,8 +636,10 @@ func encodeJoin(cfg MulticastConfig) ([]byte, error) {
 		NextSNRel:   cfg.InitialSNs.Reliable[wire.QoSPriorityData],
 		NextSNBE:    cfg.InitialSNs.BestEffort[wire.QoSPriorityData],
 	}
-	if err := j.AttachLaneSNs(cfg.InitialSNs); err != nil {
-		return nil, fmt.Errorf("encode JOIN: attach lane SNs: %w", err)
+	if cfg.QoS {
+		if err := j.AttachLaneSNs(cfg.InitialSNs); err != nil {
+			return nil, fmt.Errorf("encode JOIN: attach lane SNs: %w", err)
+		}
 	}
 	w := codec.NewWriter(64)
 	if err := j.EncodeTo(w); err != nil {

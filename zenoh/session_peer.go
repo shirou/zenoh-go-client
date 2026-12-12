@@ -123,6 +123,7 @@ func (s *Session) startMulticastEndpoint(endpoint string) error {
 		WhatAmI:     sessionModeToWire(s.cfg.Mode),
 		LeaseMillis: 10000,
 		BatchSize:   uint16(transport.MulticastBatchSize),
+		QoS:         s.cfg.MulticastQoS,
 		Dispatch:    s.inner.MulticastDispatcher(),
 		Logger:      s.inner.Logger(),
 		OnPeerJoin: func(mrt *session.MulticastRuntime, _ *session.MulticastPeerEntry) {

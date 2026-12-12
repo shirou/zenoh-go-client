@@ -134,7 +134,9 @@ func (r *Reader) ReadN(n int) ([]byte, error) {
 	if n < 0 {
 		return nil, fmt.Errorf("codec: negative read length %d", n)
 	}
-	if r.off+n > len(r.buf) {
+	// Compare against the remaining length: r.off+n can overflow int on
+	// 32-bit platforms for a hostile length near MaxInt32.
+	if n > r.Len() {
 		return nil, ErrUnexpectedEOF
 	}
 	out := r.buf[r.off : r.off+n]
@@ -147,7 +149,7 @@ func (r *Reader) Skip(n int) error {
 	if n < 0 {
 		return fmt.Errorf("codec: negative skip length %d", n)
 	}
-	if r.off+n > len(r.buf) {
+	if n > r.Len() {
 		return ErrUnexpectedEOF
 	}
 	r.off += n

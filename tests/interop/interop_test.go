@@ -559,8 +559,11 @@ func TestPyGetGoQueryable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewKeyExpr: %v", err)
 	}
+	// The reply carries a timestamp with our ZID, so the test also checks
+	// that zenoh-rust prints the ZID the way Id.String does.
+	opts := &zenoh.QueryReplyOptions{TimeStamp: zenoh.NewTimeStamp(1, session.ZId()), HasTimeStamp: true}
 	qbl, err := session.DeclareQueryable(ke, func(q *zenoh.Query) {
-		if err := q.Reply(ke, zenoh.NewZBytesFromString(reply), nil); err != nil {
+		if err := q.Reply(ke, zenoh.NewZBytesFromString(reply), opts); err != nil {
 			t.Errorf("q.Reply: %v", err)
 		}
 	}, nil)
@@ -587,6 +590,9 @@ func TestPyGetGoQueryable(t *testing.T) {
 	}
 	if string(payload) != reply {
 		t.Errorf("payload = %q, want %q", payload, reply)
+	}
+	if rec.Timestamp == nil || rec.Timestamp.NTP64 != 1 || rec.Timestamp.ZID != session.ZId().String() {
+		t.Errorf("reply timestamp = %+v, want ntp64 1 and zid %s", rec.Timestamp, session.ZId())
 	}
 	get.waitFor(t, doneMarker, ioTimeout)
 }

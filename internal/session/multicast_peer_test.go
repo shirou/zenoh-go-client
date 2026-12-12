@@ -232,14 +232,14 @@ type recordedPush struct {
 // every inbound PUSH onto out. Other message types are skipped (their
 // bodies are still consumed so the reader can advance).
 func recordingDispatch(out *[]recordedPush, mu *sync.Mutex) MulticastInboundDispatch {
-	return func(srcZID wire.ZenohID, h codec.Header, r *codec.Reader) error {
+	return func(src *MulticastPeerEntry, h codec.Header, r *codec.Reader) error {
 		if h.ID == wire.IDNetworkPush {
 			p, err := wire.DecodePush(r, h)
 			if err != nil {
 				return err
 			}
 			rec := recordedPush{
-				srcZID:  wire.ZenohID{Bytes: append([]byte(nil), srcZID.Bytes...)},
+				srcZID:  wire.ZenohID{Bytes: append([]byte(nil), src.ZID.Bytes...)},
 				keyExpr: p.KeyExpr.Suffix,
 			}
 			switch body := p.Body.(type) {
@@ -446,7 +446,7 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 	group := fmt.Sprintf("224.0.0.236:%d", port)
 
 	var seen atomic.Int64
-	dispatch := func(srcZID wire.ZenohID, h codec.Header, r *codec.Reader) error {
+	dispatch := func(_ *MulticastPeerEntry, h codec.Header, r *codec.Reader) error {
 		if h.ID == wire.IDNetworkPush {
 			seen.Add(1)
 		}

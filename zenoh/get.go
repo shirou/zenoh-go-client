@@ -147,6 +147,10 @@ type GetOptions struct {
 	// zenoh_unstable can set it (via the CancellationToken helper in
 	// cancellation_token_unstable.go).
 	cancelCtx context.Context
+
+	// alias is the declaring Querier's key alias; set only by
+	// Querier.mergeGetOptions, for that querier's own key.
+	alias *session.LocalAlias
 }
 
 // ConsolidationMode mirrors the zenoh-spec ConsolidationMode values.
@@ -261,10 +265,18 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 		Extensions: exts,
 		Body:       body,
 	}
-	if err := s.enqueueNetwork(ctx, req, wire.QoSPriorityData, true, false); err != nil {
+	var sendErr error
+	if opts != nil && opts.alias != nil {
+		aliased := *req
+		aliased.KeyExpr = aliasedWire(opts.alias)
+		sendErr = s.enqueueNetworkAliased(ctx, req, &aliased, opts.alias, wire.QoSPriorityData, true, false)
+	} else {
+		sendErr = s.enqueueNetwork(ctx, req, wire.QoSPriorityData, true, false)
+	}
+	if sendErr != nil {
 		stopCancelMerge()
 		s.inner.CancelGet(reqID)
-		return nil, err
+		return nil, sendErr
 	}
 
 	// Spawn a translator goroutine: internal InboundReply → public Reply.

@@ -40,6 +40,11 @@ type MulticastPeerEntry struct {
 	// across unrelated streams.
 	reasmMu sync.Mutex
 	reasm   *transport.Reassembler
+
+	// aliases holds the D_KEYEXPR bindings this peer declared. Peers pick
+	// ids independently, so each needs its own table; keeping it on the
+	// entry drops it when the peer's lease expires.
+	aliases *remoteAliases
 }
 
 // MulticastPeerTable is the multicast peer registry. Keyed primarily by
@@ -92,6 +97,7 @@ func (t *MulticastPeerTable) Insert(j *wire.Join, src *net.UDPAddr) (*MulticastP
 		NextSNRel:  j.NextSNRel,
 		NextSNBE:   j.NextSNBE,
 		SrcAddr:    src,
+		aliases:    newRemoteAliases(),
 	}
 	if sns, present, err := j.DecodeLaneSNs(); err == nil && present {
 		entry.LaneSNs = sns
@@ -148,11 +154,11 @@ func (t *MulticastPeerTable) EvictExpired(now time.Time) []*MulticastPeerEntry {
 
 // MulticastInboundDispatch is the receive-side callback the multicast
 // runtime invokes for each NetworkMessage extracted from a peer's FRAME
-// or reassembled FRAGMENT chain. srcZID identifies the originating peer
-// (looked up from the datagram's source address against the JOIN-built
-// peer table); the Reader is positioned right after the header byte and
+// or reassembled FRAGMENT chain. src is the originating peer (looked up
+// from the datagram's source address against the JOIN-built peer
+// table); the Reader is positioned right after the header byte and
 // must be fully consumed by the dispatch.
-type MulticastInboundDispatch func(srcZID wire.ZenohID, h codec.Header, r *codec.Reader) error
+type MulticastInboundDispatch func(src *MulticastPeerEntry, h codec.Header, r *codec.Reader) error
 
 // MulticastConfig captures the inputs the Multicast lifecycle needs.
 type MulticastConfig struct {
@@ -534,7 +540,7 @@ func (rt *MulticastRuntime) dispatchMulticastFrameMessages(entry *MulticastPeerE
 			return false
 		}
 		before := r.Len()
-		if err := rt.dispatch(entry.ZID, h, r); err != nil {
+		if err := rt.dispatch(entry, h, r); err != nil {
 			rt.logger.Debug("multicast: dispatch failed",
 				"err", err, "peer", entry.ZID, "msg_id", h.ID)
 			return false
@@ -566,7 +572,7 @@ func (rt *MulticastRuntime) dispatchMulticastFrameBody(entry *MulticastPeerEntry
 			return
 		}
 		before := r.Len()
-		if err := rt.dispatch(entry.ZID, h, r); err != nil {
+		if err := rt.dispatch(entry, h, r); err != nil {
 			rt.logger.Debug("multicast: dispatch failed",
 				"err", err, "peer", entry.ZID, "msg_id", h.ID)
 			return

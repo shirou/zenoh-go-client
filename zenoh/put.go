@@ -29,6 +29,10 @@ type PutOptions struct {
 	// HasAttachment=false keeps the publisher's default instead.
 	Attachment    ZBytes
 	HasAttachment bool
+
+	// alias is the declaring Publisher's key alias; set only by
+	// Publisher.mergeOptions, for that publisher's own key.
+	alias *session.LocalAlias
 }
 
 // Put publishes a PUT sample to keyExpr with the given payload. opts may
@@ -93,6 +97,10 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 		return ErrInvalidPriority
 	}
 	push := &wire.Push{KeyExpr: keyExpr.toWire(), Body: body}
+	var alias *session.LocalAlias
+	if opts != nil {
+		alias = opts.alias
+	}
 	prio, reliable, express := pushQoS(opts)
 	// Receiver-visible Sample.priority / congestion_control / express is
 	// read from the Push-level QoS ext, not the Frame-level one. Omitted
@@ -109,7 +117,12 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	// own ZID — used by the matching dedup if a remote subscriber path
 	// later observes a same-(srcZID,id) U_SUBSCRIBER from us.
 	dispatchLocalPush(s, keyExpr, body)
-	return s.enqueueNetwork(ctx, push, prio, reliable, express)
+	if alias == nil {
+		return s.enqueueNetwork(ctx, push, prio, reliable, express)
+	}
+	aliased := *push
+	aliased.KeyExpr = aliasedWire(alias)
+	return s.enqueueNetworkAliased(ctx, push, &aliased, alias, prio, reliable, express)
 }
 
 // dispatchLocalPush builds a PushSample from the same body bytes the
@@ -165,14 +178,32 @@ func (s *Session) enqueueControlOn(target session.EntityReplayTarget, msg codec.
 // never counted toward `delivered` and never causes this function to
 // return an error on its own.
 func (s *Session) enqueueNetwork(ctx context.Context, msg codec.Encoder, prio wire.QoSPriority, reliable, express bool) error {
+	return s.enqueueNetworkAliased(ctx, msg, nil, nil, prio, reliable, express)
+}
+
+// enqueueNetworkAliased is enqueueNetwork for a message that can also
+// name its key by alias: aliasedMsg goes to the unicast links that have
+// alias, msg everywhere else. Each form is encoded only if some link
+// needs it.
+func (s *Session) enqueueNetworkAliased(ctx context.Context, msg, aliasedMsg codec.Encoder, alias *session.LocalAlias, prio wire.QoSPriority, reliable, express bool) error {
 	unicastRuntimes := s.snapshotAllRuntimes()
 	multicastRuntimes := s.snapshotMulticastRuntimes()
 	if len(unicastRuntimes) == 0 && len(multicastRuntimes) == 0 {
 		return ErrSessionNotReady
 	}
-	encoded, err := transport.EncodeNetworkMessage(msg)
-	if err != nil {
-		return err
+	var encoded, aliasedEncoded []byte
+	encode := func(useAlias bool) ([]byte, error) {
+		var err error
+		if useAlias {
+			if aliasedEncoded == nil {
+				aliasedEncoded, err = transport.EncodeNetworkMessage(aliasedMsg)
+			}
+			return aliasedEncoded, err
+		}
+		if encoded == nil {
+			encoded, err = transport.EncodeNetworkMessage(msg)
+		}
+		return encoded, err
 	}
 
 	// Unicast fan-out, plus build the peer-ZID set the multicast skip
@@ -182,7 +213,11 @@ func (s *Session) enqueueNetwork(ctx context.Context, msg codec.Encoder, prio wi
 	unicastDelivered := 0
 	for _, rt := range unicastRuntimes {
 		unicastPeers[string(rt.PeerZIDBytes())] = struct{}{}
-		if err := s.deliverEncoded(rt, ctx, encoded, prio, reliable, express); err != nil {
+		enc, err := encode(alias != nil && rt.HasAlias(alias))
+		if err != nil {
+			return err
+		}
+		if err := s.deliverEncoded(rt, ctx, enc, prio, reliable, express); err != nil {
 			if firstErr == nil {
 				firstErr = err
 			}
@@ -200,15 +235,22 @@ func (s *Session) enqueueNetwork(ctx context.Context, msg codec.Encoder, prio wi
 	// limitation; receiver-side dedup is a follow-up).
 	multicastDelivered := 0
 	multicastAttempted := 0
-	item := session.OutboundItem{NetworkMsg: &transport.OutboundMessage{
-		Encoded:  encoded,
-		Priority: prio,
-		Reliable: reliable,
-		Express:  express,
-	}}
+	var item session.OutboundItem
 	for _, mrt := range multicastRuntimes {
 		if multicastFullyOverlapsUnicast(mrt, unicastPeers) {
 			continue
+		}
+		if item.NetworkMsg == nil {
+			enc, err := encode(false)
+			if err != nil {
+				return err
+			}
+			item = session.OutboundItem{NetworkMsg: &transport.OutboundMessage{
+				Encoded:  enc,
+				Priority: prio,
+				Reliable: reliable,
+				Express:  express,
+			}}
 		}
 		multicastAttempted++
 		if mrt.Enqueue(item) {

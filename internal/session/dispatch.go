@@ -15,7 +15,11 @@ import (
 // ZID in unicast peer mode); it's threaded into the matching dedup
 // path so D_SUBSCRIBER / D_QUERYABLE entries from this peer don't
 // collide with same-id entries from a different peer.
+//
+// Each call starts an empty table for the aliases the peer declares, so
+// a dispatcher belongs to exactly one link.
 func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) InboundDispatch {
+	aliases := newRemoteAliases()
 	return func(h codec.Header, r *codec.Reader) error {
 		switch h.ID {
 		case wire.IDNetworkPush:
@@ -23,19 +27,19 @@ func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) InboundDispatch
 			if err != nil {
 				return fmt.Errorf("dispatch PUSH: %w", err)
 			}
-			return s.onPushFromPeer(push, peerZID)
+			return s.onPushFromPeer(push, peerZID, aliases)
 		case wire.IDNetworkRequest:
 			req, err := wire.DecodeRequest(r, h)
 			if err != nil {
 				return fmt.Errorf("dispatch REQUEST: %w", err)
 			}
-			return s.onRequest(req)
+			return s.onRequest(req, aliases)
 		case wire.IDNetworkResponse:
 			res, err := wire.DecodeResponse(r, h)
 			if err != nil {
 				return fmt.Errorf("dispatch RESPONSE: %w", err)
 			}
-			return s.onResponse(res)
+			return s.onResponse(res, aliases)
 		case wire.IDNetworkResponseFinal:
 			rf, err := wire.DecodeResponseFinal(r, h)
 			if err != nil {
@@ -48,7 +52,7 @@ func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) InboundDispatch
 			if err != nil {
 				return fmt.Errorf("dispatch DECLARE: %w", err)
 			}
-			return s.onDeclareFromPeer(d, peerZID)
+			return s.onDeclareFromPeer(d, peerZID, aliases)
 		case wire.IDNetworkInterest:
 			_, err := wire.DecodeInterest(r, h)
 			return err
@@ -65,8 +69,8 @@ func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) InboundDispatch
 // request that reaches no queryable is finalised immediately so the remote
 // querier completes instead of waiting for its timeout (rust session.rs
 // handle_query drops the Query right away, which sends the final).
-func (s *Session) onRequest(req *wire.Request) error {
-	full, ok := s.resolveRemoteKey(req.KeyExpr)
+func (s *Session) onRequest(req *wire.Request, aliases *remoteAliases) error {
+	full, ok := s.resolveKey(req.KeyExpr, aliases)
 	if !ok {
 		s.logger.Warn("dispatch REQUEST with unknown ExprId alias",
 			"scope", req.KeyExpr.Scope)
@@ -109,8 +113,8 @@ func (s *Session) onRequest(req *wire.Request) error {
 // reader buffer, which is reused on the next batch read. We deep-copy
 // everything here because the Get collector channel crosses goroutines
 // (the in-flight Get's translator runs asynchronously).
-func (s *Session) onResponse(res *wire.Response) error {
-	full, _ := s.resolveRemoteKey(res.KeyExpr)
+func (s *Session) onResponse(res *wire.Response, aliases *remoteAliases) error {
+	full, _ := s.resolveKey(res.KeyExpr, aliases)
 	reply := InboundReply{KeyExpr: full}
 	if ke, err := keyexpr.New(full); err == nil {
 		reply.ParsedKeyExpr = ke
@@ -162,8 +166,9 @@ func cloneErrBody(e *wire.ErrBody) *wire.ErrBody {
 // onDeclareFromPeer routes an inbound DECLARE message, threading the
 // originating peer's ZID into the matching dedup path. Handled
 // sub-messages:
-//   - D_KEYEXPR / U_KEYEXPR maintain the receive-side alias table so any
-//     later WireExpr with Scope != 0 can be resolved.
+//   - D_KEYEXPR / U_KEYEXPR maintain the receive-side alias table so a
+//     later WireExpr naming the sender's mapping (M flag set) can be
+//     resolved.
 //   - D_SUBSCRIBER / U_SUBSCRIBER and D_QUERYABLE / U_QUERYABLE drive the
 //     matching registry (Publisher / Querier MatchingListener).
 //   - D_TOKEN / U_TOKEN fan out to matching liveliness subscribers and
@@ -171,29 +176,39 @@ func cloneErrBody(e *wire.ErrBody) *wire.ErrBody {
 //     to that query's reply channel.
 //   - D_FINAL with an interest_id completes either a matching INTEREST's
 //     initial snapshot or a liveliness Get's reply stream.
-func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID) error {
+func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID, aliases *remoteAliases) error {
 	switch body := d.Body.(type) {
 	case *wire.DeclareKeyExpr:
-		s.declareRemoteAlias(body.ExprID, body.Scope, body.Suffix)
+		// D_KEYEXPR has no M flag: its scope is in the receiver's
+		// mapping, as zenoh-rust decodes it. The key is stored resolved,
+		// so a later U_KEYEXPR of the scope leaves this alias intact.
+		we := wire.WireExpr{Scope: body.Scope, Suffix: body.Suffix}
+		key, ok := s.resolveKey(we, aliases)
+		if !ok {
+			s.logger.Warn("D_KEYEXPR with unknown scope; ignoring",
+				"peer", srcZID, "expr_id", body.ExprID, "scope", body.Scope)
+			return nil
+		}
+		aliases.declare(body.ExprID, key)
 	case *wire.UndeclareKeyExpr:
-		s.undeclareRemoteAlias(body.ExprID)
+		aliases.undeclare(body.ExprID)
 	case *wire.DeclareEntity:
 		switch body.Kind {
 		case wire.IDDeclareToken:
-			return s.onTokenDeclare(d, body)
+			return s.onTokenDeclare(d, body, aliases)
 		case wire.IDDeclareSubscriber:
-			return s.onMatchingEntityDeclare(MatchingSubscribers, srcZID, body)
+			return s.onMatchingEntityDeclare(MatchingSubscribers, srcZID, body, aliases)
 		case wire.IDDeclareQueryable:
-			return s.onMatchingEntityDeclare(MatchingQueryables, srcZID, body)
+			return s.onMatchingEntityDeclare(MatchingQueryables, srcZID, body, aliases)
 		}
 	case *wire.UndeclareEntity:
 		switch body.Kind {
 		case wire.IDUndeclareToken:
-			return s.onTokenUndeclare(body)
+			return s.onTokenUndeclare(body, aliases)
 		case wire.IDUndeclareSubscriber:
-			return s.onMatchingEntityUndeclare(MatchingSubscribers, srcZID, body)
+			return s.onMatchingEntityUndeclare(MatchingSubscribers, srcZID, body, aliases)
 		case wire.IDUndeclareQueryable:
-			return s.onMatchingEntityUndeclare(MatchingQueryables, srcZID, body)
+			return s.onMatchingEntityUndeclare(MatchingQueryables, srcZID, body, aliases)
 		}
 	case *wire.DeclareFinal:
 		if d.HasInterestID {
@@ -210,8 +225,8 @@ func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID) error 
 
 // onMatchingEntityDeclare resolves the incoming key expression (honouring
 // receive-side aliases) and feeds it into the matching registry.
-func (s *Session) onMatchingEntityDeclare(kind MatchingKind, srcZID wire.ZenohID, body *wire.DeclareEntity) error {
-	ke, err := s.resolveMatchingKey(body.KeyExpr, kind, "declare")
+func (s *Session) onMatchingEntityDeclare(kind MatchingKind, srcZID wire.ZenohID, body *wire.DeclareEntity, aliases *remoteAliases) error {
+	ke, err := s.resolveMatchingKey(body.KeyExpr, aliases, kind, "declare")
 	if err != nil || ke.IsZero() {
 		return err
 	}
@@ -219,20 +234,20 @@ func (s *Session) onMatchingEntityDeclare(kind MatchingKind, srcZID wire.ZenohID
 	return nil
 }
 
-func (s *Session) onMatchingEntityUndeclare(kind MatchingKind, srcZID wire.ZenohID, body *wire.UndeclareEntity) error {
+func (s *Session) onMatchingEntityUndeclare(kind MatchingKind, srcZID wire.ZenohID, body *wire.UndeclareEntity, aliases *remoteAliases) error {
 	// The undeclare path is keyed by (srcZID, entityID); zenohd
 	// commonly sends U_SUBSCRIBER / U_QUERYABLE with an empty
 	// WireExpr because receivers are expected to look the entity up
 	// by id. Don't bail when the WireExpr fails to resolve — pass a
 	// zero KeyExpr through so the dedup-set walk in applyMatchingDelta
 	// can still remove the right entries.
-	ke, _ := s.resolveMatchingKey(body.WireExpr, kind, "undeclare")
+	ke, _ := s.resolveMatchingKey(body.WireExpr, aliases, kind, "undeclare")
 	s.onMatchingUndeclare(kind, srcZID, body.EntityID, ke)
 	return nil
 }
 
-func (s *Session) resolveMatchingKey(w wire.WireExpr, kind MatchingKind, op string) (keyexpr.KeyExpr, error) {
-	full, ok := s.resolveRemoteKey(w)
+func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, kind MatchingKind, op string) (keyexpr.KeyExpr, error) {
+	full, ok := s.resolveKey(w, aliases)
 	if !ok || full == "" {
 		// Router sent an unresolvable alias. Log once and ignore; the next
 		// D_KEYEXPR should repair the table.
@@ -251,8 +266,8 @@ func (s *Session) resolveMatchingKey(w wire.WireExpr, kind MatchingKind, op stri
 	return ke, nil
 }
 
-func (s *Session) onTokenDeclare(d *wire.Declare, body *wire.DeclareEntity) error {
-	full, ok := s.resolveRemoteKey(body.KeyExpr)
+func (s *Session) onTokenDeclare(d *wire.Declare, body *wire.DeclareEntity, aliases *remoteAliases) error {
+	full, ok := s.resolveKey(body.KeyExpr, aliases)
 	if !ok {
 		s.logger.Warn("dispatch D_TOKEN with unknown ExprId alias",
 			"scope", body.KeyExpr.Scope)
@@ -276,14 +291,14 @@ func (s *Session) onTokenDeclare(d *wire.Declare, body *wire.DeclareEntity) erro
 	return nil
 }
 
-func (s *Session) onTokenUndeclare(body *wire.UndeclareEntity) error {
+func (s *Session) onTokenUndeclare(body *wire.UndeclareEntity, aliases *remoteAliases) error {
 	// zenohd typically sends U_TOKEN with an empty WireExpr and relies
 	// on the client having cached the D_TOKEN's entity_id → key mapping.
 	// Try the local cache first; fall back to the WireExpr (possibly
 	// aliased) if the entity wasn't seen.
 	full, fromCache := s.ForgetInboundToken(body.EntityID)
 	if !fromCache {
-		resolved, ok := s.resolveRemoteKey(body.WireExpr)
+		resolved, ok := s.resolveKey(body.WireExpr, aliases)
 		if !ok || resolved == "" {
 			s.logger.Warn("dispatch U_TOKEN with no resolvable key",
 				"entityID", body.EntityID, "scope", body.WireExpr.Scope)
@@ -308,8 +323,8 @@ func (s *Session) onTokenUndeclare(body *wire.UndeclareEntity) error {
 // it to every matching subscriber. srcZID identifies the originating
 // peer; populated for both unicast (the Runtime's peer ZID) and
 // multicast (decoded from the datagram source).
-func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID) error {
-	full, ok := s.resolveRemoteKey(p.KeyExpr)
+func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID, aliases *remoteAliases) error {
+	full, ok := s.resolveKey(p.KeyExpr, aliases)
 	if !ok {
 		s.logger.Warn("dispatch PUSH with unknown ExprId alias",
 			"scope", p.KeyExpr.Scope)

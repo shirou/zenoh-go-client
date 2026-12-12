@@ -16,11 +16,15 @@ import (
 // tracking matching subscribers. The count drives
 // DeclareMatchingListener notifications; Drop emits INTEREST[Final] to
 // release it.
+//
+// The publisher also declares its key with D_KEYEXPR, so samples name it
+// by a short id on the links that have the declaration.
 type Publisher struct {
 	session    *Session
 	keyExpr    KeyExpr
 	options    PublisherOptions
 	interestID uint32
+	alias      aliasUse
 	dropped    atomic.Bool
 }
 
@@ -53,6 +57,7 @@ func (s *Session) DeclarePublisher(keyExpr KeyExpr, opts *PublisherOptions) (*Pu
 	}
 
 	p := &Publisher{session: s, keyExpr: keyExpr, interestID: id}
+	p.alias.alias = s.acquireAlias(keyExpr)
 	if opts != nil {
 		p.options = *opts
 	}
@@ -65,18 +70,22 @@ func (p *Publisher) KeyExpr() KeyExpr { return p.keyExpr }
 // Put emits a PUT sample. perCallOpts, when non-nil, overrides the
 // publisher defaults on every field it sets.
 func (p *Publisher) Put(payload ZBytes, perCallOpts *PublisherOptions) error {
-	if p.dropped.Load() {
+	alias, ok := p.alias.begin()
+	if !ok {
 		return ErrAlreadyDropped
 	}
-	return p.session.Put(p.keyExpr, payload, p.mergeOptions(perCallOpts))
+	defer p.alias.end(p.session)
+	return p.session.Put(p.keyExpr, payload, p.mergeOptions(perCallOpts, alias))
 }
 
 // Delete emits a DEL sample on the publisher's key expression.
 func (p *Publisher) Delete(perCallOpts *PublisherOptions) error {
-	if p.dropped.Load() {
+	alias, ok := p.alias.begin()
+	if !ok {
 		return ErrAlreadyDropped
 	}
-	return p.session.Delete(p.keyExpr, p.mergeOptions(perCallOpts))
+	defer p.alias.end(p.session)
+	return p.session.Delete(p.keyExpr, p.mergeOptions(perCallOpts, alias))
 }
 
 // Drop marks the publisher unusable and tears down its INTEREST. Safe to
@@ -92,12 +101,14 @@ func (p *Publisher) Drop() {
 	p.session.publishersMu.Unlock()
 	p.session.inner.UnregisterMatching(p.interestID)
 	_ = p.session.sendInterestFinal(p.interestID)
+	p.alias.close(p.session)
 }
 
 // mergeOptions overlays per-call options on the publisher defaults.
 // Uses the Has* flags to distinguish "unset" from "zero-valued".
-func (p *Publisher) mergeOptions(perCall *PublisherOptions) *PutOptions {
+func (p *Publisher) mergeOptions(perCall *PublisherOptions, alias *session.LocalAlias) *PutOptions {
 	merged := p.options
+	merged.alias = alias
 	if perCall == nil {
 		return &merged
 	}

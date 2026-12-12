@@ -2,22 +2,17 @@ package session
 
 import "sync/atomic"
 
-// idAllocators holds the six per-session entity ID allocators described in
-// docs/internal-design.md §7. All are monotonically increasing 32-bit.
-// expr_id reserves 0 for global scope (starts at 1); other spaces may start
-// at 0 or 1 depending on convention (we use 1 uniformly for debug friendliness).
+// idAllocators holds the per-session entity ID allocators described in
+// docs/internal-design.md §7. All are monotonically increasing 32-bit and
+// start at 1 for debug friendliness. ExprIds are not here: they are reused
+// once released, see AcquireLocalAlias.
 type idAllocators struct {
-	nextExprID     atomic.Uint32
 	nextSubsID     atomic.Uint32
 	nextQblsID     atomic.Uint32
 	nextTokenID    atomic.Uint32
 	nextRequestID  atomic.Uint32
 	nextInterestID atomic.Uint32
 }
-
-// AllocExprID returns the next D_KEYEXPR alias ID. 0 is reserved as the
-// global scope, so values start at 1.
-func (a *idAllocators) AllocExprID() uint32 { return a.nextExprID.Add(1) }
 
 // AllocSubsID returns the next D_SUBSCRIBER entity ID (starts at 1).
 func (a *idAllocators) AllocSubsID() uint32 { return a.nextSubsID.Add(1) }

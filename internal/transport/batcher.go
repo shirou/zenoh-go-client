@@ -26,6 +26,10 @@ type OutboundMessage struct {
 	Priority wire.QoSPriority
 	Reliable bool
 	Express  bool // bypass batching: flush current batch, emit this alone
+	// FlushAll writes every lane's pending batch before this message, so
+	// it reaches the wire after everything enqueued ahead of it, whatever
+	// their lanes.
+	FlushAll bool
 }
 
 // Batcher collects OutboundMessage into FRAME bodies, one per QoS lane,
@@ -135,6 +139,12 @@ func (b *Batcher) Enqueue(msg *OutboundMessage) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if msg.FlushAll {
+		if err := b.flushAllLocked(); err != nil {
+			b.stats.AddTxDropped(1)
+			return err
+		}
+	}
 	l := b.laneFor(msg.Priority, msg.Reliable)
 
 	if len(msg.Encoded) > b.maxFrameBodySize() {
@@ -221,6 +231,10 @@ func (b *Batcher) fragmentLocked(l *lane, msgBytes []byte) error {
 func (b *Batcher) FlushAll() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.flushAllLocked()
+}
+
+func (b *Batcher) flushAllLocked() error {
 	var first error
 	for p := range b.lanes {
 		for r := range b.lanes[p] {

@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/shirou/zenoh-go-client/internal/json5"
 )
 
 // Config is the session configuration. Field names align with the
@@ -255,7 +257,7 @@ const (
 //	transport/auth/usrpwd/password                    // string
 //	transport/auth/usrpwd/dictionary_file             // string
 func NewConfigFromString(s string) (Config, error) {
-	v, err := parseJSON5(s)
+	v, err := json5.Parse(s)
 	if err != nil {
 		return Config{}, err
 	}
@@ -286,7 +288,7 @@ func NewConfigFromFile(path string) (Config, error) {
 // "scouting/multicast/enabled" or "connect/endpoints"). An unknown top-level
 // or nested segment returns an error so typos are caught eagerly.
 func (c *Config) InsertJSON5(keyPath, jsonValue string) error {
-	v, err := parseJSON5(jsonValue)
+	v, err := json5.Parse(jsonValue)
 	if err != nil {
 		return err
 	}

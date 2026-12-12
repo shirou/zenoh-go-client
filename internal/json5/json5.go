@@ -1,4 +1,5 @@
-package zenoh
+// Package json5 parses the JSON5 subset zenoh configuration files use.
+package json5
 
 import (
 	"fmt"
@@ -8,7 +9,7 @@ import (
 	"unicode/utf8"
 )
 
-// parseJSON5 parses a single JSON5 value from s and returns the Go native
+// Parse parses a single JSON5 value from s and returns the Go native
 // form (map[string]any, []any, string, int64, float64, bool, nil).
 //
 // Supported JSON5 features: line (//) and block (/* */) comments, unquoted
@@ -16,8 +17,8 @@ import (
 // arrays, hex integer literals (0x...), and leading / trailing decimal points.
 // NaN / Infinity / unicode line separators are not accepted — use plain
 // numbers instead.
-func parseJSON5(s string) (any, error) {
-	p := &json5Parser{src: s}
+func Parse(s string) (any, error) {
+	p := &parser{src: s}
 	p.skip()
 	v, err := p.value()
 	if err != nil {
@@ -30,17 +31,17 @@ func parseJSON5(s string) (any, error) {
 	return v, nil
 }
 
-type json5Parser struct {
+type parser struct {
 	src string
 	pos int
 }
 
-func (p *json5Parser) errf(format string, args ...any) error {
+func (p *parser) errf(format string, args ...any) error {
 	line, col := p.lineCol()
 	return fmt.Errorf("json5: line %d col %d: %s", line, col, fmt.Sprintf(format, args...))
 }
 
-func (p *json5Parser) lineCol() (int, int) {
+func (p *parser) lineCol() (int, int) {
 	line, col := 1, 1
 	for i := 0; i < p.pos && i < len(p.src); i++ {
 		if p.src[i] == '\n' {
@@ -54,7 +55,7 @@ func (p *json5Parser) lineCol() (int, int) {
 }
 
 // skip advances past whitespace and comments.
-func (p *json5Parser) skip() {
+func (p *parser) skip() {
 	for p.pos < len(p.src) {
 		c := p.src[p.pos]
 		switch {
@@ -80,14 +81,14 @@ func (p *json5Parser) skip() {
 	}
 }
 
-func (p *json5Parser) peek() byte {
+func (p *parser) peek() byte {
 	if p.pos >= len(p.src) {
 		return 0
 	}
 	return p.src[p.pos]
 }
 
-func (p *json5Parser) value() (any, error) {
+func (p *parser) value() (any, error) {
 	if p.pos >= len(p.src) {
 		return nil, p.errf("unexpected end of input")
 	}
@@ -109,7 +110,7 @@ func (p *json5Parser) value() (any, error) {
 	}
 }
 
-func (p *json5Parser) object() (map[string]any, error) {
+func (p *parser) object() (map[string]any, error) {
 	p.pos++ // '{'
 	out := map[string]any{}
 	p.skip()
@@ -152,7 +153,7 @@ func (p *json5Parser) object() (map[string]any, error) {
 	}
 }
 
-func (p *json5Parser) array() ([]any, error) {
+func (p *parser) array() ([]any, error) {
 	p.pos++ // '['
 	var out []any
 	p.skip()
@@ -185,7 +186,7 @@ func (p *json5Parser) array() ([]any, error) {
 	}
 }
 
-func (p *json5Parser) key() (string, error) {
+func (p *parser) key() (string, error) {
 	c := p.peek()
 	if c == '"' || c == '\'' {
 		return p.string()
@@ -207,7 +208,7 @@ func (p *json5Parser) key() (string, error) {
 	return p.src[start:p.pos], nil
 }
 
-func (p *json5Parser) string() (string, error) {
+func (p *parser) string() (string, error) {
 	quote := p.src[p.pos]
 	p.pos++
 	var b strings.Builder
@@ -271,7 +272,7 @@ func (p *json5Parser) string() (string, error) {
 	return "", p.errf("unterminated string")
 }
 
-func (p *json5Parser) bool() (bool, error) {
+func (p *parser) bool() (bool, error) {
 	switch {
 	case strings.HasPrefix(p.src[p.pos:], "true"):
 		p.pos += 4
@@ -283,7 +284,7 @@ func (p *json5Parser) bool() (bool, error) {
 	return false, p.errf("invalid literal")
 }
 
-func (p *json5Parser) null() (any, error) {
+func (p *parser) null() (any, error) {
 	if strings.HasPrefix(p.src[p.pos:], "null") {
 		p.pos += 4
 		return nil, nil
@@ -291,7 +292,7 @@ func (p *json5Parser) null() (any, error) {
 	return nil, p.errf("invalid literal")
 }
 
-func (p *json5Parser) number() (any, error) {
+func (p *parser) number() (any, error) {
 	start := p.pos
 	// optional sign
 	if c := p.peek(); c == '+' || c == '-' {

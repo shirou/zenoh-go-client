@@ -21,6 +21,9 @@ type HandshakeConfig struct {
 	Resolution     wire.Resolution
 	EnableQoS      bool // include QoS Unit ext in INIT SYN
 	MaxMessageSize int  // cap for FRAGMENT reassembly
+	// EnableCompression offers LZ4 batch compression; it is used only if
+	// the responder offers it too.
+	EnableCompression bool
 	// ExpectedZID, when non-empty, is the ZID the responder must present in
 	// its INIT ACK. This guards against stale or reused locators only; it is
 	// not peer authentication, since HELLO and INIT ACK ZIDs are both
@@ -60,6 +63,10 @@ type HandshakeResult struct {
 	MyInitialSN     uint64
 	PeerInitialSN   uint64
 	QoSEnabled      bool
+	// CompressionEnabled reports that both sides enabled batch
+	// compression, so every batch after the handshake carries the
+	// compression header.
+	CompressionEnabled bool
 }
 
 // DoHandshake runs the 4-message INIT/OPEN exchange as the initiator.
@@ -111,6 +118,9 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 		initSyn.Extensions = append(initSyn.Extensions, codec.Extension{
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
+	}
+	if cfg.EnableCompression {
+		initSyn.Extensions = append(initSyn.Extensions, compressionExt())
 	}
 	authenticate := cfg.UsrPwd.hasCredentials()
 	if authenticate {
@@ -231,6 +241,7 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 		MyInitialSN:          myInitialSN,
 		PeerInitialSN:        peerInitialSN,
 		QoSEnabled:           qosAccepted,
+		CompressionEnabled:   cfg.EnableCompression && hasCompressionExt(initAck.Extensions),
 	}, nil
 }
 

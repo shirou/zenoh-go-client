@@ -52,6 +52,11 @@ type Config struct {
 
 	// Auth configures session authentication.
 	Auth AuthConfig
+
+	// Compression enables LZ4 compression of unicast batches
+	// (transport/unicast/compression/enabled). It is used on a link only
+	// when the other side enables it too; zenohd leaves it off by default.
+	Compression bool
 }
 
 // SessionMode selects the local role advertised in INIT/OPEN handshakes
@@ -179,6 +184,8 @@ const (
 	keyUser                 = "user"
 	keyPassword             = "password"
 	keyDictionaryFile       = "dictionary_file"
+	keyUnicast              = "unicast"
+	keyCompression          = "compression"
 
 	keyRootCACertificate        = "root_ca_certificate"
 	keyRootCACertificateBase64  = "root_ca_certificate_base64"
@@ -214,6 +221,7 @@ const (
 //	scouting/multicast/interface            // string ("auto" is treated as unset)
 //	scouting/multicast/ttl                  // number
 //	scouting/multicast/listen               // bool  (rust per-role object form is not yet supported)
+//	transport/unicast/compression/enabled             // bool
 //	transport/link/tls/root_ca_certificate[_base64]   // string
 //	transport/link/tls/listen_certificate[_base64]    // string
 //	transport/link/tls/listen_private_key[_base64]    // string
@@ -487,6 +495,18 @@ var scoutingHandlers = subtree{
 }
 
 var transportHandlers = subtree{
+	keyUnicast: subtree{
+		keyCompression: subtree{
+			keyEnabled: leaf(func(c *Config, v any, p string) error {
+				b, err := asBool(v, p)
+				if err != nil {
+					return err
+				}
+				c.Compression = b
+				return nil
+			}),
+		},
+	},
 	keyLink: subtree{
 		keyTLS: subtree{
 			keyRootCACertificate:        tlsString(func(t *TLSConfig) *string { return &t.RootCACertificate }),

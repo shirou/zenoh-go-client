@@ -22,6 +22,9 @@ type AcceptConfig struct {
 	Resolution     wire.Resolution
 	EnableQoS      bool
 	MaxMessageSize int
+	// EnableCompression accepts LZ4 batch compression when the initiator
+	// offers it.
+	EnableCompression bool
 	// UsrPwd, when non-nil, requires initiators to authenticate with a
 	// user and password from its Dictionary.
 	UsrPwd *UsrPwd
@@ -102,6 +105,7 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 	// QoS is bidirectional: we echo the QoS Unit ext only when both sides
 	// asked for it (matching Rust's open-accept exchange).
 	qosAccepted := cfg.EnableQoS && hasQoSExt(initSyn.Extensions)
+	compression := cfg.EnableCompression && hasCompressionExt(initSyn.Extensions)
 
 	// 16-byte cookie. The verification is in-process — DoHandshakeResponder
 	// owns the responder side of one Link, so a per-call random value
@@ -128,6 +132,9 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 		initAck.Extensions = append(initAck.Extensions, codec.Extension{
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
+	}
+	if compression {
+		initAck.Extensions = append(initAck.Extensions, compressionExt())
 	}
 	var nonce uint64
 	if cfg.UsrPwd != nil {
@@ -196,6 +203,7 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 		MyInitialSN:          myInitialSN,
 		PeerInitialSN:        peerInitialSN,
 		QoSEnabled:           qosAccepted,
+		CompressionEnabled:   compression,
 	}, nil
 }
 

@@ -282,6 +282,7 @@ func (s *Session) handleAccepted(link transport.Link) {
 	cfg.ZID = s.zid.ToWireID()
 	cfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	cfg.UsrPwd = s.usrpwd
+	cfg.EnableCompression = s.cfg.Compression
 	if err := s.inner.BeginHandshake(); err != nil {
 		_ = link.Close()
 		return
@@ -363,6 +364,7 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	hcfg.ExpectedZID = expectedZID
 	hcfg.UsrPwd = s.usrpwd
+	hcfg.EnableCompression = s.cfg.Compression
 	result, err := s.runInitiatorHandshake(ctx, true, link, hcfg)
 	if err != nil {
 		_ = link.Close()

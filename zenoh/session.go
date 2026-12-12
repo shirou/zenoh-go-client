@@ -334,6 +334,7 @@ func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*ses
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	hcfg.UsrPwd = s.usrpwd
+	hcfg.EnableCompression = s.cfg.Compression
 	result, err := s.runInitiatorHandshake(ctx, ownHandshakeBudget, link, hcfg)
 	if err != nil {
 		link.Close()

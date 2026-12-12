@@ -6,9 +6,8 @@ package zenoh
 // track subsequent reconnects or CLOSE events. Session.LinkInfo returns nil
 // when no link is active (session closed, or reconnect in progress).
 type LinkInfo struct {
-	// Scheme is the transport scheme (e.g. "tcp"). See internal/locator for
-	// the full list of parseable schemes; "tcp" is the only one that can
-	// actually carry traffic in the current release.
+	// Scheme is the transport scheme (e.g. "tcp", "tls" or
+	// "unixsock-stream").
 	Scheme string
 
 	// LocalAddress is the local endpoint of the connection (e.g.
@@ -51,6 +50,10 @@ type LinkInfo struct {
 	// QoSEnabled reports whether 16-lane QoS was negotiated. False means the
 	// session falls back to a single Data-priority lane.
 	QoSEnabled bool
+
+	// CompressionEnabled reports whether LZ4 batch compression was
+	// negotiated.
+	CompressionEnabled bool
 }
 
 // LinkInfo returns a snapshot of the currently-active link, or nil if the
@@ -76,5 +79,6 @@ func (s *Session) LinkInfo() *LinkInfo {
 		LocalLeaseMillis:     rt.Result.MyLeaseMillis,
 		PeerLeaseMillis:      rt.Result.PeerLeaseMillis,
 		QoSEnabled:           rt.Result.QoSEnabled,
+		CompressionEnabled:   rt.Result.CompressionEnabled,
 	}
 }

@@ -31,6 +31,10 @@ services:
       - 'transport/link/tls/listen_private_key:"/certs/server-key.pem"'
       - "--cfg"
       - "transport/link/tls/enable_mtls:true"
+      # Offered to every client; only clients that enable compression
+      # too use it, so the other tests run uncompressed.
+      - "--cfg"
+      - "transport/unicast/compression/enabled:true"
     volumes:
       - ./interop/certs:/certs:ro
       - ./interop/sock:/sock

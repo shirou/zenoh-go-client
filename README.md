@@ -161,6 +161,8 @@ Runnable variants live under [`examples/`](examples/):
   dialing and, in peer mode, for listening; see the Unix socket section
 - User/password authentication (zenohd's `transport/auth/usrpwd`); see
   the Authentication section
+- LZ4 batch compression on unicast links (`transport/unicast/compression`);
+  see the Compression section
 - INIT / OPEN 4-message handshake (initiator and responder)
 - Session lease + KEEPALIVE ticker
 - Lease watchdog (detects silent peer)
@@ -471,6 +473,23 @@ of this client without authentication ignore these settings, so a
 listening peer rolled back to one accepts every session. Public-key
 authentication (`transport/auth/pubkey`) is not supported.
 
+### Compression
+
+`Config.Compression` (`transport/unicast/compression/enabled`) compresses
+unicast batches with LZ4, as zenohd does, which helps on slow or metered
+links carrying repetitive data such as JSON. Each side offers it in the
+handshake and it is used only when both do; zenohd leaves it off by
+default, so enable it on the router too:
+
+```go
+cfg := zenoh.NewConfig().WithEndpoint("tcp/router.example:7447")
+cfg.Compression = true
+```
+
+`LinkInfo().CompressionEnabled` reports whether the current link negotiated it.
+A batch that would not get smaller is sent as is. The multicast transport
+does not compress (`transport/multicast/compression` is not supported).
+
 ### Introspection
 
 ```go
@@ -482,7 +501,8 @@ if info := session.LinkInfo(); info != nil {
 ```
 
 `LinkInfo` is a snapshot of the current link (local/remote addresses, peer
-ZID + role, negotiated batch size + resolution + leases, QoS flag). Returns
+ZID + role, negotiated batch size + resolution + leases, QoS and
+compression flags). Returns
 `nil` when the session is closed or mid-reconnect.
 
 Per-lane byte / message counters (cumulative traffic statistics) are not yet
@@ -534,7 +554,6 @@ Not yet implemented, in rough priority order:
   errors until a real implementation lands)
 - **Public-key authentication** (`transport/auth/pubkey`)
 - **LowLatency mode** (INIT extension 0x5)
-- **Compression extension** (0x6)
 - **REQUEST / RESPONSE over multicast** — pub/sub and DECLARE work over
   the multicast group, but Get / Queryable replies are dropped on the
   multicast receive path (queries are typically routed via unicast peer
@@ -568,6 +587,9 @@ server and client certificates are generated into `tests/interop/certs/`
 zenohd and discards them. It also listens on the Unix socket
 `tests/interop/sock/zenohd.sock` through a bind mount; Docker Desktop does
 not pass Unix sockets through bind mounts, so that test skips there.
+zenohd offers compression to every client, but only clients that enable
+it use it.
+
 A second router, `zenohd-auth` on `tcp/127.0.0.1:7449`, requires the
 user/password in `tests/interop/auth/usrpwd.txt`.
 

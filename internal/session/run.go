@@ -205,8 +205,18 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	snMask := cfg.Result.NegotiatedResolution.Mask(wire.FieldFrameSN)
 	reasm := transport.NewReassembler(cfg.MaxMsgSz, snMask)
 
+	// zenoh-rust reads each stream batch into a buffer of the negotiated
+	// size that also holds the length prefix, and drops the link when a
+	// batch does not fit, so the prefix counts toward the limit.
+	batchSize := int(cfg.Result.NegotiatedBatchSize) - codec.StreamLengthSize
+	if cfg.Result.CompressionEnabled {
+		// Leave room for the header byte the compressing link adds too, so
+		// a batch that does not shrink still fits.
+		cfg.Link = transport.NewCompressedLink(cfg.Link)
+		batchSize -= transport.CompressionOverhead
+	}
 	batcher := transport.NewBatcher(
-		int(cfg.Result.NegotiatedBatchSize),
+		batchSize,
 		cfg.Result.QoSEnabled,
 		cfg.Result.MyInitialSN,
 		snMask,

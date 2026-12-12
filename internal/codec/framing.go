@@ -11,6 +11,10 @@ import (
 // Dictated by the u16 LE length prefix.
 const MaxBatchSize = 65535
 
+// StreamLengthSize is the size of the u16 length prefix in front of each
+// batch on stream-framed transports.
+const StreamLengthSize = 2
+
 // ErrBatchTooLarge is returned when trying to frame a batch larger than MaxBatchSize.
 var ErrBatchTooLarge = errors.New("codec: batch exceeds u16 length prefix")
 

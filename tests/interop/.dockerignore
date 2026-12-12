@@ -1,0 +1,6 @@
+# Only requirements.txt is copied into the image; keep the test PKI
+# (private keys included) and bytecode out of the build context.
+certs/
+certs.tmp/
+sock/
+__pycache__/

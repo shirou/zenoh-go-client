@@ -1,0 +1,28 @@
+// transport/link/tls as zenohd's DEFAULT_CONFIG.json5 lays it out: unset
+// entries are null, and keys this client ignores (so_sndbuf, the other
+// transport/* sections) sit next to the ones it reads.
+{
+  mode: "peer",
+  connect: { endpoints: ["tls/router.example:7447"] },
+  listen: { endpoints: ["tls/0.0.0.0:7447"] },
+  transport: {
+    unicast: { lowlatency: false },
+    link: {
+      tx: { lease: 10000 },
+      tls: {
+        root_ca_certificate: "/etc/zenoh/ca.pem",
+        listen_private_key: "/etc/zenoh/server-key.pem",
+        listen_certificate: "/etc/zenoh/server-cert.pem",
+        enable_mtls: true,
+        connect_private_key: null,
+        connect_certificate: null,
+        connect_certificate_base64: "Y2VydA==",
+        connect_private_key_base64: "a2V5",
+        verify_name_on_connect: false,
+        close_link_on_expiration: true,
+        so_sndbuf: null,
+        so_rcvbuf: null,
+      },
+    },
+  },
+}

@@ -156,6 +156,11 @@ Runnable variants live under [`examples/`](examples/):
 ### Transport
 
 - TCP unicast (client mode and peer mode)
+- TLS unicast (`tls/host:port`), including mutual TLS; see the TLS section
+- Unix domain sockets (`unixsock-stream//path/to/zenohd.sock`), for
+  dialing and, in peer mode, for listening; see the Unix socket section
+- User/password authentication (zenohd's `transport/auth/usrpwd`); see
+  the Authentication section
 - INIT / OPEN 4-message handshake (initiator and responder)
 - Session lease + KEEPALIVE ticker
 - Lease watchdog (detects silent peer)
@@ -364,9 +369,107 @@ cfg.InsertJSON5("scouting/multicast/ttl", `4`)
 
 JSON5 features supported: `//` and `/* */` comments, single-quoted strings,
 trailing commas, unquoted identifier keys, hex integer literals. Keys the
-pure-Go client does not yet understand (e.g. `transport/*`, `routing/*`) are
+pure-Go client does not yet understand (e.g. most of `transport/*`, `routing/*`) are
 silently ignored so a config file aimed at `zenohd` can be reused verbatim;
 a wrong value type at a recognised key surfaces as an error.
+
+### TLS
+
+`tls/` endpoints work for dialing and, in peer mode, for listening.
+`Config.TLS` takes the same settings as zenohd's `transport/link/tls`, so
+one set of certificates serves both:
+
+```go
+cfg := zenoh.NewConfig().WithEndpoint("tls/router.example:7447")
+cfg.TLS = zenoh.TLSConfig{
+    RootCACertificate:  "/etc/zenoh/ca.pem",
+    // Mutual TLS: present a client certificate the router trusts.
+    EnableMTLS:         true,
+    ConnectCertificate: "/etc/zenoh/client-cert.pem",
+    ConnectPrivateKey:  "/etc/zenoh/client-key.pem",
+}
+```
+
+| JSON5 key under `transport/link/tls` | `TLSConfig` field |
+|---|---|
+| `root_ca_certificate[_base64]` | `RootCACertificate[Base64]` |
+| `listen_certificate[_base64]` / `listen_private_key[_base64]` | `ListenCertificate[Base64]` / `ListenPrivateKey[Base64]` |
+| `connect_certificate[_base64]` / `connect_private_key[_base64]` | `ConnectCertificate[Base64]` / `ConnectPrivateKey[Base64]` |
+| `enable_mtls` | `EnableMTLS` |
+| `verify_name_on_connect` | `SkipNameVerification` (inverted, so the zero value verifies) |
+| `close_link_on_expiration` | `CloseLinkOnExpiration` |
+
+Certificates and keys are PEM, given either as a file path or as the base64
+encoding of the PEM text. Without `RootCACertificate` the system roots are
+used, except that an mTLS listener requires `RootCACertificate`.
+
+`Open` reads only what the session uses: the listen pair when it listens
+on `tls/`, the connect pair with `EnableMTLS`, and the root CA always.
+A router's config can therefore be reused for a client that has none of
+the router's key files. What is read must exist, be non-empty and parse,
+or `Open` fails; it also fails when a configured `tls/` connect or listen
+endpoint lacks what that side needs. Peers found by scouting are not known at `Open`, so
+a TLS problem dialing one shows up only as a failed dial in the debug log.
+
+Enabling TLS does not forbid plain TCP: a peer still dials `tcp/` locators
+it learns through scouting. For TLS-only operation, turn scouting off
+(`MulticastMode: MulticastOff`) and list only `tls/` endpoints;
+`transport/link/protocols` is not supported. `use_public_pki`,
+`so_sndbuf` / `so_rcvbuf` and per-endpoint settings after `#` in a
+locator are not supported either.
+
+### Unix socket
+
+`unixsock-stream/<path>` connects to a zenohd or peer on the same host
+without going through TCP; an absolute path makes the locator start with
+`unixsock-stream//`. A zenohd started with
+`-l unixsock-stream//run/zenoh/zenohd.sock` is reached with:
+
+```go
+cfg := zenoh.NewConfig().WithEndpoint("unixsock-stream//run/zenoh/zenohd.sock")
+```
+
+A peer listening on a Unix socket holds a lock on `<path>.lock`, as zenohd
+does, and removes both files on `Close`. If the socket file is left behind
+by a process that exited without removing it, `Open` replaces it; a socket
+another process still listens on, or a file that is not a socket, makes
+`Open` fail. A relative path is resolved against the working directory at
+`Open`. Unix socket locators learned through scouting are not dialed,
+since the HELLO may come from another host. The socket's permissions follow
+the process umask, so restrict who may connect through the permissions
+of the directory that holds it. The path must fit the OS limit for
+socket addresses (about 100 bytes).
+
+### Authentication
+
+`Config.Auth.UsrPwd` matches zenohd's `transport/auth/usrpwd`. A client
+or peer presents `User` and `Password` to a router that requires them:
+
+```go
+cfg := zenoh.NewConfig().WithEndpoint("tcp/router.example:7447")
+cfg.Auth.UsrPwd = zenoh.UsrPwdConfig{User: "alice", Password: os.Getenv("ZENOH_PASSWORD")}
+```
+
+A listening peer accepts the users in `DictionaryFile`, one
+`user:password` per line, the same file zenohd reads. As in zenohd,
+setting any of the three makes a listening peer require every incoming
+session to authenticate. `Open` fails when only one of `User` and
+`Password` is set, or when the dictionary is missing, malformed or empty.
+
+The password is not sent: the session proves it with an HMAC over a
+nonce the other side picks. The user name is sent in clear, so run
+user/password authentication over `tls/` where the network is not
+trusted. A router that rejects the credentials closes the session, and
+`Open` returns that handshake error; a listening peer logs refused
+sessions at Warn. With `User` and `Password` set, dialing a router or
+peer that does not use user/password authentication fails, as it does in
+zenohd. Authentication covers unicast sessions only: the multicast
+transport (`udp/` multicast endpoints) carries data from any peer in the
+group, so leave such endpoints out where that matters. A misspelt key
+under `transport/auth/usrpwd` is an error rather than ignored. Versions
+of this client without authentication ignore these settings, so a
+listening peer rolled back to one accepts every session. Public-key
+authentication (`transport/auth/pubkey`) is not supported.
 
 ### Introspection
 
@@ -406,7 +509,9 @@ exposed — only the negotiated handshake parameters above.
 - Integration tests under [`tests/interop/`](tests/interop/) using
   `docker-compose` + `eclipse/zenoh:1.0.0` + Python `eclipse-zenoh==1.2.1` as
   the canonical counterpart — covers both directions (Go ↔ Py) for pub/sub,
-  get/queryable, liveliness tokens, and Python-token → Go-liveliness-subscriber
+  get/queryable, liveliness tokens, and Python-token → Go-liveliness-subscriber,
+  and Go over mutual TLS, a Unix socket and user/password authentication
+  against zenohd's listeners
 
 ## Future work
 
@@ -424,10 +529,10 @@ Not yet implemented, in rough priority order:
 - **`SourceInfo` extension** (behind unstable)
 - **Per-lane traffic counters** — cumulative byte / message / drop counters
   on top of the existing `Session.LinkInfo` snapshot
-- **TLS**, **QUIC**, **WebSocket**, **Unix-socket**, **Serial** transports
+- **QUIC**, **WebSocket**, **Serial** transports
   (dialer stubs are already registered; they return scheme-not-supported
   errors until a real implementation lands)
-- **Auth extension** (username/password, public-key)
+- **Public-key authentication** (`transport/auth/pubkey`)
 - **LowLatency mode** (INIT extension 0x5)
 - **Compression extension** (0x6)
 - **REQUEST / RESPONSE over multicast** — pub/sub and DECLARE work over
@@ -450,12 +555,21 @@ Not yet implemented, in rough priority order:
 ## Running the interop suite
 
 ```sh
-make interop-up    # build the Python test image + start zenohd
+make interop-up    # generate test certs, build the Python test image + start zenohd
 make interop-test  # go test -race -tags interop ./tests/interop/...
 make interop-down
 # ZENOHD_VERSION=<tag> make interop-test  runs against another zenohd
 # (default 1.0.0; interop-test re-runs interop-up, so set it on that command)
 ```
+
+zenohd also listens on `tls/127.0.0.1:7448` with mutual TLS. Its CA,
+server and client certificates are generated into `tests/interop/certs/`
+(git-ignored) when any of them is missing; `make interop-certs-clean` stops
+zenohd and discards them. It also listens on the Unix socket
+`tests/interop/sock/zenohd.sock` through a bind mount; Docker Desktop does
+not pass Unix sockets through bind mounts, so that test skips there.
+A second router, `zenohd-auth` on `tcp/127.0.0.1:7449`, requires the
+user/password in `tests/interop/auth/usrpwd.txt`.
 
 The multicast suite uses a host-networked zenohd plus a host-networked
 Python sidecar (Linux only) so multicast traffic reaches both the Go

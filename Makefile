@@ -1,4 +1,4 @@
-.PHONY: all build test vet fmt lint clean interop interop-stress interop-fault interop-chain
+.PHONY: all build test vet fmt lint clean interop interop-stress interop-fault interop-chain interop-certs interop-certs-clean
 
 # Build tag conventions for tests/interop/:
 #   interop           — default interop suite, runs against default compose
@@ -29,8 +29,29 @@ lint:
 clean:
 	go clean ./...
 
-# Bring up zenohd + python for interop tests
-interop-up:
+# Test PKI for zenohd's TLS listener, generated only when a file is
+# missing (an interrupted run, a stray rm), which replaces the whole set.
+# zenohd reads the files at startup, so both regenerating and cleaning
+# stop it first; otherwise it would keep serving certificates the tests
+# no longer trust.
+INTEROP_CERTS := tests/interop/certs
+INTEROP_CERT_FILES := ca.pem server-cert.pem server-key.pem client-cert.pem client-key.pem
+
+interop-certs:
+	@for f in $(INTEROP_CERT_FILES); do \
+		test -f $(INTEROP_CERTS)/$$f || { \
+			$(MAKE) --no-print-directory interop-down && \
+			go run ./tests/interop/gencerts $(INTEROP_CERTS) && exit 0; exit 1; }; \
+	done
+
+interop-certs-clean: interop-down
+	rm -rf $(INTEROP_CERTS)
+
+# Bring up zenohd + python for interop tests. tests/interop/sock is
+# created here so the bind mount is not a root-owned directory docker
+# made.
+interop-up: interop-certs
+	mkdir -p tests/interop/sock
 	docker compose -f tests/docker-compose.yml up -d --build --wait
 
 interop-down:

@@ -199,6 +199,9 @@ func (s *Session) onHello(mask What) func(scout.Hello) {
 // dialDiscoveredPeer tries each advertised locator in order, stopping on
 // the first successful handshake. Failures are logged at Debug since
 // scouting can produce noisy "down peer" results.
+//
+// Unix socket locators are skipped: a HELLO can come from another host,
+// and its socket path would name a file on this one.
 func (s *Session) dialDiscoveredPeer(h scout.Hello) {
 	closeCtx := s.userCloseCtx()
 	for _, ep := range h.Locators {
@@ -206,6 +209,9 @@ func (s *Session) dialDiscoveredPeer(h scout.Hello) {
 		case <-closeCtx.Done():
 			return
 		default:
+		}
+		if loc, err := locator.Parse(ep); err == nil && loc.Scheme == locator.SchemeUnix {
+			continue
 		}
 		// Bail out if a parallel direction (incoming connection or another
 		// HELLO) already established the runtime.
@@ -240,7 +246,7 @@ func (s *Session) bindListener(ctx context.Context, endpoint string) (transport.
 	if factory == nil {
 		return nil, fmt.Errorf("no listener factory for scheme %q", loc.Scheme)
 	}
-	return factory.Listen(ctx, loc)
+	return factory.Listen(ctx, loc, s.linkCfg)
 }
 
 // runAcceptLoop accepts incoming connections until the listener closes
@@ -275,6 +281,7 @@ func (s *Session) handleAccepted(link transport.Link) {
 	cfg := session.DefaultAcceptConfig()
 	cfg.ZID = s.zid.ToWireID()
 	cfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
+	cfg.UsrPwd = s.usrpwd
 	if err := s.inner.BeginHandshake(); err != nil {
 		_ = link.Close()
 		return
@@ -286,7 +293,13 @@ func (s *Session) handleAccepted(link transport.Link) {
 	result, err := session.DoHandshakeResponder(ctx, link, cfg)
 	cancel()
 	if err != nil {
-		s.inner.Logger().Debug("responder handshake failed", "err", err)
+		// A refused login is worth an operator's attention; other
+		// handshake failures are routine noise from probes and restarts.
+		if errors.Is(err, session.ErrAuthRejected) || errors.Is(err, session.ErrAuthMissing) {
+			s.inner.Logger().Warn("refused incoming session: user/password authentication failed", "err", err)
+		} else {
+			s.inner.Logger().Debug("responder handshake failed", "err", err)
+		}
 		_ = link.Close()
 		return
 	}
@@ -337,7 +350,7 @@ func (s *Session) runOutboundLoop(endpoint string) {
 // and installs the runtime via the tiebreak-aware path. ctx bounds the
 // dial only; the handshake gets its own budget (see runInitiatorHandshake).
 func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZID wire.ZenohID) (*session.Runtime, error) {
-	link, err := session.DialOne(ctx, endpoint)
+	link, err := session.DialOne(ctx, endpoint, s.linkConfig(true))
 	if err != nil {
 		return nil, err
 	}
@@ -349,6 +362,7 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	hcfg.ExpectedZID = expectedZID
+	hcfg.UsrPwd = s.usrpwd
 	result, err := s.runInitiatorHandshake(ctx, true, link, hcfg)
 	if err != nil {
 		_ = link.Close()

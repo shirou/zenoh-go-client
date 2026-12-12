@@ -5,6 +5,7 @@
 # at the zenohd service unchanged.
 #
 # Usage:
+#   make interop-certs   # zenohd in docker-compose.yml mounts the test PKI
 #   docker compose -f tests/docker-compose.yml -f tests/docker-compose.peer.yml up -d python
 #   ZENOH_PEER_INTEROP=1 go test -tags interop ./tests/interop/...
 services:

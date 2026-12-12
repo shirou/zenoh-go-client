@@ -22,6 +22,9 @@ type AcceptConfig struct {
 	Resolution     wire.Resolution
 	EnableQoS      bool
 	MaxMessageSize int
+	// UsrPwd, when non-nil, requires initiators to authenticate with a
+	// user and password from its Dictionary.
+	UsrPwd *UsrPwd
 }
 
 // DefaultAcceptConfig returns an AcceptConfig using the same project
@@ -126,6 +129,16 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
 	}
+	var nonce uint64
+	if cfg.UsrPwd != nil {
+		var ext codec.Extension
+		nonce, ext, err = usrpwdChallenge(initSyn.Extensions)
+		if err != nil {
+			_ = sendAuthClose(link)
+			return nil, fmt.Errorf("handshake-responder: %w", err)
+		}
+		initAck.Extensions = append(initAck.Extensions, ext)
+	}
 	if err := writeTransport(link, initAck); err != nil {
 		return nil, fmt.Errorf("send INIT ACK: %w", err)
 	}
@@ -160,6 +173,14 @@ func doHandshakeResponder(link transport.Link, cfg AcceptConfig) (*HandshakeResu
 		openAck.Extensions = append(openAck.Extensions, codec.Extension{
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
+	}
+	if cfg.UsrPwd != nil {
+		ext, err := verifyUsrPwd(cfg.UsrPwd, nonce, openSyn.Extensions)
+		if err != nil {
+			_ = sendAuthClose(link)
+			return nil, fmt.Errorf("handshake-responder: %w", err)
+		}
+		openAck.Extensions = append(openAck.Extensions, ext)
 	}
 	if err := writeTransport(link, openAck); err != nil {
 		return nil, fmt.Errorf("send OPEN ACK: %w", err)

@@ -18,11 +18,9 @@ func init() {
 
 var stubSchemes = []locator.Scheme{
 	locator.SchemeUDP,
-	locator.SchemeTLS,
 	locator.SchemeQUIC,
 	locator.SchemeWS,
 	locator.SchemeWSS,
-	locator.SchemeUnix,
 	locator.SchemeSerial,
 }
 
@@ -31,11 +29,9 @@ var stubSchemes = []locator.Scheme{
 // inbound connections.
 var stubListenSchemes = []locator.Scheme{
 	locator.SchemeUDP,
-	locator.SchemeTLS,
 	locator.SchemeQUIC,
 	locator.SchemeWS,
 	locator.SchemeWSS,
-	locator.SchemeUnix,
 }
 
 // stubDialer is a zero-sized Dialer that fails every Dial with ErrNotImplemented.
@@ -43,7 +39,7 @@ type stubDialer locator.Scheme
 
 func (d stubDialer) Scheme() locator.Scheme { return locator.Scheme(d) }
 
-func (d stubDialer) Dial(ctx context.Context, loc locator.Locator) (Link, error) {
+func (d stubDialer) Dial(ctx context.Context, loc locator.Locator, _ LinkConfig) (Link, error) {
 	return nil, fmt.Errorf("transport: scheme %q dialer not yet implemented", d)
 }
 
@@ -53,6 +49,6 @@ type stubListenerFactory locator.Scheme
 
 func (f stubListenerFactory) Scheme() locator.Scheme { return locator.Scheme(f) }
 
-func (f stubListenerFactory) Listen(ctx context.Context, loc locator.Locator) (Listener, error) {
+func (f stubListenerFactory) Listen(ctx context.Context, loc locator.Locator, _ LinkConfig) (Listener, error) {
 	return nil, fmt.Errorf("transport: scheme %q listener not yet implemented", f)
 }

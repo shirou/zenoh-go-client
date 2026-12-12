@@ -8,9 +8,56 @@ services:
     image: eclipse/zenoh:${ZENOHD_VERSION:-1.0.0}
     ports:
       - "7447:7447"
-    command: ["--no-multicast-scouting"]
+      - "7448:7448"
+    # zenohd runs as root; umask 0 lets the host user connect to the
+    # socket it creates in ./interop/sock.
+    entrypoint: ["/bin/sh", "-c", "umask 0 && exec /entrypoint.sh \"$$@\"", "entrypoint"]
+    # Any -l replaces zenohd's default listeners, so tcp/7447 is listed
+    # again. tls/7448 requires a client certificate signed by the test CA
+    # in ./interop/certs, which `make interop-certs` generates.
+    command:
+      - "--no-multicast-scouting"
+      - "-l"
+      - "tcp/[::]:7447"
+      - "-l"
+      - "tls/[::]:7448"
+      - "-l"
+      - "unixsock-stream//sock/zenohd.sock"
+      - "--cfg"
+      - 'transport/link/tls/root_ca_certificate:"/certs/ca.pem"'
+      - "--cfg"
+      - 'transport/link/tls/listen_certificate:"/certs/server-cert.pem"'
+      - "--cfg"
+      - 'transport/link/tls/listen_private_key:"/certs/server-key.pem"'
+      - "--cfg"
+      - "transport/link/tls/enable_mtls:true"
+    volumes:
+      - ./interop/certs:/certs:ro
+      - ./interop/sock:/sock
     environment:
       RUST_LOG: "zenoh=info"
+    healthcheck:
+      # Check every listener: if one failed alone, the tests for it would
+      # skip instead of failing.
+      test: ["CMD-SHELL", "nc -z localhost 7447 && nc -z localhost 7448 && test -S /sock/zenohd.sock"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  # Requires user/password authentication (transport/auth/usrpwd) on every
+  # session; the accepted users are in ./interop/auth/usrpwd.txt.
+  zenohd-auth:
+    image: eclipse/zenoh:${ZENOHD_VERSION:-1.0.0}
+    ports:
+      - "7449:7447"
+    command:
+      - "--no-multicast-scouting"
+      - "-l"
+      - "tcp/[::]:7447"
+      - "--cfg"
+      - 'transport/auth/usrpwd/dictionary_file:"/auth/usrpwd.txt"'
+    volumes:
+      - ./interop/auth:/auth:ro
     healthcheck:
       test: ["CMD", "nc", "-z", "localhost", "7447"]
       interval: 2s

@@ -6,3 +6,6 @@ testdata/fuzz/
 __pycache__/
 *.pyc
 tmp/
+tests/interop/certs/
+tests/interop/certs.tmp/
+tests/interop/sock/

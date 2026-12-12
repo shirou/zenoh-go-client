@@ -104,6 +104,25 @@ func fixtureCases() []fixtureCase {
 			},
 		},
 		{
+			name: "tls",
+			file: "tls.json5",
+			want: Config{
+				Mode:            ModePeer,
+				Endpoints:       []string{"tls/router.example:7447"},
+				ListenEndpoints: []string{"tls/0.0.0.0:7447"},
+				TLS: TLSConfig{
+					RootCACertificate:        "/etc/zenoh/ca.pem",
+					ListenPrivateKey:         "/etc/zenoh/server-key.pem",
+					ListenCertificate:        "/etc/zenoh/server-cert.pem",
+					EnableMTLS:               true,
+					ConnectCertificateBase64: "Y2VydA==",
+					ConnectPrivateKeyBase64:  "a2V5",
+					SkipNameVerification:     true,
+					CloseLinkOnExpiration:    true,
+				},
+			},
+		},
+		{
 			name: "json5_features",
 			file: "json5_features.json5",
 			want: Config{
@@ -196,19 +215,23 @@ func TestNewConfigFromStringRejectsBadTypes(t *testing.T) {
 	// Inline cases exercise the type-coercion helpers directly without a
 	// fixture file per line. They complement invalid/wrong_type.json5.
 	cases := map[string]string{
-		"endpoints-as-string":   `{ connect: { endpoints: "not-an-array" } }`,
+		"endpoints-as-string":         `{ connect: { endpoints: "not-an-array" } }`,
 		"endpoint-element-non-string": `{ connect: { endpoints: [1, 2] } }`,
-		"ttl-as-string":         `{ scouting: { multicast: { ttl: "nope" } } }`,
-		"ttl-negative":          `{ scouting: { multicast: { ttl: -1 } } }`,
-		"ttl-non-integer-float": `{ scouting: { multicast: { ttl: 1.5 } } }`,
-		"enabled-as-number":     `{ scouting: { multicast: { enabled: 1 } } }`,
-		"period-init-as-string": `{ connect: { retry: { period_init_ms: "1s" } } }`,
-		"factor-as-string":      `{ connect: { retry: { period_increase_factor: "2x" } } }`,
-		"scouting-as-scalar":    `{ scouting: 42 }`,
-		"multicast-as-scalar":   `{ scouting: { multicast: true } }`,
-		"retry-as-scalar":       `{ connect: { retry: 1000 } }`,
-		"id-as-number":          `{ id: 42 }`,
-		"mode-as-number":        `{ mode: 1 }`,
+		"ttl-as-string":               `{ scouting: { multicast: { ttl: "nope" } } }`,
+		"ttl-negative":                `{ scouting: { multicast: { ttl: -1 } } }`,
+		"ttl-non-integer-float":       `{ scouting: { multicast: { ttl: 1.5 } } }`,
+		"enabled-as-number":           `{ scouting: { multicast: { enabled: 1 } } }`,
+		"period-init-as-string":       `{ connect: { retry: { period_init_ms: "1s" } } }`,
+		"factor-as-string":            `{ connect: { retry: { period_increase_factor: "2x" } } }`,
+		"scouting-as-scalar":          `{ scouting: 42 }`,
+		"multicast-as-scalar":         `{ scouting: { multicast: true } }`,
+		"retry-as-scalar":             `{ connect: { retry: 1000 } }`,
+		"id-as-number":                `{ id: 42 }`,
+		"mode-as-number":              `{ mode: 1 }`,
+		"tls-as-scalar":               `{ transport: { link: { tls: true } } }`,
+		"tls-ca-as-number":            `{ transport: { link: { tls: { root_ca_certificate: 1 } } } }`,
+		"tls-mtls-as-string":          `{ transport: { link: { tls: { enable_mtls: "yes" } } } }`,
+		"tls-ca-empty-string":         `{ transport: { link: { tls: { root_ca_certificate: "" } } } }`,
 	}
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -264,12 +287,13 @@ func TestInsertJSON5ObjectValue(t *testing.T) {
 
 func TestInsertJSON5Errors(t *testing.T) {
 	cases := map[string]struct{ path, value string }{
-		"unknown-top":           {"nonsense", `1`},
-		"unknown-nested-leaf":   {"connect/nonsense", `true`},
-		"unknown-deep-leaf":     {"connect/retry/nonsense", `1`},
-		"empty-path":            {"", `1`},
-		"bad-json5":             {"connect/endpoints", `[`},
-		"type-mismatch":         {"connect/endpoints", `42`},
+		"unknown-top":         {"nonsense", `1`},
+		"unknown-nested-leaf": {"connect/nonsense", `true`},
+		"unknown-deep-leaf":   {"connect/retry/nonsense", `1`},
+		"empty-path":          {"", `1`},
+		"bad-json5":           {"connect/endpoints", `[`},
+		"type-mismatch":       {"connect/endpoints", `42`},
+		"unknown-tls-leaf":    {"transport/link/tls/nonsense", `true`},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -314,35 +338,35 @@ func mustInsert(t *testing.T, c *Config, path, value string) {
 
 func TestParseJSON5Primitives(t *testing.T) {
 	cases := map[string]any{
-		`"abc"`:           "abc",
-		`'abc'`:           "abc",
-		`""`:              "",
-		`'\n'`:            "\n",
-		`"\t"`:            "\t",
-		`"A"`:        "A",
-		`"\x41"`:          "A",
+		`"abc"`:                     "abc",
+		`'abc'`:                     "abc",
+		`""`:                        "",
+		`'\n'`:                      "\n",
+		`"\t"`:                      "\t",
+		`"A"`:                       "A",
+		`"\x41"`:                    "A",
 		`"line1\` + "\n" + `line2"`: "line1line2", // line continuation
-		`42`:              int64(42),
-		`-7`:              int64(-7),
-		`+5`:              int64(5),
-		`0x10`:            int64(16),
-		`0xDEADBEEF`:      int64(0xDEADBEEF),
-		`3.14`:            3.14,
-		`-0.5`:            -0.5,
-		`.5`:              0.5,
-		`5.`:              5.0,
-		`1e3`:             1000.0,
-		`1.5e-2`:          0.015,
-		`true`:            true,
-		`false`:           false,
-		`null`:            nil,
-		`{}`:              map[string]any{},
-		`[]`:              []any(nil),
-		`[1, 2, 3,]`:      []any{int64(1), int64(2), int64(3)},
-		`{a: 1, b: 2,}`:   map[string]any{"a": int64(1), "b": int64(2)},
-		`{"quoted": 1}`:   map[string]any{"quoted": int64(1)},
-		`[[1, 2], [3]]`:   []any{[]any{int64(1), int64(2)}, []any{int64(3)}},
-		`{"a": {"b": 1}}`: map[string]any{"a": map[string]any{"b": int64(1)}},
+		`42`:                        int64(42),
+		`-7`:                        int64(-7),
+		`+5`:                        int64(5),
+		`0x10`:                      int64(16),
+		`0xDEADBEEF`:                int64(0xDEADBEEF),
+		`3.14`:                      3.14,
+		`-0.5`:                      -0.5,
+		`.5`:                        0.5,
+		`5.`:                        5.0,
+		`1e3`:                       1000.0,
+		`1.5e-2`:                    0.015,
+		`true`:                      true,
+		`false`:                     false,
+		`null`:                      nil,
+		`{}`:                        map[string]any{},
+		`[]`:                        []any(nil),
+		`[1, 2, 3,]`:                []any{int64(1), int64(2), int64(3)},
+		`{a: 1, b: 2,}`:             map[string]any{"a": int64(1), "b": int64(2)},
+		`{"quoted": 1}`:             map[string]any{"quoted": int64(1)},
+		`[[1, 2], [3]]`:             []any{[]any{int64(1), int64(2)}, []any{int64(3)}},
+		`{"a": {"b": 1}}`:           map[string]any{"a": map[string]any{"b": int64(1)}},
 	}
 	for src, want := range cases {
 		t.Run(src, func(t *testing.T) {
@@ -418,21 +442,21 @@ func TestParseJSON5DeeplyNested(t *testing.T) {
 
 func TestParseJSON5Errors(t *testing.T) {
 	bad := []string{
-		``,                         // empty input
-		`{`,                        // unterminated object
-		`[1, 2`,                    // unterminated array
-		`{"a"}`,                    // missing ':' and value
-		`{a: 1 b: 2}`,              // missing ',' separator
-		`{a: }`,                    // missing value
-		`"unterminated`,            // unterminated string
-		`'unterminated`,            // unterminated single-quoted string
-		`"\z"`,                     // unknown escape
-		`/* unterminated comment`,  // unterminated block comment
-		`0x`,                       // empty hex
-		`0xZZ`,                     // non-hex digit
-		`[1, 2] extra`,             // trailing non-whitespace content
-		`{,}`,                      // bare comma
-		`{a: 1,, b: 2}`,            // double comma
+		``,                        // empty input
+		`{`,                       // unterminated object
+		`[1, 2`,                   // unterminated array
+		`{"a"}`,                   // missing ':' and value
+		`{a: 1 b: 2}`,             // missing ',' separator
+		`{a: }`,                   // missing value
+		`"unterminated`,           // unterminated string
+		`'unterminated`,           // unterminated single-quoted string
+		`"\z"`,                    // unknown escape
+		`/* unterminated comment`, // unterminated block comment
+		`0x`,                      // empty hex
+		`0xZZ`,                    // non-hex digit
+		`[1, 2] extra`,            // trailing non-whitespace content
+		`{,}`,                     // bare comma
+		`{a: 1,, b: 2}`,           // double comma
 	}
 	for _, src := range bad {
 		t.Run(src, func(t *testing.T) {

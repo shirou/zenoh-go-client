@@ -46,6 +46,12 @@ type Config struct {
 	// the mask are auto-dialled. Zero value falls back to WhatDefault
 	// (router|peer) at session open time.
 	AutoconnectMask What
+
+	// TLS configures tls/ endpoints, both dialed and listened on.
+	TLS TLSConfig
+
+	// Auth configures session authentication.
+	Auth AuthConfig
 }
 
 // SessionMode selects the local role advertised in INIT/OPEN handshakes
@@ -165,6 +171,28 @@ const (
 	keyTTL                  = "ttl"
 	keyListen               = "listen"
 	keyAutoconnect          = "autoconnect"
+	keyTransport            = "transport"
+	keyLink                 = "link"
+	keyTLS                  = "tls"
+	keyAuth                 = "auth"
+	keyUsrPwd               = "usrpwd"
+	keyUser                 = "user"
+	keyPassword             = "password"
+	keyDictionaryFile       = "dictionary_file"
+
+	keyRootCACertificate        = "root_ca_certificate"
+	keyRootCACertificateBase64  = "root_ca_certificate_base64"
+	keyListenCertificate        = "listen_certificate"
+	keyListenCertificateBase64  = "listen_certificate_base64"
+	keyListenPrivateKey         = "listen_private_key"
+	keyListenPrivateKeyBase64   = "listen_private_key_base64"
+	keyConnectCertificate       = "connect_certificate"
+	keyConnectCertificateBase64 = "connect_certificate_base64"
+	keyConnectPrivateKey        = "connect_private_key"
+	keyConnectPrivateKeyBase64  = "connect_private_key_base64"
+	keyEnableMTLS               = "enable_mtls"
+	keyVerifyNameOnConnect      = "verify_name_on_connect"
+	keyCloseLinkOnExpiration    = "close_link_on_expiration"
 )
 
 // NewConfigFromString parses a JSON5 config document into a Config, using
@@ -186,6 +214,17 @@ const (
 //	scouting/multicast/interface            // string ("auto" is treated as unset)
 //	scouting/multicast/ttl                  // number
 //	scouting/multicast/listen               // bool  (rust per-role object form is not yet supported)
+//	transport/link/tls/root_ca_certificate[_base64]   // string
+//	transport/link/tls/listen_certificate[_base64]    // string
+//	transport/link/tls/listen_private_key[_base64]    // string
+//	transport/link/tls/connect_certificate[_base64]   // string
+//	transport/link/tls/connect_private_key[_base64]   // string
+//	transport/link/tls/enable_mtls                    // bool
+//	transport/link/tls/verify_name_on_connect         // bool
+//	transport/link/tls/close_link_on_expiration       // bool
+//	transport/auth/usrpwd/user                        // string
+//	transport/auth/usrpwd/password                    // string
+//	transport/auth/usrpwd/dictionary_file             // string
 func NewConfigFromString(s string) (Config, error) {
 	v, err := parseJSON5(s)
 	if err != nil {
@@ -296,6 +335,8 @@ func applyKey(c *Config, path []string, v any) error {
 		return walk(c, path, v, listenHandlers)
 	case keyScouting:
 		return walk(c, path, v, scoutingHandlers)
+	case keyTransport:
+		return walk(c, path, v, transportHandlers)
 	default:
 		return unknownKeyError{joined}
 	}
@@ -306,7 +347,23 @@ func applyKey(c *Config, path []string, v any) error {
 // is either a leaf or a subtree (another handlers map).
 type leaf func(c *Config, v any, path string) error
 
-type subtree map[string]any // values are leaf or subtree
+type subtree map[string]any // values are leaf, subtree or strictSubtree
+
+// strictSubtree is a subtree whose unknown keys are errors rather than
+// ignored. It guards settings where a misspelt key would silently turn a
+// protection off.
+type strictSubtree subtree
+
+// asSubtree returns n as a subtree and whether it is strict.
+func asSubtree(n any) (tree subtree, strict, ok bool) {
+	switch t := n.(type) {
+	case subtree:
+		return t, false, true
+	case strictSubtree:
+		return subtree(t), true, true
+	}
+	return nil, false, false
+}
 
 var listenHandlers = subtree{
 	keyEndpoints: leaf(func(c *Config, v any, p string) error {
@@ -429,6 +486,85 @@ var scoutingHandlers = subtree{
 	},
 }
 
+var transportHandlers = subtree{
+	keyLink: subtree{
+		keyTLS: subtree{
+			keyRootCACertificate:        tlsString(func(t *TLSConfig) *string { return &t.RootCACertificate }),
+			keyRootCACertificateBase64:  tlsString(func(t *TLSConfig) *string { return &t.RootCACertificateBase64 }),
+			keyListenCertificate:        tlsString(func(t *TLSConfig) *string { return &t.ListenCertificate }),
+			keyListenCertificateBase64:  tlsString(func(t *TLSConfig) *string { return &t.ListenCertificateBase64 }),
+			keyListenPrivateKey:         tlsString(func(t *TLSConfig) *string { return &t.ListenPrivateKey }),
+			keyListenPrivateKeyBase64:   tlsString(func(t *TLSConfig) *string { return &t.ListenPrivateKeyBase64 }),
+			keyConnectCertificate:       tlsString(func(t *TLSConfig) *string { return &t.ConnectCertificate }),
+			keyConnectCertificateBase64: tlsString(func(t *TLSConfig) *string { return &t.ConnectCertificateBase64 }),
+			keyConnectPrivateKey:        tlsString(func(t *TLSConfig) *string { return &t.ConnectPrivateKey }),
+			keyConnectPrivateKeyBase64:  tlsString(func(t *TLSConfig) *string { return &t.ConnectPrivateKeyBase64 }),
+			keyEnableMTLS:               tlsBool(func(t *TLSConfig, b bool) { t.EnableMTLS = b }),
+			keyVerifyNameOnConnect:      tlsBool(func(t *TLSConfig, b bool) { t.SkipNameVerification = !b }),
+			keyCloseLinkOnExpiration:    tlsBool(func(t *TLSConfig, b bool) { t.CloseLinkOnExpiration = b }),
+		},
+	},
+	keyAuth: subtree{
+		// A misspelt dictionary_file would leave a listening peer open
+		// to anyone.
+		keyUsrPwd: strictSubtree{
+			keyUser:           usrpwdString(func(u *UsrPwdConfig) *string { return &u.User }),
+			keyPassword:       usrpwdString(func(u *UsrPwdConfig) *string { return &u.Password }),
+			keyDictionaryFile: usrpwdString(func(u *UsrPwdConfig) *string { return &u.DictionaryFile }),
+		},
+	},
+}
+
+// tlsString is a leaf for an optional string under transport/link/tls.
+func tlsString(field func(*TLSConfig) *string) leaf {
+	return optionalString(func(c *Config) *string { return field(&c.TLS) })
+}
+
+// usrpwdString is a leaf for an optional string under
+// transport/auth/usrpwd.
+func usrpwdString(field func(*UsrPwdConfig) *string) leaf {
+	return optionalString(func(c *Config) *string { return field(&c.Auth.UsrPwd) })
+}
+
+// optionalString is a leaf for a string whose "" means "not configured".
+// rust's DEFAULT_CONFIG.json5 writes unset entries as null, so null
+// clears the field instead of failing the type check.
+func optionalString(field func(*Config) *string) leaf {
+	return func(c *Config, v any, p string) error {
+		if v == nil {
+			*field(c) = ""
+			return nil
+		}
+		s, err := asString(v, p)
+		if err != nil {
+			return err
+		}
+		// "" would read as "not configured", so an empty root CA (say, an
+		// unexpanded variable) would silently trust the system roots.
+		if s == "" {
+			return fmt.Errorf("zenoh: %s: empty string; omit the key or use null to leave it unset", p)
+		}
+		*field(c) = s
+		return nil
+	}
+}
+
+// tlsBool is a leaf for a bool under transport/link/tls. null, which
+// rust's DEFAULT_CONFIG.json5 uses for "unset", leaves the field as it is.
+func tlsBool(set func(*TLSConfig, bool)) leaf {
+	return func(c *Config, v any, p string) error {
+		if v == nil {
+			return nil
+		}
+		b, err := asBool(v, p)
+		if err != nil {
+			return err
+		}
+		set(&c.TLS, b)
+		return nil
+	}
+}
+
 // parseAutoconnect coerces the autoconnect value into a What bitmask. Two
 // shapes are accepted:
 //
@@ -495,20 +631,23 @@ func walk(c *Config, path []string, v any, tree subtree) error {
 	// after is navigated through `tree`.
 	node := any(tree)
 	for i := 1; i < len(path); i++ {
-		sub, ok := node.(subtree)
+		sub, strict, ok := asSubtree(node)
 		if !ok {
 			return unknownKeyError{joined}
 		}
 		next, ok := sub[path[i]]
 		if !ok {
+			if strict {
+				return fmt.Errorf("zenoh: %s: unknown key", joined)
+			}
 			return unknownKeyError{joined}
 		}
 		node = next
 	}
-	switch n := node.(type) {
-	case leaf:
+	if n, ok := node.(leaf); ok {
 		return n(c, v, joined)
-	case subtree:
+	}
+	if _, _, ok := asSubtree(node); ok {
 		m, ok := v.(map[string]any)
 		if !ok {
 			return fmt.Errorf("zenoh: %s: expected object", joined)
@@ -520,9 +659,8 @@ func walk(c *Config, path []string, v any, tree subtree) error {
 			}
 		}
 		return nil
-	default:
-		return unknownKeyError{joined}
 	}
+	return unknownKeyError{joined}
 }
 
 // leafString is the common "mode" / "id" coercion: require len(path) == 1

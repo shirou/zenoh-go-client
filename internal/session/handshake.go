@@ -26,6 +26,9 @@ type HandshakeConfig struct {
 	// not peer authentication, since HELLO and INIT ACK ZIDs are both
 	// unauthenticated.
 	ExpectedZID wire.ZenohID
+	// UsrPwd, when it holds credentials, authenticates this side to the
+	// responder.
+	UsrPwd *UsrPwd
 }
 
 // DefaultHandshakeConfig builds a config with the project-wide defaults
@@ -109,6 +112,14 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
 	}
+	authenticate := cfg.UsrPwd.hasCredentials()
+	if authenticate {
+		ext, err := usrpwdInitSynExt()
+		if err != nil {
+			return nil, fmt.Errorf("handshake: %w", err)
+		}
+		initSyn.Extensions = append(initSyn.Extensions, ext)
+	}
 	if err := writeTransport(link, initSyn); err != nil {
 		return nil, fmt.Errorf("send INIT SYN: %w", err)
 	}
@@ -171,6 +182,14 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
 		})
 	}
+	if authenticate {
+		ext, err := usrpwdOpenSynExt(cfg.UsrPwd, initAck.Extensions)
+		if err != nil {
+			_ = sendAuthClose(link)
+			return nil, fmt.Errorf("handshake: %w", err)
+		}
+		openSyn.Extensions = append(openSyn.Extensions, ext)
+	}
 	if err := writeTransport(link, openSyn); err != nil {
 		return nil, fmt.Errorf("send OPEN SYN: %w", err)
 	}
@@ -178,7 +197,18 @@ func doHandshake(link transport.Link, cfg HandshakeConfig) (*HandshakeResult, er
 	// --- OPEN ACK ---
 	openAck, err := readOpenAck(link)
 	if err != nil {
+		if authenticate {
+			// A responder that rejects the credentials closes the link
+			// instead of answering.
+			return nil, fmt.Errorf("%w (the peer may have rejected the user/password)", err)
+		}
 		return nil, err
+	}
+	if authenticate {
+		if err := checkUsrPwdOpenAck(openAck.Extensions); err != nil {
+			_ = sendAuthClose(link)
+			return nil, fmt.Errorf("handshake: %w", err)
+		}
 	}
 	peerLeaseMs := openAck.Lease
 	if openAck.LeaseSeconds {

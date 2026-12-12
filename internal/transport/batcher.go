@@ -1,12 +1,19 @@
 package transport
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
+
+// ErrInvalidPriority is returned by Enqueue for a message whose priority
+// is out of range. Nothing was written, so the link is still usable.
+// It is separate from zenoh.ErrInvalidPriority, which Put returns before
+// a message ever reaches the batcher.
+var ErrInvalidPriority = errors.New("batcher: invalid priority")
 
 // BatchSink writes one fully-framed batch to the wire. Typically the
 // Writer goroutine calls link.WriteBatch.
@@ -24,9 +31,9 @@ type OutboundMessage struct {
 // Batcher collects OutboundMessage into FRAME bodies, one per QoS lane,
 // and emits them to the underlying BatchSink.
 //
-// All 16 lanes are tracked regardless of QoS negotiation. When QoS was not
-// accepted, the writer loop routes everything to the Data lane instead of
-// attaching a QoS extension — the batcher itself doesn't special-case that.
+// With QoS, each priority has its own pair of lanes. Without QoS the
+// peer keeps one sequence-number space per reliability, so every message
+// goes to the Data lanes regardless of the priority it asked for.
 type Batcher struct {
 	batchSize int
 	attachQoS bool
@@ -44,7 +51,18 @@ type Batcher struct {
 	mu    sync.Mutex
 	lanes [8][2]*lane
 	sink  BatchSink
+
+	stats *TrafficStats
 }
+
+// SetStats makes the batcher count every message passed to Enqueue in
+// stats: as sent once the batch carrying it is written, or as dropped
+// when that write fails or the message never reaches a batch. Call it
+// before the first Enqueue.
+func (b *Batcher) SetStats(stats *TrafficStats) { b.stats = stats }
+
+// Stats returns the counters set by SetStats, or nil.
+func (b *Batcher) Stats() *TrafficStats { return b.stats }
 
 // NewBatcher constructs a Batcher with a single starting sequence number
 // shared by every lane (unicast convention). snMask is the negotiated
@@ -95,6 +113,9 @@ type lane struct {
 	// Non-empty iff a FRAME is currently being built.
 	batch     []byte
 	bodyStart int // offset where NetworkMessage bodies begin
+	// pendingMsgs is the number of messages in batch, so the flush that
+	// writes or loses them can count them.
+	pendingMsgs int
 }
 
 // Enqueue routes a message to its QoS lane and either appends it to the
@@ -108,7 +129,8 @@ type lane struct {
 // FRAME currently building on the lane is flushed first to preserve order.
 func (b *Batcher) Enqueue(msg *OutboundMessage) error {
 	if !msg.Priority.IsValid() {
-		return fmt.Errorf("batcher: invalid priority %d", msg.Priority)
+		b.stats.AddTxDropped(1)
+		return fmt.Errorf("%w %d", ErrInvalidPriority, msg.Priority)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -117,6 +139,7 @@ func (b *Batcher) Enqueue(msg *OutboundMessage) error {
 
 	if len(msg.Encoded) > b.maxFrameBodySize() {
 		if err := b.flushLocked(l); err != nil {
+			b.stats.AddTxDropped(1)
 			return err
 		}
 		return b.fragmentLocked(l, msg.Encoded)
@@ -126,6 +149,7 @@ func (b *Batcher) Enqueue(msg *OutboundMessage) error {
 		// Flush anything queued on this lane, then emit the express message
 		// as a standalone FRAME and flush again.
 		if err := b.flushLocked(l); err != nil {
+			b.stats.AddTxDropped(1)
 			return err
 		}
 		if err := b.appendToLane(l, msg.Encoded); err != nil {
@@ -137,6 +161,7 @@ func (b *Batcher) Enqueue(msg *OutboundMessage) error {
 	// Normal path: if the message doesn't fit in the current batch, flush first.
 	if len(l.batch) > 0 && len(l.batch)+len(msg.Encoded) > b.batchSize {
 		if err := b.flushLocked(l); err != nil {
+			b.stats.AddTxDropped(1)
 			return err
 		}
 	}
@@ -180,25 +205,35 @@ func (b *Batcher) fragmentLocked(l *lane, msgBytes []byte) error {
 		return b.sink(batch)
 	})
 	l.seqNum = nextSN
-	return err
+	if err != nil {
+		// Fragments already written are lost too: the peer cannot
+		// reassemble the message without the rest.
+		b.stats.AddTxDropped(1)
+		return err
+	}
+	b.stats.AddTxMessages(uint8(l.priority), 1, len(msgBytes))
+	return nil
 }
 
-// FlushAll flushes every non-empty lane to the sink.
+// FlushAll flushes every non-empty lane to the sink and returns the
+// first error. It keeps going after an error so that no lane is left
+// holding messages: each one is either written or counted as dropped.
 func (b *Batcher) FlushAll() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	var first error
 	for p := range b.lanes {
 		for r := range b.lanes[p] {
 			l := b.lanes[p][r]
 			if l == nil {
 				continue
 			}
-			if err := b.flushLocked(l); err != nil {
-				return err
+			if err := b.flushLocked(l); err != nil && first == nil {
+				first = err
 			}
 		}
 	}
-	return nil
+	return first
 }
 
 // appendToLane opens a FRAME (header + seq_num + ext) if none is in flight,
@@ -206,10 +241,12 @@ func (b *Batcher) FlushAll() error {
 func (b *Batcher) appendToLane(l *lane, body []byte) error {
 	if len(l.batch) == 0 {
 		if err := b.openFrame(l); err != nil {
+			b.stats.AddTxDropped(1)
 			return err
 		}
 	}
 	l.batch = append(l.batch, body...)
+	l.pendingMsgs++
 	return nil
 }
 
@@ -246,16 +283,26 @@ func (b *Batcher) flushLocked(l *lane) error {
 		// No FRAME open, or opened with no body bytes appended.
 		l.batch = l.batch[:0]
 		l.bodyStart = 0
+		l.pendingMsgs = 0
 		return nil
 	}
 	err := b.sink(l.batch)
+	if err != nil {
+		b.stats.AddTxDropped(l.pendingMsgs)
+	} else {
+		b.stats.AddTxMessages(uint8(l.priority), l.pendingMsgs, len(l.batch)-l.bodyStart)
+	}
 	l.seqNum = (l.seqNum + 1) & b.snMask
 	l.batch = l.batch[:0]
 	l.bodyStart = 0
+	l.pendingMsgs = 0
 	return err
 }
 
 func (b *Batcher) laneFor(p wire.QoSPriority, reliable bool) *lane {
+	if !b.attachQoS {
+		p = wire.QoSPriorityData
+	}
 	pi := int(p) & 0x07
 	ri := 0
 	if reliable {

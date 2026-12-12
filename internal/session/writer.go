@@ -72,9 +72,10 @@ func writerLoop(
 		select {
 		case item := <-outQ:
 			if writeDead {
+				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link); err != nil {
+			if err := handleItem(item, batcher, link, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed, draining outQ", err)
 				writeDead = true
 				continue
@@ -91,6 +92,20 @@ func writerLoop(
 			drainOnExit(outQ, batcher, link, logger, writeDead)
 			return
 		case <-closing:
+			discardQueued(outQ, batcher)
+			return
+		}
+	}
+}
+
+// discardQueued counts the network messages left in outQ when the link
+// closes under the writer; nothing will send them.
+func discardQueued(outQ <-chan OutboundItem, batcher *transport.Batcher) {
+	for {
+		select {
+		case item := <-outQ:
+			countDropped(batcher, item)
+		default:
 			return
 		}
 	}
@@ -110,9 +125,10 @@ func drainOnExit(
 		select {
 		case item := <-outQ:
 			if writeDead {
+				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link); err != nil {
+			if err := handleItem(item, batcher, link, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed during drain", err)
 				writeDead = true
 			}
@@ -141,9 +157,10 @@ func drainAvailable(
 		select {
 		case item := <-outQ:
 			if writeDead {
+				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link); err != nil {
+			if err := handleItem(item, batcher, link, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed, draining outQ", err)
 				writeDead = true
 			}
@@ -159,10 +176,28 @@ func drainAvailable(
 	}
 }
 
-func handleItem(item OutboundItem, batcher *transport.Batcher, link transport.Link) error {
+// countDropped records a network message the writer discards without
+// handing it to the batcher, because an earlier write failed or the link
+// closed. Messages the batcher took are counted by the batcher when
+// their batch is lost.
+func countDropped(batcher *transport.Batcher, item OutboundItem) {
+	if item.NetworkMsg != nil {
+		batcher.Stats().AddTxDropped(1)
+	}
+}
+
+func handleItem(item OutboundItem, batcher *transport.Batcher, link transport.Link, logger *slog.Logger) error {
 	switch {
 	case item.NetworkMsg != nil:
-		return batcher.Enqueue(item.NetworkMsg)
+		err := batcher.Enqueue(item.NetworkMsg)
+		if errors.Is(err, transport.ErrInvalidPriority) {
+			// A bad message, not a bad link: the batcher counted it as
+			// dropped, and the writer goes on with the next one. The
+			// public Put validates first, so reaching here is a bug.
+			logger.Warn("writer: dropping message with invalid priority", "err", err)
+			return nil
+		}
+		return err
 	case item.RawBatch != nil:
 		if err := batcher.FlushAll(); err != nil {
 			return err

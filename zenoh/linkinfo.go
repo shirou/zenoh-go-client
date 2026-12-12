@@ -47,8 +47,9 @@ type LinkInfo struct {
 	// silent past this window we tear the link down.
 	PeerLeaseMillis uint64
 
-	// QoSEnabled reports whether 16-lane QoS was negotiated. False means the
-	// session falls back to a single Data-priority lane.
+	// QoSEnabled reports whether 16-lane QoS was negotiated. False means
+	// every message travels on the Data lanes, one reliable and one
+	// best-effort; a PUSH still carries its own priority to the subscriber.
 	QoSEnabled bool
 
 	// CompressionEnabled reports whether LZ4 batch compression was

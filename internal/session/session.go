@@ -3,6 +3,8 @@ package session
 import (
 	"log/slog"
 	"sync"
+
+	"github.com/shirou/zenoh-go-client/internal/transport"
 )
 
 // Session is the internal state container for a zenoh client session. It
@@ -24,6 +26,10 @@ type Session struct {
 
 	// logger is the session-scoped logger. Tests override via OptionLogger.
 	logger *slog.Logger
+
+	// stats counts traffic on every link of the session, unicast and
+	// multicast, for the session's whole life.
+	stats transport.TrafficStats
 
 	// Lazily-initialised registries — survive reconnects so entity
 	// re-declaration can iterate them.
@@ -231,3 +237,6 @@ func (s *Session) Close() error {
 // been called. The reconnect orchestrator selects on it to distinguish
 // "link failure, try again" from "user requested shutdown, give up".
 func (s *Session) UserCloseCh() <-chan struct{} { return s.userClose }
+
+// Stats returns the session's cumulative traffic counters.
+func (s *Session) Stats() transport.TrafficSnapshot { return s.stats.Snapshot() }

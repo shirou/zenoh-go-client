@@ -18,7 +18,7 @@ import (
 type PutOptions struct {
 	Encoding          Encoding
 	HasEncoding       bool
-	Priority          Priority
+	Priority          Priority // must be valid (see Priority.IsValid), else ErrInvalidPriority
 	HasPriority       bool
 	CongestionControl CongestionControl
 	HasCongestion     bool
@@ -86,6 +86,12 @@ func (s *Session) DeleteWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 }
 
 func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.PushBody, opts *PutOptions) error {
+	// The wire keeps only three bits of priority, so an out-of-range
+	// value would be sent as a different priority, or refused by the
+	// batcher after local subscribers already saw the sample.
+	if opts != nil && opts.HasPriority && !opts.Priority.IsValid() {
+		return ErrInvalidPriority
+	}
 	push := &wire.Push{KeyExpr: keyExpr.toWire(), Body: body}
 	prio, reliable, express := pushQoS(opts)
 	// Receiver-visible Sample.priority / congestion_control / express is

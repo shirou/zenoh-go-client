@@ -167,10 +167,10 @@ type MulticastConfig struct {
 	// batcher. Why both: receivers validate FRAME SNs against what
 	// JOIN announced, mirroring rust's tct.sync(*sn). Zero-valued =
 	// auto-generate via GenerateMulticastInitialSNs.
-	InitialSNs wire.LaneSNs
-	MaxMsgSz   int // per-peer FRAGMENT reassembly cap; 0 → 1 GiB
-	OutQSize   int // outbound buffer depth; 0 → 1024
-	Dispatch   MulticastInboundDispatch
+	InitialSNs       wire.LaneSNs
+	MaxMsgSz         int // per-peer FRAGMENT reassembly cap; 0 → 1 GiB
+	OutQSize         int // outbound buffer depth; 0 → 1024
+	Dispatch         MulticastInboundDispatch
 	EvictionInterval time.Duration // 0 → lease/4
 	// OnPeerJoin / OnPeerGone receive the runtime alongside the entry
 	// so the callback can target it without a separate registration
@@ -185,19 +185,22 @@ type MulticastConfig struct {
 // eviction loop. The outbound writer is the same writerLoop the unicast
 // Runtime uses; multicast just feeds it a UDPMulticastLink.
 type MulticastRuntime struct {
-	link       *transport.UDPMulticastLink
-	table      *MulticastPeerTable
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
-	logger     *slog.Logger
-	closed     atomic.Bool
-	outQ       chan OutboundItem
-	batcher    *transport.Batcher
-	selfZID    wire.ZenohID
-	dispatch   MulticastInboundDispatch
-	maxMsgSz   int
-	snMask     uint64
-	dropped    atomic.Uint64
+	link     *transport.UDPMulticastLink
+	table    *MulticastPeerTable
+	cancel   context.CancelFunc
+	wg       sync.WaitGroup
+	logger   *slog.Logger
+	closed   atomic.Bool
+	outQ     chan OutboundItem
+	batcher  *transport.Batcher
+	selfZID  wire.ZenohID
+	dispatch MulticastInboundDispatch
+	maxMsgSz int
+	snMask   uint64
+	dropped  atomic.Uint64
+	// txLink is the link with its writes counted in stats.
+	txLink     transport.Link
+	stats      *transport.TrafficStats
 	linkClosed chan struct{}
 	writerDone chan struct{}
 }
@@ -222,6 +225,9 @@ func (rt *MulticastRuntime) Enqueue(item OutboundItem) bool {
 	default:
 		// Sample drop logging at powers of two so a sustained drop
 		// storm doesn't flood the log; ops still gets a heartbeat.
+		if item.NetworkMsg != nil {
+			rt.stats.AddTxDropped(1)
+		}
 		n := rt.dropped.Add(1)
 		if n&(n-1) == 0 {
 			rt.logger.Debug("multicast: outQ full, dropping",
@@ -283,9 +289,15 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 	ctx, cancel := context.WithCancel(context.Background())
 	seeds := laneSeedsFromSNs(cfg.InitialSNs)
 	snMask := cfg.Resolution.Mask(wire.FieldFrameSN)
-	batcher := transport.NewBatcherWithLaneSeeds(int(cfg.BatchSize), true /* attachQoS */, seeds, snMask, cfg.Link.WriteBatch)
+	// Writes go through txLink so they are counted; reads are counted
+	// in runReadLoop, since ReadBatchFrom is not part of transport.Link.
+	txLink := transport.NewCountingLink(cfg.Link, &s.stats)
+	batcher := transport.NewBatcherWithLaneSeeds(int(cfg.BatchSize), true /* attachQoS */, seeds, snMask, txLink.WriteBatch)
+	batcher.SetStats(&s.stats)
 	rt := &MulticastRuntime{
 		link:       cfg.Link,
+		txLink:     txLink,
+		stats:      &s.stats,
 		table:      NewMulticastPeerTable(),
 		cancel:     cancel,
 		logger:     cfg.Logger,
@@ -308,7 +320,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 	// the stop signal.
 	neverDrain := make(chan struct{})
 	rt.wg.Go(func() {
-		writerLoop(rt.outQ, rt.batcher, rt.link, rt.linkClosed, neverDrain, rt.writerDone, rt.logger)
+		writerLoop(rt.outQ, rt.batcher, rt.txLink, rt.linkClosed, neverDrain, rt.writerDone, rt.logger)
 	})
 	return rt, nil
 }
@@ -334,7 +346,7 @@ func (rt *MulticastRuntime) runJoinSendLoop(ctx context.Context, cfg MulticastCo
 		rt.logger.Warn("multicast: encode initial JOIN failed", "err", err)
 		return
 	}
-	if err := rt.link.WriteBatch(body); err != nil {
+	if err := rt.txLink.WriteBatch(body); err != nil {
 		rt.logger.Debug("multicast: initial JOIN send failed", "err", err)
 	}
 	ticker := time.NewTicker(interval)
@@ -349,7 +361,7 @@ func (rt *MulticastRuntime) runJoinSendLoop(ctx context.Context, cfg MulticastCo
 				rt.logger.Warn("multicast: encode JOIN failed", "err", err)
 				continue
 			}
-			if err := rt.link.WriteBatch(body); err != nil {
+			if err := rt.txLink.WriteBatch(body); err != nil {
 				if errors.Is(err, net.ErrClosed) {
 					return
 				}
@@ -378,6 +390,7 @@ func (rt *MulticastRuntime) runReadLoop(ctx context.Context, cfg MulticastConfig
 			rt.logger.Debug("multicast: read failed", "err", err)
 			continue
 		}
+		rt.stats.AddRxBatch(n)
 		rt.handleDatagram(cfg, src, buf[:n])
 	}
 }
@@ -416,14 +429,16 @@ func (rt *MulticastRuntime) handleDatagram(cfg MulticastConfig, src *net.UDPAddr
 			if entry == nil {
 				return
 			}
-			if _, err := wire.DecodeFrame(r, h); err != nil {
+			frame, err := wire.DecodeFrame(r, h)
+			if err != nil {
 				rt.logger.Debug("multicast: FRAME decode failed", "err", err, "peer", entry.ZID)
 				return
 			}
+			prio := transport.LanePriorityFromExts(frame.Extensions)
 			// The frame body ends at the first non-network header byte;
 			// the rest of the datagram continues with the next transport
 			// message (e.g. another FRAME for a different lane).
-			if !rt.dispatchMulticastFrameMessages(entry, r) {
+			if !rt.dispatchMulticastFrameMessages(entry, r, prio) {
 				return
 			}
 		case wire.IDTransportFragment:
@@ -442,7 +457,7 @@ func (rt *MulticastRuntime) handleDatagram(cfg MulticastConfig, src *net.UDPAddr
 			}
 			complete := rt.pushFragment(entry, lane, frag.SeqNum, frag.More, frag.Body)
 			if complete != nil {
-				rt.dispatchMulticastFrameBody(entry, complete)
+				rt.dispatchMulticastFrameBody(entry, complete, lane.Priority)
 			}
 			// FRAGMENT's body extends to the end of the datagram.
 		default:
@@ -499,7 +514,7 @@ func (rt *MulticastRuntime) pushFragment(entry *MulticastPeerEntry, lane transpo
 // dispatchFrameMessages; we keep a parallel implementation here so the
 // multicast Dispatch signature can carry srcZID without changing the
 // unicast one.
-func (rt *MulticastRuntime) dispatchMulticastFrameMessages(entry *MulticastPeerEntry, r *codec.Reader) bool {
+func (rt *MulticastRuntime) dispatchMulticastFrameMessages(entry *MulticastPeerEntry, r *codec.Reader, prio uint8) bool {
 	if rt.dispatch == nil {
 		return false
 	}
@@ -511,6 +526,7 @@ func (rt *MulticastRuntime) dispatchMulticastFrameMessages(entry *MulticastPeerE
 		if !wire.IsNetworkMessageID(b & codec.HdrIDMask) {
 			return true
 		}
+		start := r.Len()
 		h, err := r.DecodeHeader()
 		if err != nil {
 			rt.logger.Debug("multicast: network header decode failed",
@@ -523,6 +539,7 @@ func (rt *MulticastRuntime) dispatchMulticastFrameMessages(entry *MulticastPeerE
 				"err", err, "peer", entry.ZID, "msg_id", h.ID)
 			return false
 		}
+		rt.stats.AddRxMessage(prio, start-r.Len())
 		if r.Len() > 0 && r.Len() == before {
 			rt.logger.Warn("multicast: dispatch did not consume body bytes; dropping rest",
 				"peer", entry.ZID, "msg_id", h.ID)
@@ -535,12 +552,13 @@ func (rt *MulticastRuntime) dispatchMulticastFrameMessages(entry *MulticastPeerE
 // dispatchMulticastFrameBody walks the self-delimiting NetworkMessage
 // chain inside a fully-reassembled FRAGMENT chain and hands each one to
 // the configured Dispatch with the source peer's ZID.
-func (rt *MulticastRuntime) dispatchMulticastFrameBody(entry *MulticastPeerEntry, body []byte) {
+func (rt *MulticastRuntime) dispatchMulticastFrameBody(entry *MulticastPeerEntry, body []byte, prio uint8) {
 	if rt.dispatch == nil {
 		return
 	}
 	r := codec.NewReader(body)
 	for r.Len() > 0 {
+		start := r.Len()
 		h, err := r.DecodeHeader()
 		if err != nil {
 			rt.logger.Debug("multicast: network header decode failed",
@@ -553,6 +571,7 @@ func (rt *MulticastRuntime) dispatchMulticastFrameBody(entry *MulticastPeerEntry
 				"err", err, "peer", entry.ZID, "msg_id", h.ID)
 			return
 		}
+		rt.stats.AddRxMessage(prio, start-r.Len())
 		if r.Len() > 0 && r.Len() == before {
 			rt.logger.Warn("multicast: dispatch did not consume body bytes; dropping rest",
 				"peer", entry.ZID, "msg_id", h.ID)

@@ -72,6 +72,7 @@ func writerLoop(
 		select {
 		case item := <-outQ:
 			if writeDead {
+				countDropped(batcher, item)
 				continue
 			}
 			if err := handleItem(item, batcher, link); err != nil {
@@ -91,6 +92,20 @@ func writerLoop(
 			drainOnExit(outQ, batcher, link, logger, writeDead)
 			return
 		case <-closing:
+			discardQueued(outQ, batcher)
+			return
+		}
+	}
+}
+
+// discardQueued counts the network messages left in outQ when the link
+// closes under the writer; nothing will send them.
+func discardQueued(outQ <-chan OutboundItem, batcher *transport.Batcher) {
+	for {
+		select {
+		case item := <-outQ:
+			countDropped(batcher, item)
+		default:
 			return
 		}
 	}
@@ -110,6 +125,7 @@ func drainOnExit(
 		select {
 		case item := <-outQ:
 			if writeDead {
+				countDropped(batcher, item)
 				continue
 			}
 			if err := handleItem(item, batcher, link); err != nil {
@@ -141,6 +157,7 @@ func drainAvailable(
 		select {
 		case item := <-outQ:
 			if writeDead {
+				countDropped(batcher, item)
 				continue
 			}
 			if err := handleItem(item, batcher, link); err != nil {
@@ -156,6 +173,16 @@ func drainAvailable(
 			}
 			return writeDead
 		}
+	}
+}
+
+// countDropped records a network message the writer discards without
+// handing it to the batcher, because an earlier write failed or the link
+// closed. Messages the batcher took are counted by the batcher when
+// their batch is lost.
+func countDropped(batcher *transport.Batcher, item OutboundItem) {
+	if item.NetworkMsg != nil {
+		batcher.Stats().AddTxDropped(1)
 	}
 }
 

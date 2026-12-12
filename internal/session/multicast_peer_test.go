@@ -342,6 +342,23 @@ func TestMulticastPushPropagation(t *testing.T) {
 	if string(got.payload) != "hello-multicast" {
 		t.Errorf("Payload = %q, want hello-multicast", got.payload)
 	}
+
+	// Both sides count the PUSH on its priority, and the datagrams
+	// (JOINs included) on the wire.
+	sent := waitStats(sA, func(st transport.TrafficSnapshot) bool { return st.Priorities[wire.QoSPriorityData].TxMessages >= 1 })
+	if p := sent.Priorities[wire.QoSPriorityData]; p.TxMessages != 1 || p.TxBytes != uint64(len(encoded)) {
+		t.Errorf("sender Data priority = %+v, want 1 message of %d bytes", p, len(encoded))
+	}
+	if sent.TxBatches == 0 || sent.TxBytes == 0 {
+		t.Errorf("sender wire counters = %+v, want datagrams counted", sent)
+	}
+	recv := waitRxMessages(sB, wire.QoSPriorityData, 1)
+	if p := recv.Priorities[wire.QoSPriorityData]; p.RxMessages != 1 || p.RxBytes != uint64(len(encoded)) {
+		t.Errorf("receiver Data priority = %+v, want 1 message of %d bytes", p, len(encoded))
+	}
+	if recv.RxBatches == 0 {
+		t.Error("receiver counted no datagrams")
+	}
 }
 
 // TestMulticastFragmentPropagation: a PUSH whose encoded length exceeds
@@ -407,6 +424,14 @@ func TestMulticastFragmentPropagation(t *testing.T) {
 	}
 	if len(received[0].payload) != len(payload) {
 		t.Errorf("Payload size = %d, want %d", len(received[0].payload), len(payload))
+	}
+	// The message counts once on each side, not once per fragment.
+	sent := waitStats(sA, func(st transport.TrafficSnapshot) bool { return st.Priorities[wire.QoSPriorityData].TxMessages >= 1 })
+	if p := sent.Priorities[wire.QoSPriorityData]; p.TxMessages != 1 || p.TxBytes != uint64(len(encoded)) {
+		t.Errorf("sender Data priority = %+v, want 1 message of %d bytes", p, len(encoded))
+	}
+	if p := waitRxMessages(sB, wire.QoSPriorityData, 1).Priorities[wire.QoSPriorityData]; p.RxMessages != 1 || p.RxBytes != uint64(len(encoded)) {
+		t.Errorf("receiver Data priority = %+v, want 1 message of %d bytes", p, len(encoded))
 	}
 }
 
@@ -509,4 +534,11 @@ func TestMulticastPeerCloseLeaks(t *testing.T) {
 		wg.Go(func() { _ = rt.Close() })
 	}
 	wg.Wait()
+}
+
+// waitRxMessages waits until s has counted n received messages on p.
+// Dispatch hands the message over before the reader counts it, so a
+// test that saw the message must still wait for the counter.
+func waitRxMessages(s *Session, p wire.QoSPriority, n uint64) transport.TrafficSnapshot {
+	return waitStats(s, func(st transport.TrafficSnapshot) bool { return st.Priorities[p].RxMessages >= n })
 }

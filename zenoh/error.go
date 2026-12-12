@@ -40,6 +40,7 @@ var (
 	ErrSessionClosed      = ZError{Code: -6, Msg: "session is closed"}
 	ErrInvalidKeyExpr     = ZError{Code: -7, Msg: "invalid or zero-value KeyExpr"}
 	ErrSessionNotReady    = ZError{Code: -10, Msg: "session not ready"}
+	ErrInvalidPriority    = ZError{Code: -11, Msg: "priority out of range"}
 )
 
 // CLOSE reason codes from the Zenoh 1.0 spec.

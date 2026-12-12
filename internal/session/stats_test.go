@@ -90,6 +90,36 @@ func TestWriterCountsDroppedMessages(t *testing.T) {
 	}
 }
 
+// TestWriterSurvivesInvalidPriority: a message the batcher refuses for
+// its priority is dropped on its own; the link stays usable.
+func TestWriterSurvivesInvalidPriority(t *testing.T) {
+	s := New()
+	if err := s.BeginHandshake(); err != nil {
+		t.Fatal(err)
+	}
+	link := newStubLink(nil)
+	defer link.Close()
+	rt, err := s.Run(RunConfig{Link: link, Result: stubResult()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	for _, p := range []wire.QoSPriority{wire.QoSPriorityBackground + 1, wire.QoSPriorityData} {
+		msg := &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: p, Express: true}
+		if !rt.Enqueue(OutboundItem{NetworkMsg: msg}) {
+			t.Fatal("Enqueue failed")
+		}
+	}
+	got := waitStats(s, func(st transport.TrafficSnapshot) bool {
+		return st.Priorities[wire.QoSPriorityData].TxMessages >= 1
+	})
+	if got.TxDropped != 1 || got.Priorities[wire.QoSPriorityData].TxMessages != 1 {
+		t.Errorf("TxDropped = %d, Data = %+v; want the bad message dropped and the next one sent",
+			got.TxDropped, got.Priorities[wire.QoSPriorityData])
+	}
+}
+
 // TestStatsAccumulateAcrossReconnect: the counters belong to the
 // Session, so a second Run after a reconnect adds to them.
 func TestStatsAccumulateAcrossReconnect(t *testing.T) {

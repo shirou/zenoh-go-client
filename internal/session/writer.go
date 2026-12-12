@@ -75,7 +75,7 @@ func writerLoop(
 				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link); err != nil {
+			if err := handleItem(item, batcher, link, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed, draining outQ", err)
 				writeDead = true
 				continue
@@ -128,7 +128,7 @@ func drainOnExit(
 				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link); err != nil {
+			if err := handleItem(item, batcher, link, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed during drain", err)
 				writeDead = true
 			}
@@ -160,7 +160,7 @@ func drainAvailable(
 				countDropped(batcher, item)
 				continue
 			}
-			if err := handleItem(item, batcher, link); err != nil {
+			if err := handleItem(item, batcher, link, logger); err != nil {
 				logWriteErr(logger, "writer: link write failed, draining outQ", err)
 				writeDead = true
 			}
@@ -186,10 +186,18 @@ func countDropped(batcher *transport.Batcher, item OutboundItem) {
 	}
 }
 
-func handleItem(item OutboundItem, batcher *transport.Batcher, link transport.Link) error {
+func handleItem(item OutboundItem, batcher *transport.Batcher, link transport.Link, logger *slog.Logger) error {
 	switch {
 	case item.NetworkMsg != nil:
-		return batcher.Enqueue(item.NetworkMsg)
+		err := batcher.Enqueue(item.NetworkMsg)
+		if errors.Is(err, transport.ErrInvalidPriority) {
+			// A bad message, not a bad link: the batcher counted it as
+			// dropped, and the writer goes on with the next one. The
+			// public Put validates first, so reaching here is a bug.
+			logger.Warn("writer: dropping message with invalid priority", "err", err)
+			return nil
+		}
+		return err
 	case item.RawBatch != nil:
 		if err := batcher.FlushAll(); err != nil {
 			return err

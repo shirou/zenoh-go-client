@@ -31,8 +31,9 @@ type Stats struct {
 // DECLARE, INTEREST, ...) of one priority. Bytes are the encoded
 // messages before batching and compression. A message counts as sent
 // once the batch carrying it is written to the link, and as received
-// once it is handed to the session. Messages from a peer that did not
-// negotiate QoS carry no priority and count as Data.
+// once it is handed to the session. On a link without QoS every message
+// travels on the Data lanes and counts as Data; a PUSH still carries its
+// own priority to the subscriber.
 type PriorityStats struct {
 	TxMessages uint64 `json:"tx_messages"`
 	TxBytes    uint64 `json:"tx_bytes"`

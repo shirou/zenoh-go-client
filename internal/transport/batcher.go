@@ -1,12 +1,19 @@
 package transport
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
+
+// ErrInvalidPriority is returned by Enqueue for a message whose priority
+// is out of range. Nothing was written, so the link is still usable.
+// It is separate from zenoh.ErrInvalidPriority, which Put returns before
+// a message ever reaches the batcher.
+var ErrInvalidPriority = errors.New("batcher: invalid priority")
 
 // BatchSink writes one fully-framed batch to the wire. Typically the
 // Writer goroutine calls link.WriteBatch.
@@ -24,9 +31,9 @@ type OutboundMessage struct {
 // Batcher collects OutboundMessage into FRAME bodies, one per QoS lane,
 // and emits them to the underlying BatchSink.
 //
-// All 16 lanes are tracked regardless of QoS negotiation. When QoS was not
-// accepted, the writer loop routes everything to the Data lane instead of
-// attaching a QoS extension — the batcher itself doesn't special-case that.
+// With QoS, each priority has its own pair of lanes. Without QoS the
+// peer keeps one sequence-number space per reliability, so every message
+// goes to the Data lanes regardless of the priority it asked for.
 type Batcher struct {
 	batchSize int
 	attachQoS bool
@@ -123,7 +130,7 @@ type lane struct {
 func (b *Batcher) Enqueue(msg *OutboundMessage) error {
 	if !msg.Priority.IsValid() {
 		b.stats.AddTxDropped(1)
-		return fmt.Errorf("batcher: invalid priority %d", msg.Priority)
+		return fmt.Errorf("%w %d", ErrInvalidPriority, msg.Priority)
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -293,6 +300,9 @@ func (b *Batcher) flushLocked(l *lane) error {
 }
 
 func (b *Batcher) laneFor(p wire.QoSPriority, reliable bool) *lane {
+	if !b.attachQoS {
+		p = wire.QoSPriorityData
+	}
 	pi := int(p) & 0x07
 	ri := 0
 	if reliable {

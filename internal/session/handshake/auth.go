@@ -1,4 +1,4 @@
-package session
+package handshake
 
 import (
 	"crypto/hmac"
@@ -54,7 +54,7 @@ var (
 // sendAuthClose ends a handshake that failed authentication the way
 // zenoh-rust does: a link-level CLOSE with the generic reason.
 func sendAuthClose(lnk link.Link) error {
-	return writeTransport(lnk, &wire.Close{Session: false, Reason: CloseReasonGeneric})
+	return writeTransport(lnk, &wire.Close{Session: false, Reason: wire.CloseReasonGeneric})
 }
 
 // usrpwdHMAC is the proof of the password for a nonce.

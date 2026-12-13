@@ -1,8 +1,7 @@
-package session
+package handshake
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 
@@ -11,9 +10,9 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// HandshakeConfig captures the locally-chosen parameters the initiator
+// Config captures the locally-chosen parameters the initiator
 // proposes during INIT/OPEN.
-type HandshakeConfig struct {
+type Config struct {
 	ZID            wire.ZenohID
 	WhatAmI        wire.WhatAmI
 	BatchSize      uint16 // max batch size we are willing to receive
@@ -34,11 +33,11 @@ type HandshakeConfig struct {
 	UsrPwd *UsrPwd
 }
 
-// DefaultHandshakeConfig builds a config with the project-wide defaults
+// DefaultConfig builds a config with the project-wide defaults
 // (batch_size=65535, lease=10s, resolution=0x0A, QoS enabled, 1 GiB
 // reassembly cap). Caller must fill ZID and WhatAmI.
-func DefaultHandshakeConfig() HandshakeConfig {
-	return HandshakeConfig{
+func DefaultConfig() Config {
+	return Config{
 		BatchSize:      codec.MaxBatchSize,
 		LeaseMillis:    10_000,
 		Resolution:     wire.DefaultResolution,
@@ -47,8 +46,8 @@ func DefaultHandshakeConfig() HandshakeConfig {
 	}
 }
 
-// HandshakeResult is the negotiated post-handshake state both peers agreed on.
-type HandshakeResult struct {
+// Result is the negotiated post-handshake state both peers agreed on.
+type Result struct {
 	PeerZID              wire.ZenohID
 	PeerWhatAmI          wire.WhatAmI
 	NegotiatedBatchSize  uint16
@@ -69,7 +68,7 @@ type HandshakeResult struct {
 	CompressionEnabled bool
 }
 
-// DoHandshake runs the 4-message INIT/OPEN exchange as the initiator.
+// DoInitiator runs the 4-message INIT/OPEN exchange as the initiator.
 //
 // Flow:
 //
@@ -87,13 +86,13 @@ type HandshakeResult struct {
 // is cancelled or its deadline passes, the link is closed to unblock the
 // pending read and the returned error wraps ctx.Err(). The link is
 // unusable after such an abort.
-func DoHandshake(ctx context.Context, lnk link.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
-	return runHandshake(ctx, lnk, "handshake", func() (*HandshakeResult, error) {
+func DoInitiator(ctx context.Context, lnk link.Link, cfg Config) (*Result, error) {
+	return runHandshake(ctx, lnk, "handshake", func() (*Result, error) {
 		return doHandshake(lnk, cfg)
 	})
 }
 
-func doHandshake(lnk link.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
+func doHandshake(lnk link.Link, cfg Config) (*Result, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake: local ZID must be 1..16 bytes")
 	}
@@ -143,11 +142,11 @@ func doHandshake(lnk link.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
 		return nil, fmt.Errorf("handshake: peer version %#x, want %#x", initAck.Version, wire.ProtoVersion)
 	}
 	if initAck.ZID.Equal(cfg.ZID) {
-		_ = sendClose(lnk, CloseReasonConnectionToSelf)
-		return nil, &CloseReasonErr{Reason: CloseReasonConnectionToSelf}
+		_ = sendClose(lnk, wire.CloseReasonConnectionToSelf)
+		return nil, &CloseReasonErr{Reason: wire.CloseReasonConnectionToSelf}
 	}
 	if cfg.ExpectedZID.Len() > 0 && !initAck.ZID.Equal(cfg.ExpectedZID) {
-		_ = sendClose(lnk, CloseReasonInvalid)
+		_ = sendClose(lnk, wire.CloseReasonInvalid)
 		return nil, fmt.Errorf("handshake: peer ZID %x, want %x",
 			initAck.ZID.Bytes, cfg.ExpectedZID.Bytes)
 	}
@@ -165,7 +164,7 @@ func doHandshake(lnk link.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
 	if initAck.HasSizeInfo {
 		for _, f := range []wire.Field{wire.FieldFrameSN, wire.FieldRequestID} {
 			if initAck.Resolution.Code(f) > cfg.Resolution.Code(f) {
-				_ = sendClose(lnk, CloseReasonInvalid)
+				_ = sendClose(lnk, wire.CloseReasonInvalid)
 				return nil, fmt.Errorf("handshake: peer raised resolution field %d to code %d (offered %d)",
 					f, initAck.Resolution.Code(f), cfg.Resolution.Code(f))
 			}
@@ -231,7 +230,7 @@ func doHandshake(lnk link.Link, cfg HandshakeConfig) (*HandshakeResult, error) {
 	// don't require it there (matching zenoh-rust).
 	qosAccepted := cfg.EnableQoS && hasQoSExt(initAck.Extensions)
 
-	return &HandshakeResult{
+	return &Result{
 		PeerZID:              initAck.ZID,
 		PeerWhatAmI:          initAck.WhatAmI,
 		NegotiatedBatchSize:  negBatch,
@@ -260,7 +259,7 @@ func hasQoSExt(exts []codec.Extension) bool {
 // runHandshake runs fn while closing link if ctx ends first. The link's
 // Read/Write methods take no context, so closing it is the only way to
 // interrupt a read blocked on an unresponsive peer.
-func runHandshake(ctx context.Context, lnk link.Link, errPrefix string, fn func() (*HandshakeResult, error)) (*HandshakeResult, error) {
+func runHandshake(ctx context.Context, lnk link.Link, errPrefix string, fn func() (*Result, error)) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("%s: aborted: %w", errPrefix, err)
 	}
@@ -369,44 +368,8 @@ func (e *CloseReasonErr) Error() string {
 	return fmt.Sprintf("peer closed session (reason 0x%02x)", e.Reason)
 }
 
-// CLOSE reason codes. Mirrors zenoh.CloseReason* so internal code can refer
-// to them without depending on the public package.
-const (
-	CloseReasonGeneric          uint8 = 0x00
-	CloseReasonUnsupported      uint8 = 0x01
-	CloseReasonInvalid          uint8 = 0x02
-	CloseReasonMaxSessions      uint8 = 0x03
-	CloseReasonMaxLinks         uint8 = 0x04
-	CloseReasonExpired          uint8 = 0x05
-	CloseReasonUnresponsive     uint8 = 0x06
-	CloseReasonConnectionToSelf uint8 = 0x07
-)
-
-// GenerateZID returns a random ZenohID of up to 16 bytes backed by crypto/rand.
-//
-// crypto/rand.Read never returns an error on modern Go (stdlib panics
-// internally instead), so we don't propagate one.
-//
-// The bytes are a random non-zero 128-bit number in little-endian order
-// without its zero high-order bytes, the form zenoh-rust gives every
-// ZenohID: a rust node that echoes the ID back (timestamps, source info)
-// then sends the same bytes.
-func GenerateZID() wire.ZenohID {
-	for {
-		var b [16]byte
-		_, _ = rand.Read(b[:])
-		n := len(b)
-		for n > 0 && b[n-1] == 0 {
-			n--
-		}
-		if n > 0 {
-			return wire.ZenohID{Bytes: b[:n]}
-		}
-	}
-}
-
 // IsConnectionToSelf reports whether err is a CLOSE with CONNECTION_TO_SELF.
 func IsConnectionToSelf(err error) bool {
 	var c *CloseReasonErr
-	return errors.As(err, &c) && c.Reason == CloseReasonConnectionToSelf
+	return errors.As(err, &c) && c.Reason == wire.CloseReasonConnectionToSelf
 }

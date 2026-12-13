@@ -1,4 +1,4 @@
-package session
+package handshake
 
 import (
 	"bytes"
@@ -31,7 +31,7 @@ type AcceptConfig struct {
 }
 
 // DefaultAcceptConfig returns an AcceptConfig using the same project
-// defaults as DefaultHandshakeConfig. Caller fills ZID and WhatAmI.
+// defaults as DefaultConfig. Caller fills ZID and WhatAmI.
 func DefaultAcceptConfig() AcceptConfig {
 	return AcceptConfig{
 		BatchSize:      codec.MaxBatchSize,
@@ -42,7 +42,7 @@ func DefaultAcceptConfig() AcceptConfig {
 	}
 }
 
-// DoHandshakeResponder runs the 4-message INIT/OPEN exchange as the
+// DoResponder runs the 4-message INIT/OPEN exchange as the
 // responder.
 //
 // Flow:
@@ -55,18 +55,18 @@ func DefaultAcceptConfig() AcceptConfig {
 // Returns the negotiated parameters or an error on CLOSE / wire / version
 // failure. CONNECTION_TO_SELF (peer ZID equals ours) is detected at INIT
 // SYN and surfaced as the dedicated CLOSE reason — symmetric with
-// DoHandshake.
+// DoInitiator.
 //
-// ctx bounds the exchange the same way as in DoHandshake. Callers should
+// ctx bounds the exchange the same way as in DoInitiator. Callers should
 // give it a deadline: otherwise a client that connects and stays silent
 // pins the accepting goroutine for as long as the connection stays open.
-func DoHandshakeResponder(ctx context.Context, lnk link.Link, cfg AcceptConfig) (*HandshakeResult, error) {
-	return runHandshake(ctx, lnk, "handshake-responder", func() (*HandshakeResult, error) {
+func DoResponder(ctx context.Context, lnk link.Link, cfg AcceptConfig) (*Result, error) {
+	return runHandshake(ctx, lnk, "handshake-responder", func() (*Result, error) {
 		return doHandshakeResponder(lnk, cfg)
 	})
 }
 
-func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*HandshakeResult, error) {
+func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*Result, error) {
 	if !cfg.ZID.IsValid() {
 		return nil, fmt.Errorf("handshake-responder: local ZID must be 1..16 bytes")
 	}
@@ -83,12 +83,12 @@ func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*HandshakeResult, er
 		return nil, err
 	}
 	if initSyn.Version != wire.ProtoVersion {
-		_ = sendClose(lnk, CloseReasonInvalid)
+		_ = sendClose(lnk, wire.CloseReasonInvalid)
 		return nil, fmt.Errorf("handshake-responder: peer version %#x, want %#x", initSyn.Version, wire.ProtoVersion)
 	}
 	if initSyn.ZID.Equal(cfg.ZID) {
-		_ = sendClose(lnk, CloseReasonConnectionToSelf)
-		return nil, &CloseReasonErr{Reason: CloseReasonConnectionToSelf}
+		_ = sendClose(lnk, wire.CloseReasonConnectionToSelf)
+		return nil, &CloseReasonErr{Reason: wire.CloseReasonConnectionToSelf}
 	}
 
 	// Negotiate: take the minimum so neither side ends up with a value it
@@ -107,7 +107,7 @@ func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*HandshakeResult, er
 	qosAccepted := cfg.EnableQoS && hasQoSExt(initSyn.Extensions)
 	compression := cfg.EnableCompression && hasCompressionExt(initSyn.Extensions)
 
-	// 16-byte cookie. The verification is in-process — DoHandshakeResponder
+	// 16-byte cookie. The verification is in-process — DoResponder
 	// owns the responder side of one Link, so a per-call random value
 	// suffices. Stateless cookies (HMAC-bound to peer addr) would be a
 	// hardening follow-up but bring no correctness benefit for the in-
@@ -156,7 +156,7 @@ func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*HandshakeResult, er
 		return nil, err
 	}
 	if !bytes.Equal(openSyn.Cookie, cookie) {
-		_ = sendClose(lnk, CloseReasonInvalid)
+		_ = sendClose(lnk, wire.CloseReasonInvalid)
 		return nil, fmt.Errorf("handshake-responder: OPEN SYN cookie mismatch")
 	}
 
@@ -193,7 +193,7 @@ func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*HandshakeResult, er
 		return nil, fmt.Errorf("send OPEN ACK: %w", err)
 	}
 
-	return &HandshakeResult{
+	return &Result{
 		PeerZID:              initSyn.ZID,
 		PeerWhatAmI:          initSyn.WhatAmI,
 		NegotiatedBatchSize:  negBatch,

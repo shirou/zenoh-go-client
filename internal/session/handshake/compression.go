@@ -1,4 +1,4 @@
-package session
+package handshake
 
 import "github.com/shirou/zenoh-go-client/internal/codec"
 

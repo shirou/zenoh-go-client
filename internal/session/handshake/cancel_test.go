@@ -1,4 +1,4 @@
-package session
+package handshake
 
 import (
 	"context"
@@ -44,14 +44,14 @@ func TestHandshakeAbortsOnDeadline(t *testing.T) {
 	defer serverLink.Close()
 	silentPeer(t, serverLink)
 
-	cfg := DefaultHandshakeConfig()
-	cfg.ZID = GenerateZID()
+	cfg := DefaultConfig()
+	cfg.ZID = wire.RandomZenohID()
 	cfg.WhatAmI = wire.WhatAmIClient
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	err := returnsWithin(t, 2*time.Second, func() error {
-		_, err := DoHandshake(ctx, clientLink, cfg)
+		_, err := DoInitiator(ctx, clientLink, cfg)
 		return err
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {

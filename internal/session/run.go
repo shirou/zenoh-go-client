@@ -10,6 +10,7 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -18,7 +19,7 @@ import (
 // goroutines once a link is up and a handshake has completed.
 type RunConfig struct {
 	Link      link.Link
-	Result    *HandshakeResult
+	Result    *handshake.Result
 	OutQSize  int             // buffered size of the outbound item queue
 	MaxMsgSz  int             // cap for FRAGMENT reassembly
 	KeepAlive int             // peer lease divisor (defaults to 4)
@@ -31,7 +32,7 @@ type RunConfig struct {
 // Runtimes over its lifetime when the link is re-established after a drop.
 type Runtime struct {
 	OutQ       chan<- transport.OutboundItem
-	Result     *HandshakeResult
+	Result     *handshake.Result
 	LinkClosed <-chan struct{} // closed when the reader goroutine exits
 	PeerClose  <-chan uint8    // fires with reason code on peer CLOSE
 	LastRecvMs *atomic.Int64

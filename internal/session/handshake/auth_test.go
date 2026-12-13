@@ -1,4 +1,4 @@
-package session
+package handshake
 
 import (
 	"context"
@@ -32,7 +32,7 @@ func handshakeWithAuth(t *testing.T, initiator, responder *UsrPwd) (initErr, res
 	defer a.Close()
 	defer b.Close()
 
-	initCfg := DefaultHandshakeConfig()
+	initCfg := DefaultConfig()
 	initCfg.ZID = wire.ZenohID{Bytes: []byte{0x01}}
 	initCfg.WhatAmI = wire.WhatAmIClient
 	initCfg.UsrPwd = initiator
@@ -46,11 +46,11 @@ func handshakeWithAuth(t *testing.T, initiator, responder *UsrPwd) (initErr, res
 	initCh := make(chan error, 1)
 	respCh := make(chan error, 1)
 	go func() {
-		_, err := DoHandshake(ctx, newPipeLink(a), initCfg)
+		_, err := DoInitiator(ctx, newPipeLink(a), initCfg)
 		initCh <- err
 	}()
 	go func() {
-		_, err := DoHandshakeResponder(ctx, newPipeLink(b), respCfg)
+		_, err := DoResponder(ctx, newPipeLink(b), respCfg)
 		respCh <- err
 	}()
 	return <-initCh, <-respCh
@@ -98,7 +98,7 @@ func TestUsrPwdHandshake(t *testing.T) {
 			}
 			// zenoh-rust refuses with a generic CLOSE.
 			var closeErr *CloseReasonErr
-			if !errors.As(initErr, &closeErr) || closeErr.Reason != CloseReasonGeneric {
+			if !errors.As(initErr, &closeErr) || closeErr.Reason != wire.CloseReasonGeneric {
 				t.Errorf("initiator err = %v, want a generic CLOSE from the responder", initErr)
 			}
 		})

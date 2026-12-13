@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/session"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -295,7 +295,7 @@ func (m *mockRouter) handshake(conn net.Conn) error {
 	}
 
 	// OPEN ACK
-	ourInitialSN := session.ComputeInitialSN(
+	ourInitialSN := handshake.ComputeInitialSN(
 		initAck.ZID.Bytes, initSyn.ZID.Bytes, initAck.Resolution.Bits(wire.FieldFrameSN))
 	openAck := &wire.Open{
 		Ack:       true,

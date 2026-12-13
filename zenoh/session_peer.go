@@ -11,6 +11,7 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/session"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -279,7 +280,7 @@ func (s *Session) runAcceptLoop(ln link.Listener) {
 // resulting Runtime. On any failure the link is closed and we return so
 // the accept loop can take the next one.
 func (s *Session) handleAccepted(lnk link.Link) {
-	cfg := session.DefaultAcceptConfig()
+	cfg := handshake.DefaultAcceptConfig()
 	cfg.ZID = s.zid.ToWireID()
 	cfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	cfg.UsrPwd = s.usrpwd
@@ -292,12 +293,12 @@ func (s *Session) handleAccepted(lnk link.Link) {
 	// would keep this goroutine (and therefore Close, which waits for
 	// peerWG) blocked indefinitely.
 	ctx, cancel := s.dialContext(handshakeTimeout)
-	result, err := session.DoHandshakeResponder(ctx, lnk, cfg)
+	result, err := handshake.DoResponder(ctx, lnk, cfg)
 	cancel()
 	if err != nil {
 		// A refused login is worth an operator's attention; other
 		// handshake failures are routine noise from probes and restarts.
-		if errors.Is(err, session.ErrAuthRejected) || errors.Is(err, session.ErrAuthMissing) {
+		if errors.Is(err, handshake.ErrAuthRejected) || errors.Is(err, handshake.ErrAuthMissing) {
 			s.inner.Logger().Warn("refused incoming session: user/password authentication failed", "err", err)
 		} else {
 			s.inner.Logger().Debug("responder handshake failed", "err", err)
@@ -360,7 +361,7 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 		_ = lnk.Close()
 		return nil, err
 	}
-	hcfg := session.DefaultHandshakeConfig()
+	hcfg := handshake.DefaultConfig()
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	hcfg.ExpectedZID = expectedZID
@@ -386,7 +387,7 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 // it. The tiebreak rule keeps the link whose initiator has the
 // lexicographically-smaller ZID — both sides reach the same decision
 // because each evaluates the same predicate on the same pair.
-func (s *Session) startRuntimeForPeer(lnk link.Link, result *session.HandshakeResult, isInitiator bool) (*session.Runtime, error) {
+func (s *Session) startRuntimeForPeer(lnk link.Link, result *handshake.Result, isInitiator bool) (*session.Runtime, error) {
 	myZID := s.zid.ToWireID().Bytes
 	peerZID := result.PeerZID.Bytes
 

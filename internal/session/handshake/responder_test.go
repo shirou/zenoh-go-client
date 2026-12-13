@@ -1,4 +1,4 @@
-package session
+package handshake
 
 import (
 	"bytes"
@@ -11,7 +11,7 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-func TestDoHandshakeResponderRoundtrip(t *testing.T) {
+func TestDoResponderRoundtrip(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
@@ -19,7 +19,7 @@ func TestDoHandshakeResponderRoundtrip(t *testing.T) {
 	initiator := newPipeLink(a)
 	responder := newPipeLink(b)
 
-	initCfg := DefaultHandshakeConfig()
+	initCfg := DefaultConfig()
 	initCfg.ZID = wire.ZenohID{Bytes: []byte{0x01, 0x02, 0x03, 0x04}}
 	initCfg.WhatAmI = wire.WhatAmIPeer
 
@@ -28,18 +28,18 @@ func TestDoHandshakeResponderRoundtrip(t *testing.T) {
 	respCfg.WhatAmI = wire.WhatAmIPeer
 
 	type pair struct {
-		res *HandshakeResult
+		res *Result
 		err error
 	}
 	initCh := make(chan pair, 1)
 	respCh := make(chan pair, 1)
 
 	go func() {
-		r, err := DoHandshake(context.Background(), initiator, initCfg)
+		r, err := DoInitiator(context.Background(), initiator, initCfg)
 		initCh <- pair{r, err}
 	}()
 	go func() {
-		r, err := DoHandshakeResponder(context.Background(), responder, respCfg)
+		r, err := DoResponder(context.Background(), responder, respCfg)
 		respCh <- pair{r, err}
 	}()
 
@@ -90,10 +90,10 @@ func TestDoHandshakeResponderRoundtrip(t *testing.T) {
 	}
 }
 
-// TestDoHandshakeResponderConnectionToSelf verifies the responder side
+// TestDoResponderConnectionToSelf verifies the responder side
 // fires CONNECTION_TO_SELF when an INIT SYN arrives bearing the
 // responder's own ZID.
-func TestDoHandshakeResponderConnectionToSelf(t *testing.T) {
+func TestDoResponderConnectionToSelf(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
@@ -102,7 +102,7 @@ func TestDoHandshakeResponderConnectionToSelf(t *testing.T) {
 
 	zid := wire.ZenohID{Bytes: bytes.Repeat([]byte{0x42}, 16)}
 
-	initCfg := DefaultHandshakeConfig()
+	initCfg := DefaultConfig()
 	initCfg.ZID = zid
 	initCfg.WhatAmI = wire.WhatAmIPeer
 
@@ -112,11 +112,11 @@ func TestDoHandshakeResponderConnectionToSelf(t *testing.T) {
 
 	respCh := make(chan error, 1)
 	go func() {
-		_, err := DoHandshakeResponder(context.Background(), responder, respCfg)
+		_, err := DoResponder(context.Background(), responder, respCfg)
 		respCh <- err
 	}()
 	// Initiator will detect the same condition on its INIT ACK; ignore that.
-	go func() { _, _ = DoHandshake(context.Background(), initiator, initCfg) }()
+	go func() { _, _ = DoInitiator(context.Background(), initiator, initCfg) }()
 
 	select {
 	case err := <-respCh:
@@ -128,10 +128,10 @@ func TestDoHandshakeResponderConnectionToSelf(t *testing.T) {
 	}
 }
 
-// TestDoHandshakeResponderCookieMismatch sanity-checks the cookie
+// TestDoResponderCookieMismatch sanity-checks the cookie
 // verification by injecting a tampered OPEN SYN. The responder should
 // CLOSE rather than continue.
-func TestDoHandshakeResponderCookieMismatch(t *testing.T) {
+func TestDoResponderCookieMismatch(t *testing.T) {
 	a, b := net.Pipe()
 	defer a.Close()
 	defer b.Close()
@@ -144,7 +144,7 @@ func TestDoHandshakeResponderCookieMismatch(t *testing.T) {
 
 	respCh := make(chan error, 1)
 	go func() {
-		_, err := DoHandshakeResponder(context.Background(), responder, respCfg)
+		_, err := DoResponder(context.Background(), responder, respCfg)
 		respCh <- err
 	}()
 
@@ -197,7 +197,7 @@ func errIsCookieMismatch(err error) bool {
 	}
 	var ce *CloseReasonErr
 	if errors.As(err, &ce) {
-		return ce.Reason == CloseReasonInvalid
+		return ce.Reason == wire.CloseReasonInvalid
 	}
 	return true
 }

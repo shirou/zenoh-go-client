@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -34,8 +35,8 @@ func (l *stubLink) RemoteLocator() locator.Locator {
 }
 func (l *stubLink) LocalAddress() string { return "" }
 
-func stubResult() *HandshakeResult {
-	return &HandshakeResult{
+func stubResult() *handshake.Result {
+	return &handshake.Result{
 		PeerZID:              wire.ZenohID{Bytes: []byte{0x02}},
 		PeerWhatAmI:          wire.WhatAmIPeer,
 		NegotiatedBatchSize:  1024,

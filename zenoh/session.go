@@ -13,6 +13,7 @@ import (
 	intkeyexpr "github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/session"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -46,7 +47,7 @@ type Session struct {
 	// (certificates already loaded) and handed to every dial and listen.
 	linkCfg link.LinkConfig
 	// usrpwd authenticates handshakes; nil when it is off.
-	usrpwd *session.UsrPwd
+	usrpwd *handshake.UsrPwd
 	inner  *session.Session
 	zid    Id
 	closed atomic.Bool
@@ -332,7 +333,7 @@ func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*ses
 		lnk.Close()
 		return nil, err
 	}
-	hcfg := session.DefaultHandshakeConfig()
+	hcfg := handshake.DefaultConfig()
 	hcfg.ZID = s.zid.ToWireID()
 	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
 	hcfg.UsrPwd = s.usrpwd
@@ -443,13 +444,13 @@ const handshakeTimeout = 10 * time.Second
 // Background dial loops bound the dial by the backoff window, which can
 // be far shorter than a slow link's handshake round trips, so they use
 // the separate budget.
-func (s *Session) runInitiatorHandshake(ctx context.Context, ownBudget bool, lnk link.Link, cfg session.HandshakeConfig) (*session.HandshakeResult, error) {
+func (s *Session) runInitiatorHandshake(ctx context.Context, ownBudget bool, lnk link.Link, cfg handshake.Config) (*handshake.Result, error) {
 	if ownBudget {
 		var cancel context.CancelFunc
 		ctx, cancel = s.dialContext(handshakeTimeout)
 		defer cancel()
 	}
-	return session.DoHandshake(ctx, lnk, cfg)
+	return handshake.DoInitiator(ctx, lnk, cfg)
 }
 
 // linkConfig returns the transport configuration for one dial. With
@@ -633,7 +634,7 @@ func (s *Session) farewellTo(rt *session.Runtime) {
 		return
 	default:
 	}
-	closeBytes, err := codec.EncodeToBytes(&wire.Close{Session: true, Reason: session.CloseReasonGeneric})
+	closeBytes, err := codec.EncodeToBytes(&wire.Close{Session: true, Reason: wire.CloseReasonGeneric})
 	if err != nil {
 		return
 	}
@@ -682,7 +683,7 @@ func (s *Session) snapshotMulticastRuntimes() []*session.MulticastRuntime {
 // resolveZID parses hex or falls back to a fresh random ID.
 func resolveZID(hexStr string) (Id, error) {
 	if hexStr == "" {
-		return IdFromWireID(session.GenerateZID()), nil
+		return IdFromWireID(wire.RandomZenohID()), nil
 	}
 	return NewIdFromHex(hexStr)
 }

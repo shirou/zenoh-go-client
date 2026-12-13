@@ -1,4 +1,4 @@
-package session
+package handshake
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 )
 
 // mockPeer responds to an INIT SYN / OPEN SYN with matching ACKs. Used to
-// exercise DoHandshake from the initiator side over a pipe link.
+// exercise DoInitiator from the initiator side over a pipe link.
 type mockPeer struct {
 	ZID     wire.ZenohID
 	WhatAmI wire.WhatAmI
@@ -134,12 +134,12 @@ func TestHandshakeHappyPath(t *testing.T) {
 	peerDone := make(chan error, 1)
 	go func() { peerDone <- peer.RunOnce(serverLink) }()
 
-	cfg := DefaultHandshakeConfig()
-	cfg.ZID = GenerateZID()
+	cfg := DefaultConfig()
+	cfg.ZID = wire.RandomZenohID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := DoHandshake(context.Background(), clientLink, cfg)
+	res, err := DoInitiator(context.Background(), clientLink, cfg)
 	if err != nil {
-		t.Fatalf("DoHandshake: %v", err)
+		t.Fatalf("DoInitiator: %v", err)
 	}
 	if !res.PeerZID.Equal(peer.ZID) {
 		t.Errorf("PeerZID mismatch: got % x, want % x", res.PeerZID.Bytes, peer.ZID.Bytes)
@@ -177,10 +177,10 @@ func TestHandshakeBatchSizeNegotiation(t *testing.T) {
 	}
 	go func() { _ = peer.RunOnce(serverLink) }()
 
-	cfg := DefaultHandshakeConfig()
-	cfg.ZID = GenerateZID()
+	cfg := DefaultConfig()
+	cfg.ZID = wire.RandomZenohID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := DoHandshake(context.Background(), clientLink, cfg)
+	res, err := DoInitiator(context.Background(), clientLink, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +194,8 @@ func TestHandshakeConnectionToSelf(t *testing.T) {
 	defer clientLink.Close()
 	defer serverLink.Close()
 
-	cfg := DefaultHandshakeConfig()
-	cfg.ZID = GenerateZID()
+	cfg := DefaultConfig()
+	cfg.ZID = wire.RandomZenohID()
 	cfg.WhatAmI = wire.WhatAmIClient
 
 	// Peer echoes OUR ZID back.
@@ -205,7 +205,7 @@ func TestHandshakeConnectionToSelf(t *testing.T) {
 	}
 	go func() { _ = peer.RunOnce(serverLink) }()
 
-	_, err := DoHandshake(context.Background(), clientLink, cfg)
+	_, err := DoInitiator(context.Background(), clientLink, cfg)
 	if err == nil {
 		t.Fatal("expected CONNECTION_TO_SELF error")
 	}
@@ -219,8 +219,8 @@ func TestHandshakeExpectedZIDMismatch(t *testing.T) {
 	defer clientLink.Close()
 	defer serverLink.Close()
 
-	cfg := DefaultHandshakeConfig()
-	cfg.ZID = GenerateZID()
+	cfg := DefaultConfig()
+	cfg.ZID = wire.RandomZenohID()
 	cfg.WhatAmI = wire.WhatAmIPeer
 	cfg.ExpectedZID = wire.ZenohID{Bytes: []byte{0x01, 0x02}}
 
@@ -229,7 +229,7 @@ func TestHandshakeExpectedZIDMismatch(t *testing.T) {
 		// Closing on return unblocks the server-side read below if the
 		// initiator bails out without sending CLOSE.
 		defer clientLink.Close()
-		_, err := DoHandshake(context.Background(), clientLink, cfg)
+		_, err := DoInitiator(context.Background(), clientLink, cfg)
 		errCh <- err
 	}()
 
@@ -253,8 +253,8 @@ func TestHandshakeExpectedZIDMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected CLOSE after INIT ACK: %v", err)
 	}
-	if cl.Reason != CloseReasonInvalid {
-		t.Errorf("CLOSE reason = %#x, want %#x", cl.Reason, CloseReasonInvalid)
+	if cl.Reason != wire.CloseReasonInvalid {
+		t.Errorf("CLOSE reason = %#x, want %#x", cl.Reason, wire.CloseReasonInvalid)
 	}
 	if err := <-errCh; err == nil || !errorContains(err, "peer ZID") {
 		t.Errorf("expected ZID mismatch error, got %v", err)
@@ -286,10 +286,10 @@ func TestHandshakeVersionMismatch(t *testing.T) {
 		_ = writeTransport(serverLink, ack)
 	}()
 
-	cfg := DefaultHandshakeConfig()
-	cfg.ZID = GenerateZID()
+	cfg := DefaultConfig()
+	cfg.ZID = wire.RandomZenohID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	_, err := DoHandshake(context.Background(), clientLink, cfg)
+	_, err := DoInitiator(context.Background(), clientLink, cfg)
 	if err == nil || !errorContains(err, "peer version") {
 		t.Errorf("expected version mismatch error, got %v", err)
 	}
@@ -303,13 +303,13 @@ func TestHandshakePeerClosedOnInit(t *testing.T) {
 	// Peer reads INIT SYN then responds with CLOSE.
 	go func() {
 		_, _ = readTransportMsg[*wire.Init](serverLink, wire.IDTransportInit, wire.DecodeInit)
-		_ = writeTransport(serverLink, &wire.Close{Session: true, Reason: CloseReasonUnsupported})
+		_ = writeTransport(serverLink, &wire.Close{Session: true, Reason: wire.CloseReasonUnsupported})
 	}()
 
-	cfg := DefaultHandshakeConfig()
-	cfg.ZID = GenerateZID()
+	cfg := DefaultConfig()
+	cfg.ZID = wire.RandomZenohID()
 	cfg.WhatAmI = wire.WhatAmIClient
-	_, err := DoHandshake(context.Background(), clientLink, cfg)
+	_, err := DoInitiator(context.Background(), clientLink, cfg)
 	if err == nil {
 		t.Fatal("expected CloseReasonErr")
 	}
@@ -317,8 +317,8 @@ func TestHandshakePeerClosedOnInit(t *testing.T) {
 	if !errors.As(err, &ce) {
 		t.Fatalf("expected *CloseReasonErr, got %v (%T)", err, err)
 	}
-	if ce.Reason != CloseReasonUnsupported {
-		t.Errorf("reason = %#x, want %#x", ce.Reason, CloseReasonUnsupported)
+	if ce.Reason != wire.CloseReasonUnsupported {
+		t.Errorf("reason = %#x, want %#x", ce.Reason, wire.CloseReasonUnsupported)
 	}
 }
 

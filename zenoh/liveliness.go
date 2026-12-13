@@ -49,13 +49,8 @@ func (l *Liveliness) DeclareToken(keyExpr KeyExpr, opts *LivelinessTokenOptions)
 		return nil, ErrInvalidKeyExpr
 	}
 	id := s.inner.IDs().AllocTokenID()
-	s.tokensMu.Lock()
-	s.tokens[id] = keyExpr
-	s.tokensMu.Unlock()
-	if err := s.sendDeclareToken(id, keyExpr); err != nil {
-		s.tokensMu.Lock()
-		delete(s.tokens, id)
-		s.tokensMu.Unlock()
+	if err := s.inner.DeclareToken(id, keyExpr.internalKeyExpr()); err != nil {
+		err = mapSendErr(err)
 		return nil, fmt.Errorf("send D_TOKEN: %w", err)
 	}
 	return &LivelinessToken{session: s, keyExpr: keyExpr, id: id}, nil
@@ -70,35 +65,9 @@ func (t *LivelinessToken) Drop() {
 	if !t.dropped.CompareAndSwap(false, true) {
 		return
 	}
-	t.session.tokensMu.Lock()
-	delete(t.session.tokens, t.id)
-	t.session.tokensMu.Unlock()
 	// Best-effort U_TOKEN emission. If the link is already gone, peers
 	// observe the token loss through session-level cleanup.
-	_ = t.session.sendUndeclareToken(t.id, t.keyExpr)
-}
-
-func (s *Session) sendDeclareToken(id uint32, keyExpr KeyExpr) error {
-	return s.enqueueDeclare(buildDeclareToken(id, keyExpr))
-}
-
-// sendDeclareTokenOn is the per-target variant for replay.
-func (s *Session) sendDeclareTokenOn(target session.EntityReplayTarget, id uint32, keyExpr KeyExpr) error {
-	return s.enqueueDeclareOn(target, buildDeclareToken(id, keyExpr))
-}
-
-func buildDeclareToken(id uint32, keyExpr KeyExpr) *wire.Declare {
-	return &wire.Declare{Body: wire.NewDeclareToken(id, keyExpr.toWire())}
-}
-
-func (s *Session) sendUndeclareToken(id uint32, keyExpr KeyExpr) error {
-	return s.enqueueDeclare(&wire.Declare{
-		Body: &wire.UndeclareEntity{
-			Kind:     wire.IDUndeclareToken,
-			EntityID: id,
-			WireExpr: keyExpr.toWire(),
-		},
-	})
+	_ = t.session.inner.UndeclareToken(t.id, t.keyExpr.internalKeyExpr())
 }
 
 // ----------------------------------------------------------------------------
@@ -147,15 +116,9 @@ func (l *Liveliness) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample],
 	}
 	replay := s.inner.RegisterLivelinessSubscriber(id, keyExpr.internalKeyExpr(), history, internalDeliver)
 
-	s.livelinessSubsMu.Lock()
-	s.livelinessSubsReplay[id] = livelinessSubReplayState{keyExpr: keyExpr, history: history}
-	s.livelinessSubsMu.Unlock()
-
-	if err := s.sendLivelinessSubscriberInterest(id, keyExpr, history); err != nil {
+	if err := s.inner.SendLivelinessSubscriberInterest(id, keyExpr.internalKeyExpr(), history); err != nil {
+		err = mapSendErr(err)
 		s.inner.UnregisterLivelinessSubscriber(id)
-		s.livelinessSubsMu.Lock()
-		delete(s.livelinessSubsReplay, id)
-		s.livelinessSubsMu.Unlock()
 		handlerDrop()
 		return nil, fmt.Errorf("send liveliness INTEREST: %w", err)
 	}
@@ -184,37 +147,9 @@ func (l *LivelinessSubscriber) Drop() {
 		return
 	}
 	l.session.inner.UnregisterLivelinessSubscriber(l.interestID)
-	l.session.livelinessSubsMu.Lock()
-	delete(l.session.livelinessSubsReplay, l.interestID)
-	l.session.livelinessSubsMu.Unlock()
-	_ = l.session.sendInterestFinal(l.interestID)
+	_ = l.session.inner.SendInterestFinal(l.interestID)
 	if l.dropFn != nil {
 		l.dropFn()
-	}
-}
-
-// sendLivelinessSubscriberInterest emits INTEREST[Mode=CurrentFuture|Future,
-// Filter=KeyExprs+Tokens, restricted=ke].
-func (s *Session) sendLivelinessSubscriberInterest(id uint32, ke KeyExpr, history bool) error {
-	return s.enqueueControl(buildLivelinessSubscriberInterest(id, ke, history))
-}
-
-// sendLivelinessSubscriberInterestOn is the per-target variant for replay.
-func (s *Session) sendLivelinessSubscriberInterestOn(target session.EntityReplayTarget, id uint32, ke KeyExpr, history bool) error {
-	return s.enqueueControlOn(target, buildLivelinessSubscriberInterest(id, ke, history))
-}
-
-func buildLivelinessSubscriberInterest(id uint32, ke KeyExpr, history bool) *wire.Interest {
-	mode := wire.InterestModeFuture
-	if history {
-		mode = wire.InterestModeCurrentFuture
-	}
-	wexpr := ke.toWire()
-	return &wire.Interest{
-		InterestID: id,
-		Mode:       mode,
-		Filter:     wire.InterestFilter{KeyExprs: true, Tokens: true},
-		KeyExpr:    &wexpr,
 	}
 }
 
@@ -230,13 +165,6 @@ func livelinessEventToSample(ev session.LivelinessEvent) Sample {
 		s.kind = SampleKindDelete
 	}
 	return s
-}
-
-// livelinessSubReplayState is the zenoh-layer shadow of a live
-// subscriber so reconnect can re-emit its INTEREST.
-type livelinessSubReplayState struct {
-	keyExpr KeyExpr
-	history bool
 }
 
 // ----------------------------------------------------------------------------

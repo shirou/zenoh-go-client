@@ -296,6 +296,17 @@ func (s *Session) onMatchingSnapshotDone(interestID uint32) bool {
 	return true
 }
 
+// forEachMatching lets the replay re-emit the INTEREST of every
+// publisher and querier on a fresh link.
+func (s *Session) forEachMatching(fn func(id uint32, ke keyexpr.KeyExpr, kind MatchingKind)) {
+	reg := s.regMatching()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	for id, e := range reg.byID {
+		fn(id, e.keyExpr, e.kind)
+	}
+}
+
 // ResetMatching clears all counts, dedup sets, and snapshot flags.
 // Called on reconnect before INTEREST replay so the new session's
 // snapshot starts from a clean count. Listeners are preserved and will

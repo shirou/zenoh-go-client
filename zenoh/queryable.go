@@ -5,9 +5,7 @@ import (
 	"runtime/debug"
 	"sync/atomic"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
-	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // Queryable is a registered handler that answers inbound queries whose
@@ -82,7 +80,7 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 	complete := opts != nil && opts.Complete
 	s.inner.RegisterQueryable(id, keyExpr.internalKeyExpr(), deliverFn, complete)
 
-	if err := s.sendDeclareQueryable(id, keyExpr, opts); err != nil {
+	if err := mapSendErr(s.inner.SendDeclareQueryable(id, keyExpr.internalKeyExpr(), opts != nil && opts.Complete)); err != nil {
 		s.inner.UnregisterQueryable(id)
 		close(inQ)
 		<-done
@@ -109,7 +107,7 @@ func (q *Queryable) Drop() {
 		return
 	}
 	q.session.inner.UnregisterQueryable(q.id)
-	_ = q.session.sendUndeclareQueryable(q.id, q.keyExpr)
+	_ = q.session.inner.SendUndeclareQueryable(q.id, q.keyExpr.internalKeyExpr())
 	if q.dropFn != nil {
 		q.dropFn()
 	}
@@ -166,46 +164,4 @@ func safeCall(f func()) {
 		}
 	}()
 	f()
-}
-
-// sendDeclareQueryable builds the DECLARE[D_QUERYABLE] with the optional
-// QueryableInfo extension (complete flag, distance=0 for local).
-func (s *Session) sendDeclareQueryable(id uint32, keyExpr KeyExpr, opts *QueryableOptions) error {
-	return s.enqueueDeclare(buildDeclareQueryable(id, keyExpr, opts))
-}
-
-// sendDeclareQueryableOn is the per-target variant for replay (unicast
-// reconnect or multicast new-peer-discovered).
-func (s *Session) sendDeclareQueryableOn(target session.EntityReplayTarget, id uint32, keyExpr KeyExpr, opts *QueryableOptions) error {
-	return s.enqueueDeclareOn(target, buildDeclareQueryable(id, keyExpr, opts))
-}
-
-func buildDeclareQueryable(id uint32, keyExpr KeyExpr, opts *QueryableOptions) *wire.Declare {
-	body := wire.NewDeclareQueryable(id, keyExpr.toWire())
-	if opts != nil && opts.Complete {
-		body.Extensions = append(body.Extensions, queryableInfoExt(true, 0))
-	}
-	return &wire.Declare{Body: body}
-}
-
-// sendUndeclareQueryable emits U_QUERYABLE with the required WireExpr ext.
-func (s *Session) sendUndeclareQueryable(id uint32, keyExpr KeyExpr) error {
-	return s.enqueueDeclare(&wire.Declare{
-		Body: &wire.UndeclareEntity{
-			Kind:     wire.IDUndeclareQueryable,
-			EntityID: id,
-			WireExpr: keyExpr.toWire(),
-		},
-	})
-}
-
-// queryableInfoExt builds the QueryableInfo extension (Z64, id=0x01,
-// M=false). Z64 payload layout: flags in the low byte (bit 0 = Complete),
-// distance in bits 8 and above (zenoh-codec declare.rs, QueryableInfoType).
-func queryableInfoExt(complete bool, distance uint16) codec.Extension {
-	var v uint64 = uint64(distance) << 8
-	if complete {
-		v |= 1
-	}
-	return codec.NewZ64Ext(wire.QueryableInfoExtID, false, v)
 }

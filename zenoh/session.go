@@ -2,7 +2,6 @@ package zenoh
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"runtime"
 	"sync"
@@ -59,29 +58,6 @@ type Session struct {
 	// store for peer mode; in client mode this pointer mirrors the
 	// singleton entry of that map.
 	curRuntime atomic.Pointer[session.Runtime]
-
-	// tokens tracks LivelinessTokens for replay on reconnect. Subscribers
-	// and queryables survive via the inner session's registries; tokens
-	// have no inner-side dispatch registry so we keep them here.
-	tokensMu sync.Mutex
-	tokens   map[uint32]KeyExpr
-
-	// queriers mirrors tokens: outbound INTEREST is not tracked inside
-	// inner/session so the zenoh layer owns the replay registry.
-	queriersMu sync.Mutex
-	queriers   map[uint32]*querierState
-
-	// publishers tracks Publisher INTEREST state for reconnect replay.
-	// Matching state itself lives on inner.matchingRegistry; this map
-	// only remembers enough to re-emit the INTEREST on a fresh link.
-	publishersMu sync.Mutex
-	publishers   map[uint32]*publisherState
-
-	// livelinessSubsReplay keeps enough state per liveliness subscriber
-	// to re-emit its INTEREST on a fresh link (keyExpr + history flag).
-	// The inner session owns the actual deliver callback.
-	livelinessSubsMu     sync.Mutex
-	livelinessSubsReplay map[uint32]livelinessSubReplayState
 
 	// userCtx is a context derived from UserCloseCh, lazily built and
 	// cached. Used by dialContext to cancel in-flight dials and
@@ -150,17 +126,13 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	inner := session.New(innerOpts...)
 	s := &Session{
-		cfg:                  cfg,
-		backoff:              reconnectConfigFromUser(cfg),
-		linkCfg:              linkCfg,
-		usrpwd:               usrpwd,
-		inner:                inner,
-		zid:                  zid,
-		done:                 make(chan struct{}),
-		tokens:               make(map[uint32]KeyExpr),
-		queriers:             make(map[uint32]*querierState),
-		publishers:           make(map[uint32]*publisherState),
-		livelinessSubsReplay: make(map[uint32]livelinessSubReplayState),
+		cfg:     cfg,
+		backoff: reconnectConfigFromUser(cfg),
+		linkCfg: linkCfg,
+		usrpwd:  usrpwd,
+		inner:   inner,
+		zid:     zid,
+		done:    make(chan struct{}),
 	}
 
 	// An inbound query that reaches no local queryable still needs its
@@ -497,11 +469,8 @@ func (s *Session) replayEntities() error {
 	return s.replayToTarget(rt)
 }
 
-// replayToTarget emits the catch-up declarations to the given replay
-// target. Each registry is snapshotted into a slice of replayEntry
-// closures with its own lock released before any send fires — holding a
-// registry lock across a blocking enqueue would serialise declare /
-// undeclare calls for the full duration of replay.
+// replayToTarget emits the catch-up declarations for every live local
+// entity to the given replay target (see session.Session.ReplayTo).
 //
 // The target is any session.EntityReplayTarget — both unicast Runtime
 // (used after reconnect) and MulticastRuntime (used by OnPeerJoin to
@@ -511,80 +480,7 @@ func (s *Session) replayToTarget(target session.EntityReplayTarget) error {
 	if target == nil {
 		return ErrSessionNotReady
 	}
-	var plan []replayEntry
-
-	// Key aliases go first, and only to unicast links: the link can use
-	// an alias once its D_KEYEXPR is queued. Multicast keeps full keys,
-	// since a peer that joins later never sees the declaration.
-	if rt, ok := target.(*session.Runtime); ok {
-		s.inner.ForEachLocalAlias(func(a *session.LocalAlias) {
-			plan = append(plan, replayEntry{uint32(a.ID), "D_KEYEXPR", func() error {
-				return s.declareAliasOn(rt, a)
-			}})
-		})
-	}
-	s.inner.ForEachSubscriber(func(id uint32, ke intkeyexpr.KeyExpr) {
-		k := KeyExpr{inner: ke}
-		plan = append(plan, replayEntry{id, "D_SUBSCRIBER", func() error {
-			return s.sendDeclareSubscriberOn(target, id, k)
-		}})
-	})
-	s.inner.ForEachQueryable(func(id uint32, ke intkeyexpr.KeyExpr, complete bool) {
-		k := KeyExpr{inner: ke}
-		opts := &QueryableOptions{Complete: complete}
-		plan = append(plan, replayEntry{id, "D_QUERYABLE", func() error {
-			return s.sendDeclareQueryableOn(target, id, k, opts)
-		}})
-	})
-	s.tokensMu.Lock()
-	for id, ke := range s.tokens {
-		plan = append(plan, replayEntry{id, "D_TOKEN", func() error {
-			return s.sendDeclareTokenOn(target, id, ke)
-		}})
-	}
-	s.tokensMu.Unlock()
-	s.queriersMu.Lock()
-	for id, q := range s.queriers {
-		ke := q.keyExpr
-		plan = append(plan, replayEntry{id, "INTEREST", func() error {
-			return s.sendQuerierInterestOn(target, id, ke)
-		}})
-	}
-	s.queriersMu.Unlock()
-	s.publishersMu.Lock()
-	for id, p := range s.publishers {
-		ke := p.keyExpr
-		plan = append(plan, replayEntry{id, "INTEREST[publisher]", func() error {
-			return s.sendPublisherInterestOn(target, id, ke)
-		}})
-	}
-	s.publishersMu.Unlock()
-	s.livelinessSubsMu.Lock()
-	for id, st := range s.livelinessSubsReplay {
-		ke := st.keyExpr
-		history := st.history
-		plan = append(plan, replayEntry{id, "INTEREST[liveliness]", func() error {
-			return s.sendLivelinessSubscriberInterestOn(target, id, ke, history)
-		}})
-	}
-	s.livelinessSubsMu.Unlock()
-
-	var errs []error
-	for _, e := range plan {
-		if err := e.send(); err != nil {
-			errs = append(errs, fmt.Errorf("%s id=%d: %w", e.label, e.id, err))
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// replayEntry is one item in the reconnect replay plan. The closure owns
-// whatever state (keyExpr, options) the specific send needs; the loop in
-// replayEntities stays uniform.
-type replayEntry struct {
-	id    uint32
-	label string
-	send  func() error
+	return s.inner.ReplayTo(target)
 }
 
 // broadcastFarewellClose enqueues a best-effort CLOSE frame to every

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"testing"
 	"time"
-
-	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 func nextKeyLog(t *testing.T, router *mockRouter) string {
@@ -153,7 +151,7 @@ func TestReplayOfReleasedAliasSendsNothing(t *testing.T) {
 	rt.ForgetAlias(a) // as on a new link not yet caught up
 	sess.releaseAlias(a)
 
-	if err := sess.declareAliasOn(rt, a); err != nil {
+	if err := sess.inner.DeclareAliasOn(rt, a); err != nil {
 		t.Fatal(err)
 	}
 	if err := sess.Put(ke, NewZBytesFromString("v"), nil); err != nil {
@@ -197,27 +195,6 @@ func TestPublisherDroppedDuringOwnPut(t *testing.T) {
 	expectKeyLog(t, router, fmt.Sprintf("U_KEYEXPR %d", id))
 	if err := pub.Put(NewZBytesFromString("v"), nil); err != ErrAlreadyDropped {
 		t.Errorf("Put after Drop = %v, want ErrAlreadyDropped", err)
-	}
-}
-
-// The order guarantees rest on these flags: D_KEYEXPR is written before
-// any later message, U_KEYEXPR after every lane's pending batch.
-func TestAliasDeclareItemFlags(t *testing.T) {
-	for _, tc := range []struct {
-		body     wire.DeclareBody
-		flushAll bool
-	}{
-		{&wire.DeclareKeyExpr{ExprID: 1, Suffix: "k"}, false},
-		{&wire.UndeclareKeyExpr{ExprID: 1}, true},
-	} {
-		item, err := aliasDeclareItem(tc.body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		m := item.NetworkMsg
-		if !m.Express || m.FlushAll != tc.flushAll || !m.Reliable {
-			t.Errorf("%T: express=%v flushAll=%v reliable=%v", tc.body, m.Express, m.FlushAll, m.Reliable)
-		}
 	}
 }
 

@@ -120,14 +120,14 @@ func (s *Session) hasLivelinessSubscriber(id uint32) bool {
 	return ok
 }
 
-// ForEachLivelinessSubscriber lets the reconnect orchestrator replay
-// INTEREST on a fresh link.
-func (s *Session) ForEachLivelinessSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
+// forEachLivelinessSubscriber lets the replay re-emit each liveliness
+// subscriber's INTEREST on a fresh link.
+func (s *Session) forEachLivelinessSubscriber(fn func(id uint32, ke keyexpr.KeyExpr, history bool)) {
 	reg := s.regLivelinessSubs()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for id, sub := range reg.byID {
-		fn(id, sub.keyExpr)
+		fn(id, sub.keyExpr, sub.history)
 	}
 }
 

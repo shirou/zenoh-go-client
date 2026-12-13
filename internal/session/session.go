@@ -51,6 +51,9 @@ type Session struct {
 	inboundTokensOnce sync.Once
 	inboundTokens     *inboundTokens
 
+	tokensOnce sync.Once
+	tokens     *tokens
+
 	matchingOnce sync.Once
 	matching     *matchingRegistry
 

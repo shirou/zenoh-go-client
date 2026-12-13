@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/session"
-	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // QuerierOptions is the per-declare configuration for a Querier. Each
@@ -71,16 +70,10 @@ func (s *Session) DeclareQuerier(keyExpr KeyExpr, opts *QuerierOptions) (*Querie
 		opts = &QuerierOptions{}
 	}
 
-	// Track at session level for replay on reconnect.
-	s.queriersMu.Lock()
-	s.queriers[id] = &querierState{keyExpr: keyExpr, opts: *opts}
-	s.queriersMu.Unlock()
 	s.inner.RegisterMatching(id, keyExpr.internalKeyExpr(), session.MatchingQueryables)
 
-	if err := s.sendQuerierInterest(id, keyExpr); err != nil {
-		s.queriersMu.Lock()
-		delete(s.queriers, id)
-		s.queriersMu.Unlock()
+	if err := s.inner.SendQuerierInterest(id, keyExpr.internalKeyExpr()); err != nil {
+		err = mapSendErr(err)
 		s.inner.UnregisterMatching(id)
 		return nil, fmt.Errorf("send INTEREST: %w", err)
 	}
@@ -118,11 +111,8 @@ func (q *Querier) Drop() {
 	if !q.dropped.CompareAndSwap(false, true) {
 		return
 	}
-	q.session.queriersMu.Lock()
-	delete(q.session.queriers, q.interestID)
-	q.session.queriersMu.Unlock()
 	q.session.inner.UnregisterMatching(q.interestID)
-	_ = q.session.sendInterestFinal(q.interestID)
+	_ = q.session.inner.SendInterestFinal(q.interestID)
 	q.alias.close(q.session)
 }
 
@@ -157,38 +147,4 @@ func (q *Querier) mergeGetOptions(call *QuerierGetOptions, alias *session.LocalA
 		out.Buffer = call.Buffer
 	}
 	return out
-}
-
-// sendQuerierInterest emits INTEREST[Mode=CurrentFuture, Q, restricted=ke].
-func (s *Session) sendQuerierInterest(id uint32, ke KeyExpr) error {
-	return s.enqueueControl(buildQuerierInterest(id, ke))
-}
-
-// sendQuerierInterestOn is the per-target variant for replay.
-func (s *Session) sendQuerierInterestOn(target session.EntityReplayTarget, id uint32, ke KeyExpr) error {
-	return s.enqueueControlOn(target, buildQuerierInterest(id, ke))
-}
-
-func buildQuerierInterest(id uint32, ke KeyExpr) *wire.Interest {
-	wexpr := ke.toWire()
-	return &wire.Interest{
-		InterestID: id,
-		Mode:       wire.InterestModeCurrentFuture,
-		Filter:     wire.InterestFilter{Queryables: true},
-		KeyExpr:    &wexpr,
-	}
-}
-
-// sendInterestFinal emits INTEREST[Mode=Final] for id. Tear-down path for
-// any INTEREST we own (querier, future liveliness subscriber, etc.).
-func (s *Session) sendInterestFinal(id uint32) error {
-	return s.enqueueControl(&wire.Interest{InterestID: id, Mode: wire.InterestModeFinal})
-}
-
-// querierState is the replay-side view of a live Querier. Kept in
-// Session.queriers so the reconnect orchestrator can re-emit the
-// INTEREST on a fresh link.
-type querierState struct {
-	keyExpr KeyExpr
-	opts    QuerierOptions
 }

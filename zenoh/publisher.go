@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 
 	"github.com/shirou/zenoh-go-client/internal/session"
-	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // Publisher is a handle bound to a specific key expression that can emit
@@ -43,15 +42,10 @@ func (s *Session) DeclarePublisher(keyExpr KeyExpr, opts *PublisherOptions) (*Pu
 	}
 	id := s.inner.IDs().AllocInterestID()
 
-	s.publishersMu.Lock()
-	s.publishers[id] = &publisherState{keyExpr: keyExpr}
-	s.publishersMu.Unlock()
 	s.inner.RegisterMatching(id, keyExpr.internalKeyExpr(), session.MatchingSubscribers)
 
-	if err := s.sendPublisherInterest(id, keyExpr); err != nil {
-		s.publishersMu.Lock()
-		delete(s.publishers, id)
-		s.publishersMu.Unlock()
+	if err := s.inner.SendPublisherInterest(id, keyExpr.internalKeyExpr()); err != nil {
+		err = mapSendErr(err)
 		s.inner.UnregisterMatching(id)
 		return nil, fmt.Errorf("send INTEREST: %w", err)
 	}
@@ -96,11 +90,8 @@ func (p *Publisher) Drop() {
 	if !p.dropped.CompareAndSwap(false, true) {
 		return
 	}
-	p.session.publishersMu.Lock()
-	delete(p.session.publishers, p.interestID)
-	p.session.publishersMu.Unlock()
 	p.session.inner.UnregisterMatching(p.interestID)
-	_ = p.session.sendInterestFinal(p.interestID)
+	_ = p.session.inner.SendInterestFinal(p.interestID)
 	p.alias.close(p.session)
 }
 
@@ -128,33 +119,4 @@ func (p *Publisher) mergeOptions(perCall *PublisherOptions, alias *session.Local
 		merged.Attachment, merged.HasAttachment = perCall.Attachment, true
 	}
 	return &merged
-}
-
-// sendPublisherInterest emits INTEREST[Mode=CurrentFuture, K+S, restricted=ke].
-// Filter.KeyExprs is set so the router is free to alias the keyExpr
-// before sending matching D_SUBSCRIBER back.
-func (s *Session) sendPublisherInterest(id uint32, ke KeyExpr) error {
-	return s.enqueueControl(buildPublisherInterest(id, ke))
-}
-
-// sendPublisherInterestOn is the per-target variant for replay.
-func (s *Session) sendPublisherInterestOn(target session.EntityReplayTarget, id uint32, ke KeyExpr) error {
-	return s.enqueueControlOn(target, buildPublisherInterest(id, ke))
-}
-
-func buildPublisherInterest(id uint32, ke KeyExpr) *wire.Interest {
-	wexpr := ke.toWire()
-	return &wire.Interest{
-		InterestID: id,
-		Mode:       wire.InterestModeCurrentFuture,
-		Filter:     wire.InterestFilter{KeyExprs: true, Subscribers: true},
-		KeyExpr:    &wexpr,
-	}
-}
-
-// publisherState is the replay-side view of a live Publisher. Kept in
-// Session.publishers so the reconnect orchestrator can re-emit the
-// INTEREST on a fresh link.
-type publisherState struct {
-	keyExpr KeyExpr
 }

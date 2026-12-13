@@ -1,4 +1,4 @@
-package session
+package transport
 
 import (
 	"errors"
@@ -7,7 +7,6 @@ import (
 	"runtime/debug"
 
 	"github.com/shirou/zenoh-go-client/internal/link"
-	"github.com/shirou/zenoh-go-client/internal/transport"
 )
 
 // logWriteErr downgrades expected-during-shutdown write errors to Debug.
@@ -21,7 +20,7 @@ func logWriteErr(logger *slog.Logger, msg string, err error) {
 	logger.Warn(msg, "err", err)
 }
 
-// OutboundItem is the unit passed through the session's outbound queue.
+// OutboundItem is the unit passed through a runtime's outbound queue.
 // Exactly one of NetworkMsg / RawBatch is set:
 //
 //   - NetworkMsg: a NetworkMessage (PUSH/REQUEST/RESPONSE/DECLARE/INTEREST)
@@ -31,11 +30,12 @@ func logWriteErr(logger *slog.Logger, msg string, err error) {
 //     Writing a RawBatch first flushes any pending FRAME batches to
 //     preserve ordering.
 type OutboundItem struct {
-	NetworkMsg *transport.OutboundMessage
+	NetworkMsg *OutboundMessage
 	RawBatch   []byte
 }
 
-// writerLoop drains outQ, routes each item, and writes to the link. It
+// WriterLoop drains outQ, routes each item, and writes to the link. Both
+// the unicast and the multicast runtimes run one per link. It
 // exits when closing fires (fast stop) or when drain fires (graceful
 // stop: process remaining outQ items until idle, then exit). outQ is
 // never closed — the orchestrator coordinates shutdown through closing
@@ -43,9 +43,9 @@ type OutboundItem struct {
 //
 // writerDone is closed exactly once on exit so GracefulShutdown can
 // wait for the flush.
-func writerLoop(
+func WriterLoop(
 	outQ <-chan OutboundItem,
-	batcher *transport.Batcher,
+	batcher *Batcher,
 	lnk link.Link,
 	closing <-chan struct{},
 	drain <-chan struct{},
@@ -101,7 +101,7 @@ func writerLoop(
 
 // discardQueued counts the network messages left in outQ when the link
 // closes under the writer; nothing will send them.
-func discardQueued(outQ <-chan OutboundItem, batcher *transport.Batcher) {
+func discardQueued(outQ <-chan OutboundItem, batcher *Batcher) {
 	for {
 		select {
 		case item := <-outQ:
@@ -117,7 +117,7 @@ func discardQueued(outQ <-chan OutboundItem, batcher *transport.Batcher) {
 // at least one default-branch poll. Used by the graceful-stop path.
 func drainOnExit(
 	outQ <-chan OutboundItem,
-	batcher *transport.Batcher,
+	batcher *Batcher,
 	lnk link.Link,
 	logger *slog.Logger,
 	writeDead bool,
@@ -149,7 +149,7 @@ func drainOnExit(
 // failed" latch.
 func drainAvailable(
 	outQ <-chan OutboundItem,
-	batcher *transport.Batcher,
+	batcher *Batcher,
 	lnk link.Link,
 	logger *slog.Logger,
 	writeDead bool,
@@ -181,17 +181,17 @@ func drainAvailable(
 // handing it to the batcher, because an earlier write failed or the link
 // closed. Messages the batcher took are counted by the batcher when
 // their batch is lost.
-func countDropped(batcher *transport.Batcher, item OutboundItem) {
+func countDropped(batcher *Batcher, item OutboundItem) {
 	if item.NetworkMsg != nil {
 		batcher.Stats().AddTxDropped(1)
 	}
 }
 
-func handleItem(item OutboundItem, batcher *transport.Batcher, lnk link.Link, logger *slog.Logger) error {
+func handleItem(item OutboundItem, batcher *Batcher, lnk link.Link, logger *slog.Logger) error {
 	switch {
 	case item.NetworkMsg != nil:
 		err := batcher.Enqueue(item.NetworkMsg)
-		if errors.Is(err, transport.ErrInvalidPriority) {
+		if errors.Is(err, ErrInvalidPriority) {
 			// A bad message, not a bad link: the batcher counted it as
 			// dropped, and the writer goes on with the next one. The
 			// public Put validates first, so reaching here is a bug.

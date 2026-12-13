@@ -1,7 +1,9 @@
 package session
 
+import "github.com/shirou/zenoh-go-client/internal/transport"
+
 // EntityReplayTarget is the subset of a runtime that the entity-replay
-// path needs: a way to enqueue a single OutboundItem. Both *Runtime and
+// path needs: a way to enqueue a single transport.OutboundItem. Both *Runtime and
 // *MulticastRuntime implement it.
 //
 // The replay loop only needs to know whether each individual send made
@@ -15,17 +17,17 @@ package session
 // because the unicast Runtime.Enqueue waits on its own LinkClosed
 // internally.
 type EntityReplayTarget interface {
-	Enqueue(item OutboundItem) bool
+	Enqueue(item transport.OutboundItem) bool
 }
 
-// Enqueue blocks until the OutboundItem is accepted onto the runtime's
+// Enqueue blocks until the transport.OutboundItem is accepted onto the runtime's
 // outbound queue, or the link tears down. Returns true on accept,
 // false on link drop. Used by entity-replay code paths so unicast and
 // multicast runtimes share one replay engine.
 //
 // The hot Put / Get paths still use deliverEncoded directly because
 // they need caller-context cancellation as well.
-func (rt *Runtime) Enqueue(item OutboundItem) bool {
+func (rt *Runtime) Enqueue(item transport.OutboundItem) bool {
 	select {
 	case rt.OutQ <- item:
 		return true

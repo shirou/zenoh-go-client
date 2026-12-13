@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -15,7 +16,7 @@ import (
 // KEEPALIVE is a transport-layer message and is emitted as its own framed
 // batch (not inside a FRAME) via the RawBatch path of the outbound queue.
 func keepaliveLoop(
-	outQ chan<- OutboundItem,
+	outQ chan<- transport.OutboundItem,
 	peerLeaseMs uint64,
 	divisor int,
 	closing <-chan struct{},
@@ -53,7 +54,7 @@ func keepaliveLoop(
 			return
 		case <-ticker.C:
 			select {
-			case outQ <- OutboundItem{RawBatch: encoded}:
+			case outQ <- transport.OutboundItem{RawBatch: encoded}:
 			case <-closing:
 				return
 			}

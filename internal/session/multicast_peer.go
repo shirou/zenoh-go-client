@@ -197,7 +197,7 @@ type MulticastConfig struct {
 
 // MulticastRuntime owns the multicast Link and the goroutines that
 // service it: JOIN-send loop, JOIN-receive loop, outbound writer, and
-// eviction loop. The outbound writer is the same writerLoop the unicast
+// eviction loop. The outbound writer is the same transport.WriterLoop the unicast
 // Runtime uses; multicast just feeds it a UDPMulticastLink.
 type MulticastRuntime struct {
 	link     *link.UDPMulticastLink
@@ -206,7 +206,7 @@ type MulticastRuntime struct {
 	wg       sync.WaitGroup
 	logger   *slog.Logger
 	closed   atomic.Bool
-	outQ     chan OutboundItem
+	outQ     chan transport.OutboundItem
 	batcher  *transport.Batcher
 	selfZID  wire.ZenohID
 	dispatch MulticastInboundDispatch
@@ -231,7 +231,7 @@ func (rt *MulticastRuntime) Dropped() uint64 { return rt.dropped.Load() }
 // Non-blocking: returns true on accept, false on full-queue or
 // torn-down runtime. Multicast is best-effort by design — the caller
 // has no useful retry, so the policy is "drop and move on."
-func (rt *MulticastRuntime) Enqueue(item OutboundItem) bool {
+func (rt *MulticastRuntime) Enqueue(item transport.OutboundItem) bool {
 	select {
 	case rt.outQ <- item:
 		return true
@@ -265,7 +265,7 @@ func (rt *MulticastRuntime) Close() error {
 }
 
 // StartMulticastPeer brings up the multicast lifecycle: the JOIN
-// send/receive loops, an outbound writer driving the same writerLoop
+// send/receive loops, an outbound writer driving the same transport.WriterLoop
 // the unicast Runtime uses, per-peer FRAGMENT reassembly, and the
 // eviction loop. The returned MulticastRuntime owns the goroutines;
 // call Close to tear them down.
@@ -316,7 +316,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 		table:      NewMulticastPeerTable(),
 		cancel:     cancel,
 		logger:     cfg.Logger,
-		outQ:       make(chan OutboundItem, cfg.OutQSize),
+		outQ:       make(chan transport.OutboundItem, cfg.OutQSize),
 		batcher:    batcher,
 		selfZID:    cfg.ZID,
 		dispatch:   cfg.Dispatch,
@@ -330,12 +330,12 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 	rt.wg.Go(func() { rt.runJoinSendLoop(ctx, cfg, joinInterval) })
 	rt.wg.Go(func() { rt.runReadLoop(ctx, cfg) })
 	rt.wg.Go(func() { rt.runEvictionLoop(ctx, cfg) })
-	// writerLoop's drain channel is never closed — multicast is
+	// transport.WriterLoop's drain channel is never closed — multicast is
 	// fire-and-forget, no graceful flush semantics. linkClosed acts as
 	// the stop signal.
 	neverDrain := make(chan struct{})
 	rt.wg.Go(func() {
-		writerLoop(rt.outQ, rt.batcher, rt.txLink, rt.linkClosed, neverDrain, rt.writerDone, rt.logger)
+		transport.WriterLoop(rt.outQ, rt.batcher, rt.txLink, rt.linkClosed, neverDrain, rt.writerDone, rt.logger)
 	})
 	return rt, nil
 }

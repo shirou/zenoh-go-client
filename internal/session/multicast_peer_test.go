@@ -307,7 +307,7 @@ func TestMulticastPushPropagation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	if !rtA.Enqueue(OutboundItem{NetworkMsg: &transport.OutboundMessage{
+	if !rtA.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{
 		Encoded:  encoded,
 		Priority: wire.QoSPriorityData,
 	}}) {
@@ -397,7 +397,7 @@ func TestMulticastFragmentPropagation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
-	if !rtA.Enqueue(OutboundItem{NetworkMsg: &transport.OutboundMessage{
+	if !rtA.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{
 		Encoded:  encoded,
 		Priority: wire.QoSPriorityData,
 	}}) {
@@ -491,7 +491,7 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rt.Enqueue(OutboundItem{NetworkMsg: &transport.OutboundMessage{
+	if !rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{
 		Encoded:  encoded,
 		Priority: wire.QoSPriorityData,
 	}}) {

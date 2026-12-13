@@ -97,13 +97,13 @@ func (s *Session) enqueueAliasDeclare(rt *session.Runtime, body wire.DeclareBody
 // the queue, and no later PUSH using the id can reach the wire first. A
 // U_KEYEXPR also flushes every lane first, so the messages queued before
 // it that use the id are not left behind in a batch.
-func aliasDeclareItem(body wire.DeclareBody) (session.OutboundItem, error) {
+func aliasDeclareItem(body wire.DeclareBody) (transport.OutboundItem, error) {
 	encoded, err := codec.EncodeToBytes(&wire.Declare{Body: body})
 	if err != nil {
-		return session.OutboundItem{}, err
+		return transport.OutboundItem{}, err
 	}
 	_, undeclare := body.(*wire.UndeclareKeyExpr)
-	return session.OutboundItem{NetworkMsg: &transport.OutboundMessage{
+	return transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{
 		Encoded:  encoded,
 		Priority: wire.QoSPriorityControl,
 		Reliable: true,

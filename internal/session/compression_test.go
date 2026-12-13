@@ -106,7 +106,7 @@ func TestRunFramesBatchesForCompression(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range msgs {
-			if !rt.Enqueue(OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: msgs[i : i+1], Reliable: true}}) {
+			if !rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: msgs[i : i+1], Reliable: true}}) {
 				t.Fatal("Enqueue failed")
 			}
 		}

@@ -13,6 +13,7 @@ import (
 	intkeyexpr "github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/session"
+	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -637,7 +638,7 @@ func (s *Session) farewellTo(rt *session.Runtime) {
 		return
 	}
 	select {
-	case rt.OutQ <- session.OutboundItem{RawBatch: closeBytes}:
+	case rt.OutQ <- transport.OutboundItem{RawBatch: closeBytes}:
 	case <-rt.LinkClosed:
 	default:
 	}

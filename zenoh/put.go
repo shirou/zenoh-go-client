@@ -235,7 +235,7 @@ func (s *Session) enqueueNetworkAliased(ctx context.Context, msg, aliasedMsg cod
 	// limitation; receiver-side dedup is a follow-up).
 	multicastDelivered := 0
 	multicastAttempted := 0
-	var item session.OutboundItem
+	var item transport.OutboundItem
 	for _, mrt := range multicastRuntimes {
 		if multicastFullyOverlapsUnicast(mrt, unicastPeers) {
 			continue
@@ -245,7 +245,7 @@ func (s *Session) enqueueNetworkAliased(ctx context.Context, msg, aliasedMsg cod
 			if err != nil {
 				return err
 			}
-			item = session.OutboundItem{NetworkMsg: &transport.OutboundMessage{
+			item = transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{
 				Encoded:  enc,
 				Priority: prio,
 				Reliable: reliable,
@@ -325,7 +325,7 @@ func (s *Session) enqueueNetworkOn(target session.EntityReplayTarget, msg codec.
 	if err != nil {
 		return err
 	}
-	item := session.OutboundItem{NetworkMsg: &transport.OutboundMessage{
+	item := transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{
 		Encoded:  encoded,
 		Priority: prio,
 		Reliable: reliable,
@@ -354,7 +354,7 @@ func (s *Session) deliverEncoded(rt *session.Runtime, ctx context.Context, encod
 		}
 	}()
 	select {
-	case rt.OutQ <- session.OutboundItem{NetworkMsg: &transport.OutboundMessage{
+	case rt.OutQ <- transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{
 		Encoded:  encoded,
 		Priority: prio,
 		Reliable: reliable,

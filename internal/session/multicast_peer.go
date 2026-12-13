@@ -197,8 +197,8 @@ type MulticastConfig struct {
 
 // MulticastRuntime owns the multicast Link and the goroutines that
 // service it: JOIN-send loop, JOIN-receive loop, outbound writer, and
-// eviction loop. The outbound writer is the same transport.WriterLoop the unicast
-// Runtime uses; multicast just feeds it a UDPMulticastLink.
+// eviction loop. The outbound writer is the same transport.WriterLoop
+// the unicast Runtime uses; multicast just feeds it a UDPMulticastLink.
 type MulticastRuntime struct {
 	link     *link.UDPMulticastLink
 	table    *MulticastPeerTable
@@ -265,10 +265,10 @@ func (rt *MulticastRuntime) Close() error {
 }
 
 // StartMulticastPeer brings up the multicast lifecycle: the JOIN
-// send/receive loops, an outbound writer driving the same transport.WriterLoop
-// the unicast Runtime uses, per-peer FRAGMENT reassembly, and the
-// eviction loop. The returned MulticastRuntime owns the goroutines;
-// call Close to tear them down.
+// send/receive loops, an outbound writer driving the same
+// transport.WriterLoop the unicast Runtime uses, per-peer FRAGMENT
+// reassembly, and the eviction loop. The returned MulticastRuntime owns
+// the goroutines; call Close to tear them down.
 func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, error) {
 	if cfg.Link == nil {
 		return nil, errors.New("multicast: nil link")

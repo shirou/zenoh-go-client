@@ -10,8 +10,9 @@ import (
 )
 
 // logWriteErr downgrades expected-during-shutdown write errors to Debug.
-// A "use of closed network connection" here means triggerShutdown already
-// ran — WARNing about it is just noise on the normal close path.
+// A "use of closed network connection" here means the link was closed by
+// the runtime's shutdown — WARNing about it is just noise on the normal
+// close path.
 func logWriteErr(logger *slog.Logger, msg string, err error) {
 	if errors.Is(err, net.ErrClosed) {
 		logger.Debug(msg+" (link closed during shutdown)", "err", err)

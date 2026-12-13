@@ -3,8 +3,8 @@ package session
 import "github.com/shirou/zenoh-go-client/internal/transport"
 
 // EntityReplayTarget is the subset of a runtime that the entity-replay
-// path needs: a way to enqueue a single transport.OutboundItem. Both *Runtime and
-// *MulticastRuntime implement it.
+// path needs: a way to enqueue a single transport.OutboundItem. Both
+// *Runtime and *MulticastRuntime implement it.
 //
 // The replay loop only needs to know whether each individual send made
 // it onto the runtime's queue. A returned `false` means the runtime has
@@ -20,8 +20,8 @@ type EntityReplayTarget interface {
 	Enqueue(item transport.OutboundItem) bool
 }
 
-// Enqueue blocks until the transport.OutboundItem is accepted onto the runtime's
-// outbound queue, or the link tears down. Returns true on accept,
+// Enqueue blocks until the transport.OutboundItem is accepted onto the
+// runtime's outbound queue, or the link tears down. Returns true on accept,
 // false on link drop. Used by entity-replay code paths so unicast and
 // multicast runtimes share one replay engine.
 //

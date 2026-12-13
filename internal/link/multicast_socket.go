@@ -16,10 +16,11 @@ import (
 
 // MulticastPlan describes which UDP sockets to open for a multicast operation.
 //
-// The same MulticastPlan can request: a send socket targeting the multicast group
-// (EnableSend), a listen socket joined to the group (EnableListen),
-// additional unicast send targets (Unicast), or a combination. OpenMulticast
-// returns MulticastSockets with the relevant fields populated and zeros the rest.
+// The same MulticastPlan can request: a send socket targeting the
+// multicast group (EnableSend), a listen socket joined to the group
+// (EnableListen), additional unicast send targets (Unicast), or a
+// combination. OpenMulticast returns MulticastSockets with the relevant
+// fields populated and zeros the rest.
 type MulticastPlan struct {
 	// Group is the multicast group as "host:port" (e.g. "224.0.0.224:7446"
 	// or "[ff02::224]:7446"). Empty means no multicast — only Unicast
@@ -56,8 +57,9 @@ type MulticastPlan struct {
 	Unicast []string
 }
 
-// MulticastSockets is the set of UDP sockets opened for a MulticastPlan. Any field may be
-// nil — for example, a listen-only MulticastPlan leaves SendV4/SendV6 nil.
+// MulticastSockets is the set of UDP sockets opened for a MulticastPlan.
+// Any field may be nil — for example, a listen-only MulticastPlan leaves
+// SendV4/SendV6 nil.
 type MulticastSockets struct {
 	SendV4   *net.UDPConn
 	SendV6   *net.UDPConn
@@ -144,9 +146,9 @@ func resolvePlan(plan MulticastPlan) (*resolved, error) {
 	return r, nil
 }
 
-// OpenMulticast resolves the MulticastPlan's targets and opens the requested UDP sockets.
-// Returns the MulticastSockets bundle on success; a partially-opened bundle is
-// closed before any error is returned.
+// OpenMulticast resolves the MulticastPlan's targets and opens the
+// requested UDP sockets. Returns the MulticastSockets bundle on success; a
+// partially-opened bundle is closed before any error is returned.
 func OpenMulticast(plan MulticastPlan) (*MulticastSockets, error) {
 	r, err := resolvePlan(plan)
 	if err != nil {

@@ -16,7 +16,7 @@ import (
 
 // ErrListenerClosed is returned by Listener.Accept when the listener has
 // been closed.
-var ErrListenerClosed = errors.New("transport: listener closed")
+var ErrListenerClosed = errors.New("link: listener closed")
 
 // Link represents a full-duplex framed connection to a peer.
 //
@@ -88,14 +88,14 @@ type ListenerFactory interface {
 	Listen(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Listener, error)
 }
 
-// dialers is populated by init() functions of concrete transport files.
+// dialers is populated by init() functions of concrete link files.
 var dialers = map[locator.Scheme]Dialer{}
 
-// listenerFactories is populated by init() functions of concrete transport
+// listenerFactories is populated by init() functions of concrete link
 // files. Schemes that cannot listen (e.g. serial) simply do not register one.
 var listenerFactories = map[locator.Scheme]ListenerFactory{}
 
-// RegisterDialer registers a dialer for a given scheme. Called by transport
+// RegisterDialer registers a dialer for a given scheme. Called by link
 // implementations at init-time.
 func RegisterDialer(d Dialer) {
 	dialers[d.Scheme()] = d
@@ -107,7 +107,7 @@ func DialerFor(scheme locator.Scheme) Dialer {
 }
 
 // RegisterListenerFactory registers a listener factory for a given scheme.
-// Called by transport implementations at init-time.
+// Called by link implementations at init-time.
 func RegisterListenerFactory(f ListenerFactory) {
 	listenerFactories[f.Scheme()] = f
 }

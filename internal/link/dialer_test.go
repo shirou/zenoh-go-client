@@ -8,9 +8,11 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/testutil"
+	"go.uber.org/goleak"
 )
 
 func TestDialFirstPicksFirstReachable(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +46,7 @@ func TestDialFirstPicksFirstReachable(t *testing.T) {
 }
 
 func TestDialFirstAllFail(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	_, err := DialFirst(ctx, []string{"tcp/" + testutil.RefusedTCPAddr(t), "tcp/" + testutil.RefusedTCPAddr(t)}, LinkConfig{})
@@ -56,6 +59,7 @@ func TestDialFirstAllFail(t *testing.T) {
 }
 
 func TestDialFirstEmpty(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	_, err := DialFirst(context.Background(), nil, LinkConfig{})
 	if err == nil {
 		t.Fatal("empty endpoints should fail")
@@ -63,6 +67,7 @@ func TestDialFirstEmpty(t *testing.T) {
 }
 
 func TestDialFirstUnknownScheme(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ctx := context.Background()
 	_, err := DialFirst(ctx, []string{"bogus/x:1"}, LinkConfig{})
 	if err == nil {

@@ -80,7 +80,7 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 	complete := opts != nil && opts.Complete
 	s.inner.RegisterQueryable(id, keyExpr.internalKeyExpr(), deliverFn, complete)
 
-	if err := mapSendErr(s.inner.SendDeclareQueryable(id, keyExpr.internalKeyExpr(), opts != nil && opts.Complete)); err != nil {
+	if err := mapSendErr(s.inner.SendDeclareQueryable(id, keyExpr.internalKeyExpr(), complete)); err != nil {
 		s.inner.UnregisterQueryable(id)
 		close(inQ)
 		<-done

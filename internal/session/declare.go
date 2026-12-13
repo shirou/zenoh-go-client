@@ -121,6 +121,11 @@ func livelinessSubscriberInterestMsg(id uint32, ke keyexpr.KeyExpr, history bool
 // Sends to every transport
 // ----------------------------------------------------------------------------
 
+// The Send* methods only transmit: the caller registers the entity
+// separately (RegisterSubscriber, RegisterMatching, ...). Tokens have no
+// registry elsewhere, so DeclareToken and UndeclareToken keep both the
+// registry and the send.
+
 // SendDeclareSubscriber sends D_SUBSCRIBER for a subscriber already in
 // the subscriber registry.
 func (s *Session) SendDeclareSubscriber(id uint32, ke keyexpr.KeyExpr) error {
@@ -297,16 +302,16 @@ func (s *Session) ReplayTo(target EntityReplayTarget) error {
 	}
 
 	if rt, ok := target.(*Runtime); ok {
-		s.ForEachLocalAlias(func(a *LocalAlias) {
+		s.forEachLocalAlias(func(a *LocalAlias) {
 			plan = append(plan, replayEntry{uint32(a.ID), "D_KEYEXPR", func() error {
 				return s.DeclareAliasOn(rt, a)
 			}})
 		})
 	}
-	s.ForEachSubscriber(func(id uint32, ke keyexpr.KeyExpr) {
+	s.forEachSubscriber(func(id uint32, ke keyexpr.KeyExpr) {
 		add(id, "D_SUBSCRIBER", declareSubscriberMsg(id, ke))
 	})
-	s.ForEachQueryable(func(id uint32, ke keyexpr.KeyExpr, complete bool) {
+	s.forEachQueryable(func(id uint32, ke keyexpr.KeyExpr, complete bool) {
 		add(id, "D_QUERYABLE", declareQueryableMsg(id, ke, complete))
 	})
 	toks := s.regTokens()

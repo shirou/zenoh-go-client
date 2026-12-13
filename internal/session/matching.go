@@ -113,6 +113,10 @@ func (s *Session) regMatching() *matchingRegistry {
 // caller has already (or will shortly) send. The entry starts empty
 // (matchCount=0, initialDone=false) so the first delivery — at
 // DeclareFinal time — reflects the snapshot the router returns.
+//
+// ReplayTo also reads these entries to re-emit each publisher and
+// querier INTEREST on a fresh link, so every outstanding INTEREST needs
+// an entry here, whether or not a matching listener is attached.
 func (s *Session) RegisterMatching(interestID uint32, ke keyexpr.KeyExpr, kind MatchingKind) {
 	reg := s.regMatching()
 	reg.mu.Lock()

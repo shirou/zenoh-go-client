@@ -102,11 +102,11 @@ func (s *Session) UnregisterSubscriber(id uint32) {
 	reg.mu.Unlock()
 }
 
-// ForEachSubscriber invokes fn for every registered subscriber. fn MUST
+// forEachSubscriber invokes fn for every registered subscriber. fn MUST
 // NOT call RegisterSubscriber / UnregisterSubscriber on this session — the
-// registry RLock is held. Used by the reconnect orchestrator to replay
-// D_SUBSCRIBER messages on a fresh Runtime.
-func (s *Session) ForEachSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
+// registry RLock is held. Used by the replay to re-emit D_SUBSCRIBER on a
+// fresh link.
+func (s *Session) forEachSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
 	reg := s.regSubscribers()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()

@@ -71,8 +71,9 @@ type declaredSubscriber struct {
 }
 
 type declaredQueryable struct {
-	id  uint32
-	key string
+	id       uint32
+	key      string
+	complete bool // QueryableInfo Complete bit
 }
 
 type declaredToken struct {
@@ -358,7 +359,11 @@ func (m *mockRouter) processFrameBody(body []byte) {
 				case wire.IDDeclareSubscriber:
 					m.declared <- declaredSubscriber{id: body.EntityID, key: body.KeyExpr.Suffix}
 				case wire.IDDeclareQueryable:
-					m.declaredQ <- declaredQueryable{id: body.EntityID, key: body.KeyExpr.Suffix}
+					d := declaredQueryable{id: body.EntityID, key: body.KeyExpr.Suffix}
+					if ext := codec.FindExt(body.Extensions, wire.QueryableInfoExtID); ext != nil {
+						d.complete = ext.Z64&1 != 0
+					}
+					m.declaredQ <- d
 				case wire.IDDeclareToken:
 					m.declaredT <- declaredToken{id: body.EntityID, key: body.KeyExpr.Suffix}
 				}
@@ -1046,10 +1051,39 @@ func TestReconnectReplaysEntities(t *testing.T) {
 	}
 	defer tok.Drop()
 
+	// Publishers, queriers and liveliness subscribers own an INTEREST
+	// that the replay must re-emit with its original filter and mode.
+	pubKE, _ := NewKeyExpr("demo/pub")
+	pub, err := sess.DeclarePublisher(pubKE, nil)
+	if err != nil {
+		t.Fatalf("DeclarePublisher: %v", err)
+	}
+	defer pub.Drop()
+	qrKE, _ := NewKeyExpr("demo/querier/**")
+	qr, err := sess.DeclareQuerier(qrKE, nil)
+	if err != nil {
+		t.Fatalf("DeclareQuerier: %v", err)
+	}
+	defer qr.Drop()
+	lsKE, _ := NewKeyExpr("demo/alive/**")
+	ls, err := sess.Liveliness().DeclareSubscriber(lsKE, Closure[Sample]{Call: func(Sample) {}},
+		&LivelinessSubscriberOptions{History: true})
+	if err != nil {
+		t.Fatalf("Liveliness().DeclareSubscriber: %v", err)
+	}
+	defer ls.Drop()
+	lfKE, _ := NewKeyExpr("demo/alive-future/**")
+	lf, err := sess.Liveliness().DeclareSubscriber(lfKE, Closure[Sample]{Call: func(Sample) {}}, nil)
+	if err != nil {
+		t.Fatalf("Liveliness().DeclareSubscriber: %v", err)
+	}
+	defer lf.Drop()
+
 	// Drain initial declarations from the first connection.
 	gotSubID := drainSubscriberDeclare(t, router, "demo/sub/**")
-	gotQblID := drainQueryableDeclare(t, router, "demo/qbl/**")
+	gotQbl := drainCompleteQueryableDeclare(t, router, "demo/qbl/**")
 	gotTokID := drainTokenDeclare(t, router, "demo/token")
+	interests := drainEntityInterests(t, router)
 
 	// Drop the current link from the router side.
 	router.currentConn().Close()
@@ -1057,14 +1091,20 @@ func TestReconnectReplaysEntities(t *testing.T) {
 	// Reconnect orchestrator should redial and replay entities on the
 	// freshly accepted connection. Assert we see the same IDs again.
 	gotSubID2 := drainSubscriberDeclare(t, router, "demo/sub/**")
-	gotQblID2 := drainQueryableDeclare(t, router, "demo/qbl/**")
+	gotQbl2 := drainCompleteQueryableDeclare(t, router, "demo/qbl/**")
 	gotTokID2 := drainTokenDeclare(t, router, "demo/token")
+	interests2 := drainEntityInterests(t, router)
 
+	for key, want := range interests {
+		if got := interests2[key]; got != want {
+			t.Errorf("INTEREST %s after reconnect = %+v, want %+v", key, got, want)
+		}
+	}
 	if gotSubID != gotSubID2 {
 		t.Errorf("sub id changed across reconnect: %d → %d", gotSubID, gotSubID2)
 	}
-	if gotQblID != gotQblID2 {
-		t.Errorf("qbl id changed across reconnect: %d → %d", gotQblID, gotQblID2)
+	if gotQbl != gotQbl2 {
+		t.Errorf("D_QUERYABLE changed across reconnect: %+v → %+v", gotQbl, gotQbl2)
 	}
 	if gotTokID != gotTokID2 {
 		t.Errorf("tok id changed across reconnect: %d → %d", gotTokID, gotTokID2)
@@ -1083,6 +1123,60 @@ func TestReconnectReplaysEntities(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("subscriber did not receive post-reconnect PUSH within 3s")
 	}
+}
+
+// drainCompleteQueryableDeclare reads one D_QUERYABLE for wantKey and
+// checks it carries the Complete bit TestReconnectReplaysEntities asked
+// for.
+func drainCompleteQueryableDeclare(t *testing.T, router *mockRouter, wantKey string) declaredQueryable {
+	t.Helper()
+	select {
+	case d := <-router.declaredQ:
+		if d.key != wantKey || !d.complete {
+			t.Errorf("D_QUERYABLE = %+v, want key %q with Complete set", d, wantKey)
+		}
+		return d
+	case <-time.After(3 * time.Second):
+		t.Fatalf("D_QUERYABLE %q not observed within 3s", wantKey)
+	}
+	return declaredQueryable{}
+}
+
+// drainEntityInterests reads the INTERESTs of the publisher, querier and
+// liveliness subscribers TestReconnectReplaysEntities declares, keyed by
+// key expression, and checks each carries the filter and mode its entity
+// needs. The replay sends them in registry order, so they are matched by
+// key, not by position.
+func drainEntityInterests(t *testing.T, router *mockRouter) map[string]observedInterest {
+	t.Helper()
+	want := map[string]struct {
+		mode   wire.InterestMode
+		filter wire.InterestFilter
+	}{
+		"demo/pub":             {wire.InterestModeCurrentFuture, wire.InterestFilter{KeyExprs: true, Subscribers: true}},
+		"demo/querier/**":      {wire.InterestModeCurrentFuture, wire.InterestFilter{Queryables: true}},
+		"demo/alive/**":        {wire.InterestModeCurrentFuture, wire.InterestFilter{KeyExprs: true, Tokens: true}},
+		"demo/alive-future/**": {wire.InterestModeFuture, wire.InterestFilter{KeyExprs: true, Tokens: true}},
+	}
+	got := map[string]observedInterest{}
+	deadline := time.After(3 * time.Second)
+	for len(got) < len(want) {
+		select {
+		case obs := <-router.interests:
+			w, ok := want[obs.key]
+			if _, dup := got[obs.key]; !ok || dup || obs.final {
+				t.Fatalf("unexpected INTEREST %+v", obs)
+			}
+			if obs.mode != w.mode || obs.filter != w.filter {
+				t.Errorf("INTEREST %s: mode=%v filter=%+v, want mode=%v filter=%+v",
+					obs.key, obs.mode, obs.filter, w.mode, w.filter)
+			}
+			got[obs.key] = obs
+		case <-deadline:
+			t.Fatalf("saw INTERESTs %v within 3s, want all of %v", got, want)
+		}
+	}
+	return got
 }
 
 func drainSubscriberDeclare(t *testing.T, router *mockRouter, wantKey string) uint32 {

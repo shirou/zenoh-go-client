@@ -76,9 +76,9 @@ func (s *Session) RegisterQueryable(id uint32, ke keyexpr.KeyExpr, deliver Query
 	reg.mu.Unlock()
 }
 
-// ForEachQueryable invokes fn for every registered queryable. See
-// ForEachSubscriber for lock-holding semantics.
-func (s *Session) ForEachQueryable(fn func(id uint32, ke keyexpr.KeyExpr, complete bool)) {
+// forEachQueryable invokes fn for every registered queryable. See
+// forEachSubscriber for lock-holding semantics.
+func (s *Session) forEachQueryable(fn func(id uint32, ke keyexpr.KeyExpr, complete bool)) {
 	reg := s.regQueryables()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()

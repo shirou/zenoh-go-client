@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -221,7 +220,11 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 
 	// Build and send REQUEST.
 	body := &wire.QueryBody{}
-	var exts []codec.Extension
+	req := &wire.Request{
+		RequestID: reqID,
+		KeyExpr:   keyExpr.toWire(),
+		Body:      body,
+	}
 	var optTimeout time.Duration
 	if opts != nil {
 		if opts.HasConsolidation {
@@ -230,10 +233,10 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 		}
 		body.Parameters = opts.Parameters
 		if opts.HasTarget {
-			exts = append(exts, wire.QueryTargetExt(wire.QueryTarget(opts.Target)))
+			req.Extensions = append(req.Extensions, wire.QueryTargetExt(wire.QueryTarget(opts.Target)))
 		}
 		if opts.Budget > 0 {
-			exts = append(exts, wire.BudgetExt(opts.Budget))
+			req.Extensions = append(req.Extensions, wire.BudgetExt(opts.Budget))
 		}
 		if opts.HasAttachment {
 			body.SetAttachment(opts.Attachment.unsafeBytes())
@@ -256,14 +259,8 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 			// race at the same nominal deadline and goroutine-wake jitter
 			// on busy hosts can let the router's ERR slip into the reply
 			// stream before our local cancel closes it.
-			exts = append(exts, wire.TimeoutExt(uint64(ms)+uint64(getTimeoutWireGrace.Milliseconds())))
+			req.Extensions = append(req.Extensions, wire.TimeoutExt(uint64(ms)+uint64(getTimeoutWireGrace.Milliseconds())))
 		}
-	}
-	req := &wire.Request{
-		RequestID:  reqID,
-		KeyExpr:    keyExpr.toWire(),
-		Extensions: exts,
-		Body:       body,
 	}
 	var sendErr error
 	if opts != nil && opts.alias != nil {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -106,7 +105,7 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	// on default values to match zenoh-rust's wire.
 	if prio != wire.QoSPriorityDefault || reliable || express {
 		q := wire.QoS{Priority: prio, DontDrop: reliable, Express: express}
-		push.Extensions = []codec.Extension{codec.NewZ64Ext(wire.ExtIDQoS, false, q.EncodeZ64())}
+		push.Extensions = append(push.Extensions, q.Ext())
 	}
 	// Local self-delivery, matching rust's default Locality::Any: the
 	// source session dispatches to its own matching subscribers before
@@ -154,24 +153,24 @@ func mapSendErr(err error) error {
 }
 
 // enqueueControl emits a control-plane message to every transport.
-func (s *Session) enqueueControl(msg codec.Encoder) error {
+func (s *Session) enqueueControl(msg session.Message) error {
 	return mapSendErr(s.inner.SendControl(msg))
 }
 
 // enqueueControlOn emits a control-plane message to one replay target.
-func (s *Session) enqueueControlOn(target session.EntityReplayTarget, msg codec.Encoder) error {
+func (s *Session) enqueueControlOn(target session.EntityReplayTarget, msg session.Message) error {
 	return mapSendErr(s.inner.SendControlTo(target, msg))
 }
 
 // enqueueNetwork sends msg to every transport.
-func (s *Session) enqueueNetwork(ctx context.Context, msg codec.Encoder, prio wire.QoSPriority, reliable, express bool) error {
+func (s *Session) enqueueNetwork(ctx context.Context, msg session.Message, prio wire.QoSPriority, reliable, express bool) error {
 	return mapSendErr(s.inner.Broadcast(ctx, msg, nil, nil, prio, reliable, express))
 }
 
 // enqueueNetworkAliased is enqueueNetwork for a message that can also
 // name its key by alias: aliasedMsg goes to the unicast links that have
 // alias, msg everywhere else.
-func (s *Session) enqueueNetworkAliased(ctx context.Context, msg, aliasedMsg codec.Encoder, alias *session.LocalAlias, prio wire.QoSPriority, reliable, express bool) error {
+func (s *Session) enqueueNetworkAliased(ctx context.Context, msg, aliasedMsg session.Message, alias *session.LocalAlias, prio wire.QoSPriority, reliable, express bool) error {
 	return mapSendErr(s.inner.Broadcast(ctx, msg, aliasedMsg, alias, prio, reliable, express))
 }
 

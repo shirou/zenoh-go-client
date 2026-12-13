@@ -3,17 +3,14 @@ package zenoh
 import (
 	"context"
 	"fmt"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
 	intkeyexpr "github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/session/handshake"
-	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -201,7 +198,7 @@ func (s *Session) Close() error {
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	s.broadcastFarewellClose()
+	s.inner.BroadcastFarewellClose()
 	// Signal the inner session to stop reconnecting and shut every
 	// runtime down; per-mode supervisor then joins everything.
 	_ = s.inner.Close()
@@ -481,44 +478,6 @@ func (s *Session) replayToTarget(target session.EntityReplayTarget) error {
 		return ErrSessionNotReady
 	}
 	return s.inner.ReplayTo(target)
-}
-
-// broadcastFarewellClose enqueues a best-effort CLOSE frame to every
-// live Runtime. The orchestrator never closes OutQ (shutdown is
-// signalled solely through LinkClosed), so the sends below cannot panic
-// on send-to-closed; the recover in farewellTo stays as a narrow safety
-// net in case a future regression reintroduces the close.
-func (s *Session) broadcastFarewellClose() {
-	for _, rt := range s.inner.SnapshotRuntimes() {
-		s.farewellTo(rt)
-	}
-}
-
-func (s *Session) farewellTo(rt *session.Runtime) {
-	defer func() {
-		if r := recover(); r != nil {
-			if _, ok := r.(runtime.Error); !ok {
-				panic(r)
-			}
-		}
-	}()
-	if rt == nil {
-		return
-	}
-	select {
-	case <-rt.LinkClosed:
-		return
-	default:
-	}
-	closeBytes, err := codec.EncodeToBytes(&wire.Close{Session: true, Reason: wire.CloseReasonGeneric})
-	if err != nil {
-		return
-	}
-	select {
-	case rt.OutQ <- transport.OutboundItem{RawBatch: closeBytes}:
-	case <-rt.LinkClosed:
-	default:
-	}
 }
 
 // snapshotRuntime returns the currently-live Runtime or nil if there is

@@ -19,6 +19,10 @@ var (
 	ErrConnectionLost = errors.New("session: connection lost")
 )
 
+// Message is a network-layer wire message (PUSH, REQUEST, RESPONSE,
+// DECLARE, INTEREST) handed to the send paths.
+type Message = codec.Encoder
+
 // AddMulticastRuntime registers rt so the outbound fan-out reaches it.
 func (s *Session) AddMulticastRuntime(rt *MulticastRuntime) {
 	s.multicastMu.Lock()
@@ -57,14 +61,14 @@ func (s *Session) CloseMulticastRuntimes() {
 // It always uses a background context because declare / tear-down /
 // INTEREST sends must not be abandoned mid-wire; cancellation is via
 // Session.Close (propagated through LinkClosed).
-func (s *Session) SendControl(msg codec.Encoder) error {
+func (s *Session) SendControl(msg Message) error {
 	return s.Broadcast(context.Background(), msg, nil, nil, wire.QoSPriorityControl, true, false)
 }
 
 // SendControlTo is SendControl for a single replay target: the reconnect
 // replay path and the multicast new-peer catch-up use it so only the
 // fresh link or peer receives the catch-up declarations.
-func (s *Session) SendControlTo(target EntityReplayTarget, msg codec.Encoder) error {
+func (s *Session) SendControlTo(target EntityReplayTarget, msg Message) error {
 	return s.SendTo(target, msg, wire.QoSPriorityControl, true, false)
 }
 
@@ -87,7 +91,7 @@ func (s *Session) SendControlTo(target EntityReplayTarget, msg codec.Encoder) er
 // Multicast is best-effort: a full-OutQ drop is recorded against the
 // runtime's Dropped() counter and surfaces as a missed delivery, but is
 // never counted as delivered and never causes an error on its own.
-func (s *Session) Broadcast(ctx context.Context, msg, aliasedMsg codec.Encoder, alias *LocalAlias, prio wire.QoSPriority, reliable, express bool) error {
+func (s *Session) Broadcast(ctx context.Context, msg, aliasedMsg Message, alias *LocalAlias, prio wire.QoSPriority, reliable, express bool) error {
 	unicastRuntimes := s.SnapshotRuntimes()
 	multicastRuntimes := s.SnapshotMulticastRuntimes()
 	if len(unicastRuntimes) == 0 && len(multicastRuntimes) == 0 {
@@ -204,7 +208,7 @@ func multicastFullyOverlapsUnicast(mrt *MulticastRuntime, unicastPeers map[strin
 // SendTo sends msg to a single replay target. Returns ErrConnectionLost
 // when the target's queue refused the item (link drop, or a full
 // multicast OutQ).
-func (s *Session) SendTo(target EntityReplayTarget, msg codec.Encoder, prio wire.QoSPriority, reliable, express bool) error {
+func (s *Session) SendTo(target EntityReplayTarget, msg Message, prio wire.QoSPriority, reliable, express bool) error {
 	if target == nil {
 		return ErrNoTransport
 	}
@@ -252,5 +256,43 @@ func deliverEncoded(ctx context.Context, rt *Runtime, encoded []byte, prio wire.
 		return ErrConnectionLost
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// BroadcastFarewellClose enqueues a best-effort CLOSE to every live
+// unicast Runtime, so a graceful Close tells each peer why the link goes
+// away. Runtimes whose link already closed, or whose queue is full, are
+// skipped.
+func (s *Session) BroadcastFarewellClose() {
+	closeBytes, err := codec.EncodeToBytes(&wire.Close{Session: true, Reason: wire.CloseReasonGeneric})
+	if err != nil {
+		return
+	}
+	for _, rt := range s.SnapshotRuntimes() {
+		farewellTo(rt, closeBytes)
+	}
+}
+
+// farewellTo enqueues closeBytes on rt without blocking. The orchestrator
+// never closes OutQ (shutdown is signalled solely through LinkClosed), so
+// the send cannot panic on send-to-closed; the recover stays as a narrow
+// safety net in case a future regression reintroduces the close.
+func farewellTo(rt *Runtime, closeBytes []byte) {
+	defer func() {
+		if r := recover(); r != nil {
+			if _, ok := r.(goruntime.Error); !ok {
+				panic(r)
+			}
+		}
+	}()
+	select {
+	case <-rt.LinkClosed:
+		return
+	default:
+	}
+	select {
+	case rt.OutQ <- transport.OutboundItem{RawBatch: closeBytes}:
+	case <-rt.LinkClosed:
+	default:
 	}
 }

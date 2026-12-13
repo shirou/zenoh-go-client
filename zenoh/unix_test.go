@@ -99,7 +99,7 @@ func TestScoutedDialSkipsUnixLocator(t *testing.T) {
 	}
 	defer dialer.Close()
 
-	dialer.dialDiscoveredPeer(scout.Hello{
+	dialer.orch.DialDiscoveredPeer(scout.Hello{
 		WhatAmI:  wire.WhatAmIPeer,
 		ZID:      local.ZId().ToWireID(),
 		Locators: []string{endpoint},

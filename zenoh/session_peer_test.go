@@ -363,14 +363,14 @@ func TestScoutedDialRejectsZIDMismatch(t *testing.T) {
 		ZID:      wire.ZenohID{Bytes: []byte{0x0e, 0x0e}},
 		Locators: []string{"tcp/" + addrB},
 	}
-	sA.dialDiscoveredPeer(stale)
+	sA.orch.DialDiscoveredPeer(stale)
 	if n := countRuntimes(sA); n != 0 {
 		t.Fatalf("stale HELLO installed %d runtime(s), want 0", n)
 	}
 
 	fresh := stale
 	fresh.ZID = sB.ZId().ToWireID()
-	sA.dialDiscoveredPeer(fresh)
+	sA.orch.DialDiscoveredPeer(fresh)
 	if !hasPeerZID(sA, sB.ZId()) {
 		t.Fatalf("HELLO with the listener's ZID did not connect")
 	}

@@ -1,4 +1,4 @@
-package zenoh
+package orchestrator
 
 import (
 	"bytes"
@@ -22,36 +22,36 @@ import (
 //
 // Endpoints are parse-validated up front so a malformed entry fails Open
 // immediately rather than feeding an infinite log-spam retry loop.
-func (s *Session) openPeer(ctx context.Context) error {
-	udpEndpoints, tcpEndpoints, err := splitMulticastEndpoints(s.cfg.Endpoints)
+func (o *Orchestrator) openPeer(ctx context.Context) error {
+	udpEndpoints, tcpEndpoints, err := splitMulticastEndpoints(o.cfg.Endpoints)
 	if err != nil {
 		return fmt.Errorf("connect endpoint: %w", err)
 	}
-	if err := validateEndpointsParse(s.cfg.ListenEndpoints); err != nil {
+	if err := validateEndpointsParse(o.cfg.ListenEndpoints); err != nil {
 		return fmt.Errorf("listen endpoint: %w", err)
 	}
 
-	for _, ep := range s.cfg.ListenEndpoints {
-		ln, err := s.bindListener(ctx, ep)
+	for _, ep := range o.cfg.ListenEndpoints {
+		ln, err := o.bindListener(ctx, ep)
 		if err != nil {
-			s.closeAllListeners()
+			o.closeAllListeners()
 			return fmt.Errorf("listen %q: %w", ep, err)
 		}
-		s.listenersMu.Lock()
-		s.listeners = append(s.listeners, ln)
-		s.listenersMu.Unlock()
-		s.peerWG.Go(func() { s.runAcceptLoop(ln) })
+		o.listenersMu.Lock()
+		o.listeners = append(o.listeners, ln)
+		o.listenersMu.Unlock()
+		o.peerWG.Go(func() { o.runAcceptLoop(ln) })
 	}
 	for _, ep := range tcpEndpoints {
-		s.peerWG.Go(func() { s.runOutboundLoop(ep) })
+		o.peerWG.Go(func() { o.runOutboundLoop(ep) })
 	}
 	for _, ep := range udpEndpoints {
-		if err := s.startMulticastEndpoint(ep); err != nil {
-			s.inner.Logger().Warn("multicast peer endpoint failed", "endpoint", ep, "err", err)
+		if err := o.startMulticastEndpoint(ep); err != nil {
+			o.inner.Logger().Warn("multicast peer endpoint failed", "endpoint", ep, "err", err)
 		}
 	}
-	if s.cfg.Scouting.MulticastMode != MulticastOff {
-		s.peerWG.Go(s.runScoutDiscovery)
+	if o.cfg.Scout != nil {
+		o.peerWG.Go(o.runScoutDiscovery)
 	}
 	return nil
 }
@@ -93,14 +93,14 @@ func validateEndpointsParse(eps []string) error {
 // path, so peers reachable only via this multicast group can exchange
 // PUSH and DECLARE traffic without a unicast peer or zenohd in the
 // middle.
-func (s *Session) startMulticastEndpoint(endpoint string) error {
+func (o *Orchestrator) startMulticastEndpoint(endpoint string) error {
 	loc, err := locator.Parse(endpoint)
 	if err != nil {
 		return fmt.Errorf("parse %q: %w", endpoint, err)
 	}
 	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{
 		Interface: nil,
-		TTL:       s.cfg.Scouting.MulticastTTL,
+		TTL:       o.cfg.MulticastTTL,
 		// LoopbackDisabled is intentionally left false. Setting
 		// IP_MULTICAST_LOOP=0 on Linux/WSL2 silently drops our outbound
 		// multicast for *every* listener including peers on other
@@ -120,34 +120,34 @@ func (s *Session) startMulticastEndpoint(endpoint string) error {
 	// externally" race that a captured-pointer pattern would have.
 	cfg := session.MulticastConfig{
 		Link:        lnk,
-		ZID:         s.zid.ToWireID(),
-		WhatAmI:     sessionModeToWire(s.cfg.Mode),
+		ZID:         o.cfg.ZID,
+		WhatAmI:     o.cfg.WhatAmI,
 		LeaseMillis: 10000,
 		BatchSize:   uint16(link.MulticastBatchSize),
-		QoS:         s.cfg.MulticastQoS,
-		Dispatch:    s.inner.MulticastDispatcher(),
-		Logger:      s.inner.Logger(),
+		QoS:         o.cfg.MulticastQoS,
+		Dispatch:    o.inner.MulticastDispatcher(),
+		Logger:      o.inner.Logger(),
 		OnPeerJoin: func(mrt *session.MulticastRuntime, _ *session.MulticastPeerEntry) {
 			// Off the JOIN reader goroutine: replay can do many
 			// enqueues, and we don't want to block JOIN processing.
-			s.peerWG.Go(func() {
-				if err := s.replayToTarget(mrt); err != nil {
-					s.inner.Logger().Debug("multicast: replay to new peer failed", "err", err)
+			o.peerWG.Go(func() {
+				if err := o.inner.ReplayTo(mrt); err != nil {
+					o.inner.Logger().Debug("multicast: replay to new peer failed", "err", err)
 				}
 			})
 		},
 	}
-	rt, err := s.inner.StartMulticastPeer(cfg)
+	rt, err := o.inner.StartMulticastPeer(cfg)
 	if err != nil {
 		_ = lnk.Close()
 		return err
 	}
-	s.inner.AddMulticastRuntime(rt)
+	o.inner.AddMulticastRuntime(rt)
 	// When the user closes the session, master ctx → cancel → runtime
 	// observes via its own ctx. Tie that here so peerWG.Wait blocks until
 	// the runtime exits.
-	closeCtx := s.userCloseCtx()
-	s.peerWG.Go(func() {
+	closeCtx := o.userCloseCtx()
+	o.peerWG.Go(func() {
 		<-closeCtx.Done()
 		_ = rt.Close()
 	})
@@ -155,55 +155,39 @@ func (s *Session) startMulticastEndpoint(endpoint string) error {
 }
 
 // runScoutDiscovery runs scout.Run in the background, auto-dialling
-// peers whose WhatAmI matches AutoconnectMask. The mask defaults to
-// WhatDefault (router|peer) when unset.
-func (s *Session) runScoutDiscovery() {
-	mask := s.cfg.AutoconnectMask
-	if mask == 0 {
-		mask = WhatDefault
+// peers whose WhatAmI matches AutoconnectMask.
+func (o *Orchestrator) runScoutDiscovery() {
+	closeCtx := o.userCloseCtx()
+	if err := scout.Run(closeCtx, *o.cfg.Scout, o.onHello); err != nil && !errors.Is(err, context.Canceled) {
+		o.inner.Logger().Debug("scout discovery exited", "err", err)
 	}
-	opts, err := buildScoutOptions(s.cfg, &ScoutOptions{What: mask})
-	if err != nil {
-		s.inner.Logger().Warn("scout setup failed", "err", err)
+}
+
+// onHello is the deliver callback for scout.Run. It filters the reply
+// against AutoconnectMask, skips peers we already have a Runtime for,
+// and triggers a one-shot dial to each candidate locator.
+func (o *Orchestrator) onHello(h scout.Hello) {
+	if (1<<h.WhatAmI)&o.cfg.AutoconnectMask == 0 {
 		return
 	}
-	// Disable the implicit timeout — peer-mode scouting runs until Close.
-	opts.Timeout = -1
-	opts.ZID = s.zid.ToWireID()
-	closeCtx := s.userCloseCtx()
-	if err := scout.Run(closeCtx, opts, s.onHello(mask)); err != nil && !errors.Is(err, context.Canceled) {
-		s.inner.Logger().Debug("scout discovery exited", "err", err)
+	// Skip self and any peer we already have an established runtime for.
+	if bytes.Equal(h.ZID.Bytes, o.cfg.ZID.Bytes) {
+		return
 	}
+	if o.inner.RuntimeFor(h.ZID.Bytes) != nil {
+		return
+	}
+	o.peerWG.Go(func() { o.DialDiscoveredPeer(h) })
 }
 
-// onHello returns the deliver callback for scout.Run. It filters the
-// reply against AutoconnectMask, skips peers we already have a Runtime
-// for, and triggers a one-shot dial to each candidate locator.
-func (s *Session) onHello(mask What) func(scout.Hello) {
-	return func(h scout.Hello) {
-		if What(1<<h.WhatAmI)&mask == 0 {
-			return
-		}
-		// Skip self and any peer we already have an established runtime for.
-		myZID := s.zid.ToWireID().Bytes
-		if bytes.Equal(h.ZID.Bytes, myZID) {
-			return
-		}
-		if s.inner.RuntimeFor(h.ZID.Bytes) != nil {
-			return
-		}
-		s.peerWG.Go(func() { s.dialDiscoveredPeer(h) })
-	}
-}
-
-// dialDiscoveredPeer tries each advertised locator in order, stopping on
+// DialDiscoveredPeer tries each advertised locator in order, stopping on
 // the first successful handshake. Failures are logged at Debug since
 // scouting can produce noisy "down peer" results.
 //
 // Unix socket locators are skipped: a HELLO can come from another host,
 // and its socket path would name a file on this one.
-func (s *Session) dialDiscoveredPeer(h scout.Hello) {
-	closeCtx := s.userCloseCtx()
+func (o *Orchestrator) DialDiscoveredPeer(h scout.Hello) {
+	closeCtx := o.userCloseCtx()
 	for _, ep := range h.Locators {
 		select {
 		case <-closeCtx.Done():
@@ -215,29 +199,29 @@ func (s *Session) dialDiscoveredPeer(h scout.Hello) {
 		}
 		// Bail out if a parallel direction (incoming connection or another
 		// HELLO) already established the runtime.
-		if s.inner.RuntimeFor(h.ZID.Bytes) != nil {
+		if o.inner.RuntimeFor(h.ZID.Bytes) != nil {
 			return
 		}
-		ctx, cancel := s.dialContext(time.Duration(s.backoff.MaxMs) * time.Millisecond)
-		_, err := s.dialOneAndRun(ctx, ep, h.ZID)
+		ctx, cancel := o.dialContext(o.dialWindow())
+		_, err := o.dialOneAndRun(ctx, ep, h.ZID)
 		cancel()
 		if err == nil {
 			return
 		}
-		s.inner.Logger().Debug("scout-driven dial failed", "endpoint", ep, "err", err)
+		o.inner.Logger().Debug("scout-driven dial failed", "endpoint", ep, "err", err)
 	}
 }
 
 // runPeerSupervisor waits for every spawned goroutine to exit and closes
-// s.done. Mirrors runReconnectLoop's role of fronting Close().
-func (s *Session) runPeerSupervisor() {
-	defer close(s.done)
-	s.peerWG.Wait()
+// o.done. Mirrors runReconnectLoop's role of fronting Close().
+func (o *Orchestrator) runPeerSupervisor() {
+	defer close(o.done)
+	o.peerWG.Wait()
 }
 
 // bindListener resolves an endpoint string into a link.Listener.
 // Errors out with a clear message if the scheme has no listener factory.
-func (s *Session) bindListener(ctx context.Context, endpoint string) (link.Listener, error) {
+func (o *Orchestrator) bindListener(ctx context.Context, endpoint string) (link.Listener, error) {
 	loc, err := locator.Parse(endpoint)
 	if err != nil {
 		return nil, err
@@ -246,15 +230,15 @@ func (s *Session) bindListener(ctx context.Context, endpoint string) (link.Liste
 	if factory == nil {
 		return nil, fmt.Errorf("no listener factory for scheme %q", loc.Scheme)
 	}
-	return factory.Listen(ctx, loc, s.linkCfg)
+	return factory.Listen(ctx, loc, o.cfg.Link)
 }
 
 // runAcceptLoop accepts incoming connections until the listener closes
 // or the user closes the session. Each successful accept is handed off
 // to a goroutine that runs the responder handshake.
-func (s *Session) runAcceptLoop(ln link.Listener) {
-	logger := s.inner.Logger()
-	closeCtx := s.userCloseCtx()
+func (o *Orchestrator) runAcceptLoop(ln link.Listener) {
+	logger := o.inner.Logger()
+	closeCtx := o.userCloseCtx()
 	for {
 		lnk, err := ln.Accept(closeCtx)
 		if err != nil {
@@ -270,61 +254,61 @@ func (s *Session) runAcceptLoop(ln link.Listener) {
 			}
 			continue
 		}
-		s.peerWG.Go(func() { s.handleAccepted(lnk) })
+		o.peerWG.Go(func() { o.handleAccepted(lnk) })
 	}
 }
 
 // handleAccepted runs the responder handshake on link and installs the
 // resulting Runtime. On any failure the link is closed and we return so
 // the accept loop can take the next one.
-func (s *Session) handleAccepted(lnk link.Link) {
+func (o *Orchestrator) handleAccepted(lnk link.Link) {
 	cfg := handshake.DefaultAcceptConfig()
-	cfg.ZID = s.zid.ToWireID()
-	cfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
-	cfg.UsrPwd = s.usrpwd
-	cfg.EnableCompression = s.cfg.Compression
-	if err := s.inner.BeginHandshake(); err != nil {
+	cfg.ZID = o.cfg.ZID
+	cfg.WhatAmI = o.cfg.WhatAmI
+	cfg.UsrPwd = o.cfg.UsrPwd
+	cfg.EnableCompression = o.cfg.Compression
+	if err := o.inner.BeginHandshake(); err != nil {
 		_ = lnk.Close()
 		return
 	}
 	// Without a bound, a client that connects and never sends INIT SYN
 	// would keep this goroutine (and therefore Close, which waits for
 	// peerWG) blocked indefinitely.
-	ctx, cancel := s.dialContext(handshakeTimeout)
+	ctx, cancel := o.dialContext(handshakeTimeout)
 	result, err := handshake.DoResponder(ctx, lnk, cfg)
 	cancel()
 	if err != nil {
 		// A refused login is worth an operator's attention; other
 		// handshake failures are routine noise from probes and restarts.
 		if errors.Is(err, handshake.ErrAuthRejected) || errors.Is(err, handshake.ErrAuthMissing) {
-			s.inner.Logger().Warn("refused incoming session: user/password authentication failed", "err", err)
+			o.inner.Logger().Warn("refused incoming session: user/password authentication failed", "err", err)
 		} else {
-			s.inner.Logger().Debug("responder handshake failed", "err", err)
+			o.inner.Logger().Debug("responder handshake failed", "err", err)
 		}
 		_ = lnk.Close()
 		return
 	}
-	s.startRuntimeForPeer(lnk, result, false)
+	o.startRuntimeForPeer(lnk, result, false)
 }
 
 // runOutboundLoop continuously dials endpoint, runs the initiator
 // handshake, and installs the resulting Runtime. On link drop or any
 // transient error it backs off and retries until the user closes the
 // session.
-func (s *Session) runOutboundLoop(endpoint string) {
-	closeCtx := s.userCloseCtx()
-	b := session.NewBackoff(s.backoff)
+func (o *Orchestrator) runOutboundLoop(endpoint string) {
+	closeCtx := o.userCloseCtx()
+	b := session.NewBackoff(o.cfg.Reconnect)
 	for {
 		select {
 		case <-closeCtx.Done():
 			return
 		default:
 		}
-		attemptCtx, cancel := s.dialContext(time.Duration(s.backoff.MaxMs) * time.Millisecond)
-		rt, err := s.dialOneAndRun(attemptCtx, endpoint, wire.ZenohID{})
+		attemptCtx, cancel := o.dialContext(o.dialWindow())
+		rt, err := o.dialOneAndRun(attemptCtx, endpoint, wire.ZenohID{})
 		cancel()
 		if err != nil {
-			s.inner.Logger().Debug("outbound dial failed", "endpoint", endpoint, "err", err)
+			o.inner.Logger().Debug("outbound dial failed", "endpoint", endpoint, "err", err)
 			wait := b.Next()
 			select {
 			case <-time.After(wait):
@@ -333,7 +317,7 @@ func (s *Session) runOutboundLoop(endpoint string) {
 				return
 			}
 		}
-		b = session.NewBackoff(s.backoff) // reset backoff after success
+		b = session.NewBackoff(o.cfg.Reconnect) // reset backoff after success
 		// Wait until the runtime tears down, then loop and re-dial. The
 		// teardown watcher spawned in startRuntimeForPeer owns the actual
 		// uninstallRuntime call; this loop only observes Done() to know
@@ -350,27 +334,27 @@ func (s *Session) runOutboundLoop(endpoint string) {
 // dialOneAndRun dials a single endpoint, runs the initiator handshake,
 // and installs the runtime via the tiebreak-aware path. ctx bounds the
 // dial only; the handshake gets its own budget (see runInitiatorHandshake).
-func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZID wire.ZenohID) (*session.Runtime, error) {
-	lnk, err := link.DialOne(ctx, endpoint, s.linkConfig(true))
+func (o *Orchestrator) dialOneAndRun(ctx context.Context, endpoint string, expectedZID wire.ZenohID) (*session.Runtime, error) {
+	lnk, err := link.DialOne(ctx, endpoint, o.linkConfig(true))
 	if err != nil {
 		return nil, err
 	}
-	if err := s.inner.BeginHandshake(); err != nil {
+	if err := o.inner.BeginHandshake(); err != nil {
 		_ = lnk.Close()
 		return nil, err
 	}
 	hcfg := handshake.DefaultConfig()
-	hcfg.ZID = s.zid.ToWireID()
-	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
+	hcfg.ZID = o.cfg.ZID
+	hcfg.WhatAmI = o.cfg.WhatAmI
 	hcfg.ExpectedZID = expectedZID
-	hcfg.UsrPwd = s.usrpwd
-	hcfg.EnableCompression = s.cfg.Compression
-	result, err := s.runInitiatorHandshake(ctx, true, lnk, hcfg)
+	hcfg.UsrPwd = o.cfg.UsrPwd
+	hcfg.EnableCompression = o.cfg.Compression
+	result, err := o.runInitiatorHandshake(ctx, true, lnk, hcfg)
 	if err != nil {
 		_ = lnk.Close()
 		return nil, fmt.Errorf("handshake: %w", err)
 	}
-	rt, err := s.startRuntimeForPeer(lnk, result, true)
+	rt, err := o.startRuntimeForPeer(lnk, result, true)
 	if err != nil {
 		return nil, err
 	}
@@ -385,18 +369,18 @@ func (s *Session) dialOneAndRun(ctx context.Context, endpoint string, expectedZI
 // it. The tiebreak rule keeps the link whose initiator has the
 // lexicographically-smaller ZID — both sides reach the same decision
 // because each evaluates the same predicate on the same pair.
-func (s *Session) startRuntimeForPeer(lnk link.Link, result *handshake.Result, isInitiator bool) (*session.Runtime, error) {
-	myZID := s.zid.ToWireID().Bytes
+func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Result, isInitiator bool) (*session.Runtime, error) {
+	myZID := o.cfg.ZID.Bytes
 	peerZID := result.PeerZID.Bytes
 
 	// Serialise the canonical-link decision so two concurrent handshakes
 	// for the same peer cannot both observe an empty registry and both
 	// register. The lock spans Run as well so the loser's link is closed
 	// before any rt.Done observer can register an unregister.
-	s.peerInstallMu.Lock()
-	defer s.peerInstallMu.Unlock()
+	o.peerInstallMu.Lock()
+	defer o.peerInstallMu.Unlock()
 
-	if existing := s.inner.RuntimeFor(peerZID); existing != nil {
+	if existing := o.inner.RuntimeFor(peerZID); existing != nil {
 		newCanonical := isCanonicalLink(myZID, peerZID, isInitiator)
 		if !newCanonical {
 			// Existing wins. Close our link without ever spinning up a
@@ -411,29 +395,29 @@ func (s *Session) startRuntimeForPeer(lnk link.Link, result *handshake.Result, i
 		existing.Shutdown()
 	}
 
-	rt, err := s.inner.Run(session.RunConfig{
+	rt, err := o.inner.Run(session.RunConfig{
 		Link:     lnk,
 		Result:   result,
-		Dispatch: s.inner.NetworkDispatcherForPeer(result.PeerZID),
+		Dispatch: o.inner.NetworkDispatcherForPeer(result.PeerZID),
 	})
 	if err != nil {
 		_ = lnk.Close()
 		return nil, fmt.Errorf("run: %w", err)
 	}
 
-	s.inner.RegisterRuntime(peerZID, rt)
-	s.curRuntime.Store(rt)
-	if err := s.replayToTarget(rt); err != nil {
-		s.inner.Logger().Warn("peer-mode replay failed", "err", err)
+	o.inner.RegisterRuntime(peerZID, rt)
+	o.curRuntime.Store(rt)
+	if err := o.inner.ReplayTo(rt); err != nil {
+		o.inner.Logger().Warn("peer-mode replay failed", "err", err)
 	}
 	// Watch for runtime teardown so accepted / scout-triggered runtimes
 	// (which have no surrounding loop to call uninstallRuntime) leave
 	// the registry when their Link drops. The outbound dial loop also
 	// relies on this; it observes rt.Done() separately to know when to
 	// re-dial, but the unregister itself is owned here.
-	s.peerWG.Go(func() {
+	o.peerWG.Go(func() {
 		<-rt.Done()
-		s.uninstallRuntime(rt)
+		o.uninstallRuntime(rt)
 	})
 	return rt, nil
 }

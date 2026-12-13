@@ -3,14 +3,14 @@ package zenoh
 import (
 	"context"
 	"fmt"
-	"sync"
+	"log/slog"
 	"sync/atomic"
 	"time"
 
 	intkeyexpr "github.com/shirou/zenoh-go-client/internal/keyexpr"
-	"github.com/shirou/zenoh-go-client/internal/link"
+	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/session"
-	"github.com/shirou/zenoh-go-client/internal/session/handshake"
+	"github.com/shirou/zenoh-go-client/internal/session/orchestrator"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -37,44 +37,11 @@ func sessionModeToWire(m SessionMode) wire.WhatAmI {
 // the fresh link. Outbound calls made during the gap return
 // ErrSessionNotReady rather than blocking.
 type Session struct {
-	cfg     Config
-	backoff session.ReconnectConfig
-	// linkCfg is the transport configuration built from cfg at Open
-	// (certificates already loaded) and handed to every dial and listen.
-	linkCfg link.LinkConfig
-	// usrpwd authenticates handshakes; nil when it is off.
-	usrpwd *handshake.UsrPwd
+	cfg    Config
 	inner  *session.Session
+	orch   *orchestrator.Orchestrator
 	zid    Id
 	closed atomic.Bool
-	done   chan struct{} // closed when reconnect goroutine has exited
-
-	// curRuntime is the reconnect orchestrator's view of the live client
-	// runtime, swapped atomically so the hot path stays lock-free. The
-	// inner session.runtimes registry is the authoritative multi-Runtime
-	// store for peer mode; in client mode this pointer mirrors the
-	// singleton entry of that map.
-	curRuntime atomic.Pointer[session.Runtime]
-
-	// userCtx is a context derived from UserCloseCh, lazily built and
-	// cached. Used by dialContext to cancel in-flight dials and
-	// handshakes on Close.
-	userCtxOnce sync.Once
-	userCtx     context.Context
-
-	// peerWG tracks per-endpoint dial loops + accept loops + per-runtime
-	// watcher goroutines spawned in peer mode. Close awaits them.
-	peerWG sync.WaitGroup
-	// peerInstallMu serialises startRuntimeForPeer's "check existing →
-	// register" sequence so the canonical-link tiebreak observes a stable
-	// registry. Without it, two concurrent mutual-dial handshakes can
-	// both see no existing entry and overwrite each other, leaving the
-	// non-canonical link installed and triggering a teardown cascade.
-	peerInstallMu sync.Mutex
-	// listeners is the list of bound link.Listener instances in peer
-	// mode. Close iterates them.
-	listenersMu sync.Mutex
-	listeners   []link.Listener
 }
 
 // Open dials the first reachable endpoint in cfg.Endpoints, completes the
@@ -123,13 +90,9 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	inner := session.New(innerOpts...)
 	s := &Session{
-		cfg:     cfg,
-		backoff: reconnectConfigFromUser(cfg),
-		linkCfg: linkCfg,
-		usrpwd:  usrpwd,
-		inner:   inner,
-		zid:     zid,
-		done:    make(chan struct{}),
+		cfg:   cfg,
+		inner: inner,
+		zid:   zid,
 	}
 
 	// An inbound query that reaches no local queryable still needs its
@@ -140,74 +103,64 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		}
 	})
 
-	if cfg.Mode == ModePeer {
-		if err := s.openPeer(ctx); err != nil {
-			_ = inner.Close()
-			return nil, err
-		}
-		go s.runPeerSupervisor()
-		return s, nil
+	ocfg := orchestrator.Config{
+		Peer:            cfg.Mode == ModePeer,
+		ZID:             zid.ToWireID(),
+		WhatAmI:         sessionModeToWire(cfg.Mode),
+		Endpoints:       cfg.Endpoints,
+		ListenEndpoints: cfg.ListenEndpoints,
+		Link:            linkCfg,
+		UsrPwd:          usrpwd,
+		Compression:     cfg.Compression,
+		Reconnect:       reconnectConfigFromUser(cfg),
+		MulticastTTL:    cfg.Scouting.MulticastTTL,
+		MulticastQoS:    cfg.MulticastQoS,
 	}
-
-	rt, err := s.dialAndRun(ctx, false)
+	if cfg.Mode == ModePeer && cfg.Scouting.MulticastMode != MulticastOff {
+		ocfg.Scout, ocfg.AutoconnectMask = peerScoutConfig(cfg, zid, inner.Logger())
+	}
+	orch, err := orchestrator.Start(ctx, inner, ocfg)
 	if err != nil {
 		_ = inner.Close()
 		return nil, err
 	}
-	s.installRuntime(rt)
-
-	go s.runReconnectLoop()
+	s.orch = orch
 	return s, nil
 }
 
-// installRuntime registers rt in the inner Session's runtime registry and
-// updates curRuntime so the hot path picks it up.
-func (s *Session) installRuntime(rt *session.Runtime) {
-	if rt == nil {
-		return
+// peerScoutConfig builds the scouting a peer runs until Close, and the
+// mask of the roles it dials. The mask defaults to WhatDefault
+// (router|peer) when unset. A scouting setup error is logged and turns
+// scouting off.
+func peerScoutConfig(cfg Config, zid Id, logger *slog.Logger) (*scout.Options, uint8) {
+	mask := cfg.AutoconnectMask
+	if mask == 0 {
+		mask = WhatDefault
 	}
-	s.inner.RegisterRuntime(rt.PeerZIDBytes(), rt)
-	s.curRuntime.Store(rt)
-}
-
-// uninstallRuntime is the inverse of installRuntime; called when a runtime
-// finishes tearing down so the registry no longer references it.
-func (s *Session) uninstallRuntime(rt *session.Runtime) {
-	if rt == nil {
-		return
+	opts, err := buildScoutOptions(cfg, &ScoutOptions{What: mask})
+	if err != nil {
+		logger.Warn("scout setup failed", "err", err)
+		return nil, 0
 	}
-	s.inner.UnregisterRuntime(rt.PeerZIDBytes(), rt)
-	s.curRuntime.CompareAndSwap(rt, nil)
+	// Disable the implicit timeout — peer-mode scouting runs until Close.
+	opts.Timeout = -1
+	opts.ZID = zid.ToWireID()
+	return &opts, uint8(mask)
 }
-
-// closeDrainTimeout bounds how long Close waits for each runtime to flush
-// pending outbound items before tearing the link down. A misbehaving link
-// or a sustained sender can keep the writer busy past this deadline; we
-// then fall back to the fast-stop path so Close itself can never hang.
-const closeDrainTimeout = 2 * time.Second
 
 // Close terminates the session, signalling the reconnect orchestrator to
 // stop, sending a best-effort CLOSE to every peer, closing every listener,
 // and waiting for all goroutines to finish.
 //
-// Each runtime is given closeDrainTimeout to flush pending outQ items
-// (including the farewell CLOSE) before its link is torn down, so a
+// Each runtime is given a short grace period to flush pending outbound
+// items (including the farewell CLOSE) before its link is torn down, so a
 // fire-and-forget Put / Delete immediately followed by Close still
 // reaches the peer.
 func (s *Session) Close() error {
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
-	s.inner.BroadcastFarewellClose()
-	// Signal the inner session to stop reconnecting and shut every
-	// runtime down; per-mode supervisor then joins everything.
-	_ = s.inner.Close()
-	s.inner.ForEachRuntime(func(_ []byte, rt *session.Runtime) {
-		rt.GracefulShutdown(closeDrainTimeout)
-	})
-	s.closeAllListeners()
-	s.inner.CloseMulticastRuntimes()
-	<-s.done
+	s.orch.Close()
 	return nil
 }
 
@@ -223,18 +176,6 @@ func (s *Session) MulticastPeers() []Id {
 		}
 	}
 	return out
-}
-
-// closeAllListeners closes every link.Listener registered by the
-// peer-mode supervisor. Idempotent.
-func (s *Session) closeAllListeners() {
-	s.listenersMu.Lock()
-	lns := s.listeners
-	s.listeners = nil
-	s.listenersMu.Unlock()
-	for _, ln := range lns {
-		_ = ln.Close()
-	}
 }
 
 // IsClosed reports whether Close has been called.
@@ -266,232 +207,11 @@ func (s *Session) peerIDsByRole(role wire.WhatAmI) []Id {
 	return out
 }
 
-// dialAndRun dials, handshakes, and starts a fresh Runtime. Used both for
-// Open and for each reconnect attempt.
-//
-// With ownHandshakeBudget false, ctx bounds the handshake too, so Open's
-// caller-owned deadline covers the whole call. Reconnect attempts pass
-// true so the dial window does not cut the handshake short (see
-// runInitiatorHandshake).
-func (s *Session) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*session.Runtime, error) {
-	lnk, err := link.DialFirst(ctx, s.cfg.Endpoints, s.linkConfig(ownHandshakeBudget))
-	if err != nil {
-		return nil, fmt.Errorf("dial: %w", err)
-	}
-	if err := s.inner.BeginHandshake(); err != nil {
-		lnk.Close()
-		return nil, err
-	}
-	hcfg := handshake.DefaultConfig()
-	hcfg.ZID = s.zid.ToWireID()
-	hcfg.WhatAmI = sessionModeToWire(s.cfg.Mode)
-	hcfg.UsrPwd = s.usrpwd
-	hcfg.EnableCompression = s.cfg.Compression
-	result, err := s.runInitiatorHandshake(ctx, ownHandshakeBudget, lnk, hcfg)
-	if err != nil {
-		lnk.Close()
-		return nil, fmt.Errorf("handshake: %w", err)
-	}
-	rt, err := s.inner.Run(session.RunConfig{
-		Link:     lnk,
-		Result:   result,
-		Dispatch: s.inner.NetworkDispatcherForPeer(result.PeerZID),
-	})
-	if err != nil {
-		lnk.Close()
-		return nil, fmt.Errorf("run: %w", err)
-	}
-	return rt, nil
-}
-
-// runReconnectLoop watches the current Runtime for completion. On
-// user-initiated close it exits; otherwise it enters Reconnecting, dials
-// with backoff, and, on success, swaps in a fresh Runtime and replays
-// every live entity.
-func (s *Session) runReconnectLoop() {
-	defer close(s.done)
-	logger := s.inner.Logger()
-
-	for {
-		rt := s.curRuntime.Load()
-		if rt == nil {
-			return
-		}
-		// Wait for the current runtime to finish tearing down.
-		<-rt.Done()
-		s.uninstallRuntime(rt)
-
-		// User Close? Stop here.
-		select {
-		case <-s.inner.UserCloseCh():
-			return
-		default:
-		}
-
-		if err := s.inner.EnterReconnecting(); err != nil {
-			// State is Closed already — exit.
-			return
-		}
-		logger.Info("link lost, reconnecting", "endpoints", s.cfg.Endpoints)
-
-		newRt, ok := s.reconnectWithBackoff()
-		if !ok {
-			return
-		}
-
-		s.installRuntime(newRt)
-
-		if err := s.replayEntities(); err != nil {
-			logger.Warn("reconnect: entity replay failed", "err", err)
-		}
-		logger.Info("reconnected")
-	}
-}
-
-// reconnectWithBackoff retries dialAndRun until success, user close, or
-// the state is no longer Reconnecting. Returns (nil, false) on give-up.
-func (s *Session) reconnectWithBackoff() (*session.Runtime, bool) {
-	b := session.NewBackoff(s.backoff)
-	logger := s.inner.Logger()
-	for {
-		select {
-		case <-s.inner.UserCloseCh():
-			return nil, false
-		default:
-		}
-
-		// Each dial attempt is bounded by the backoff MaxMs window AND
-		// cancelled immediately if the user calls Close — otherwise a
-		// blocking dial could delay shutdown up to MaxMs. The handshake
-		// gets its own budget so a small ReconnectMax cannot starve it.
-		attemptCtx, cancel := s.dialContext(time.Duration(s.backoff.MaxMs) * time.Millisecond)
-		rt, err := s.dialAndRun(attemptCtx, true)
-		cancel()
-		if err == nil {
-			return rt, true
-		}
-		logger.Debug("reconnect attempt failed", "err", err)
-
-		wait := b.Next()
-		select {
-		case <-time.After(wait):
-		case <-s.inner.UserCloseCh():
-			return nil, false
-		}
-	}
-}
-
-// handshakeTimeout bounds an INIT/OPEN handshake that has no caller-owned
-// deadline: the responder side on accepted links, and the initiator side
-// of background dial attempts. Matches zenoh-rust's default
-// transport.unicast.accept_timeout.
-const handshakeTimeout = 10 * time.Second
-
-// runInitiatorHandshake runs the initiator handshake on link. With
-// ownBudget false it is bounded by ctx; with ownBudget true it instead
-// gets a fresh handshakeTimeout budget that is also cancelled on Close.
-// Background dial loops bound the dial by the backoff window, which can
-// be far shorter than a slow link's handshake round trips, so they use
-// the separate budget.
-func (s *Session) runInitiatorHandshake(ctx context.Context, ownBudget bool, lnk link.Link, cfg handshake.Config) (*handshake.Result, error) {
-	if ownBudget {
-		var cancel context.CancelFunc
-		ctx, cancel = s.dialContext(handshakeTimeout)
-		defer cancel()
-	}
-	return handshake.DoInitiator(ctx, lnk, cfg)
-}
-
-// linkConfig returns the transport configuration for one dial. With
-// ownHandshakeBudget a TLS handshake gets handshakeTimeout of its own, as
-// the zenoh handshake does, instead of whatever the dial window has left.
-func (s *Session) linkConfig(ownHandshakeBudget bool) link.LinkConfig {
-	cfg := s.linkCfg
-	if ownHandshakeBudget {
-		cfg.HandshakeTimeout = handshakeTimeout
-	}
-	return cfg
-}
-
-// dialContext returns a context bounded by timeout and cancelled on user
-// Close. It bounds outbound dial attempts and handshakes on either side
-// alike. The returned cancel must be called on success to
-// release the AfterFunc watcher.
-func (s *Session) dialContext(timeout time.Duration) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	// context.AfterFunc fires cancel when userCloseCtx is Done OR
-	// produces a stop func to cancel the wait before it fires. Cheaper
-	// and simpler than a dedicated watcher goroutine.
-	stop := context.AfterFunc(s.userCloseCtx(), cancel)
-	return ctx, func() {
-		stop()
-		cancel()
-	}
-}
-
-// userCloseCtx returns a context cancelled when Session.Close is called.
-// Lazily constructed once and cached for the session's lifetime.
-func (s *Session) userCloseCtx() context.Context {
-	s.userCtxOnce.Do(func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		s.userCtx = ctx
-		go func() {
-			<-s.inner.UserCloseCh()
-			cancel()
-		}()
-	})
-	return s.userCtx
-}
-
-// replayEntities re-emits D_SUBSCRIBER / D_QUERYABLE / D_TOKEN /
-// INTEREST for every entity that was live when the link dropped. Called
-// once per successful reconnect, before the session is handed back to
-// the caller.
-//
-// In client mode there is exactly one Runtime, so this is equivalent to
-// replayToTarget against that singleton. The thin wrapper exists so
-// peer-mode lifecycle code can target a specific newly-installed Link
-// or a freshly-discovered multicast peer.
-func (s *Session) replayEntities() error {
-	s.inner.ResetInboundTokens()
-	// Matching counts/flags are tied to the old router's INTEREST snapshot;
-	// clear them so the fresh link's snapshot-complete re-delivers the
-	// correct state. Listeners survive the reset.
-	s.inner.ResetMatching()
-
-	rt := s.snapshotRuntime()
-	if rt == nil {
-		return ErrSessionNotReady
-	}
-	return s.replayToTarget(rt)
-}
-
-// replayToTarget emits the catch-up declarations for every live local
-// entity to the given replay target (see session.Session.ReplayTo).
-//
-// The target is any session.EntityReplayTarget — both unicast Runtime
-// (used after reconnect) and MulticastRuntime (used by OnPeerJoin to
-// catch a newly-discovered multicast peer up to our local declarations)
-// implement it.
-func (s *Session) replayToTarget(target session.EntityReplayTarget) error {
-	if target == nil {
-		return ErrSessionNotReady
-	}
-	return s.inner.ReplayTo(target)
-}
-
 // snapshotRuntime returns the currently-live Runtime or nil if there is
 // no active link (session closed, or the reconnect loop between Runtimes).
-// Reads are atomic; a Runtime returned here remains safe to use because
-// OutQ is never closed and the enqueueNetwork select observes LinkClosed
-// to bail out cleanly when the link goes away.
-//
-// In peer mode there may be multiple live Runtimes — this returns the
-// reconnect orchestrator's "current" pointer, which is non-deterministic.
-// Callers that need to fan out to every peer should use
-// snapshotAllRuntimes instead.
+// In peer mode it is the most recently installed of possibly several.
 func (s *Session) snapshotRuntime() *session.Runtime {
-	return s.curRuntime.Load()
+	return s.orch.CurrentRuntime()
 }
 
 // snapshotAllRuntimes returns every currently-live Runtime. Empty in

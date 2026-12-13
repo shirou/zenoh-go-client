@@ -102,7 +102,8 @@ func DecodeZIDBytes(r *codec.Reader, zidLen int) (ZenohID, error) {
 	return ZenohID{Bytes: b}, nil
 }
 
-// RandomZenohID returns a random ZenohID of up to 16 bytes backed by crypto/rand.
+// RandomZenohID returns a random ZenohID of up to 16 bytes backed by
+// crypto/rand.
 //
 // crypto/rand.Read never returns an error on modern Go (stdlib panics
 // internally instead), so we don't propagate one.

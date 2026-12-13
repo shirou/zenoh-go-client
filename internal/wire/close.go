@@ -52,8 +52,9 @@ func DecodeClose(r *codec.Reader, h codec.Header) (*Close, error) {
 	return m, nil
 }
 
-// CLOSE reason codes. Mirrors zenoh.CloseReason* so internal code can refer
-// to them without depending on the public package.
+// CLOSE reason codes from the Zenoh 1.0 spec. The public zenoh package
+// keeps its own copy for its API; this one lets internal code use them
+// without importing the public package.
 const (
 	CloseReasonGeneric          uint8 = 0x00
 	CloseReasonUnsupported      uint8 = 0x01

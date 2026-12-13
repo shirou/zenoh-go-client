@@ -69,7 +69,7 @@ func (s *Session) SendControl(msg Message) error {
 // replay path and the multicast new-peer catch-up use it so only the
 // fresh link or peer receives the catch-up declarations.
 func (s *Session) SendControlTo(target EntityReplayTarget, msg Message) error {
-	return s.SendTo(target, msg, wire.QoSPriorityControl, true, false)
+	return s.sendTo(target, msg, wire.QoSPriorityControl, true, false)
 }
 
 // Broadcast encodes msg, wraps it in an OutboundMessage with the given
@@ -205,10 +205,10 @@ func multicastFullyOverlapsUnicast(mrt *MulticastRuntime, unicastPeers map[strin
 	return true
 }
 
-// SendTo sends msg to a single replay target. Returns ErrConnectionLost
+// sendTo sends msg to a single replay target. Returns ErrConnectionLost
 // when the target's queue refused the item (link drop, or a full
 // multicast OutQ).
-func (s *Session) SendTo(target EntityReplayTarget, msg Message, prio wire.QoSPriority, reliable, express bool) error {
+func (s *Session) sendTo(target EntityReplayTarget, msg Message, prio wire.QoSPriority, reliable, express bool) error {
 	if target == nil {
 		return ErrNoTransport
 	}

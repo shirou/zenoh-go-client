@@ -157,11 +157,6 @@ func (s *Session) enqueueControl(msg session.Message) error {
 	return mapSendErr(s.inner.SendControl(msg))
 }
 
-// enqueueControlOn emits a control-plane message to one replay target.
-func (s *Session) enqueueControlOn(target session.EntityReplayTarget, msg session.Message) error {
-	return mapSendErr(s.inner.SendControlTo(target, msg))
-}
-
 // enqueueNetwork sends msg to every transport.
 func (s *Session) enqueueNetwork(ctx context.Context, msg session.Message, prio wire.QoSPriority, reliable, express bool) error {
 	return mapSendErr(s.inner.Broadcast(ctx, msg, nil, nil, prio, reliable, express))

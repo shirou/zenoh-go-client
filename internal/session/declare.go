@@ -290,7 +290,7 @@ func (s *Session) ReplayTo(target EntityReplayTarget) error {
 		return ErrNoTransport
 	}
 	var plan []replayEntry
-	add := func(id uint32, label string, msg codec.Encoder) {
+	add := func(id uint32, label string, msg Message) {
 		plan = append(plan, replayEntry{id, label, func() error {
 			return s.SendControlTo(target, msg)
 		}})

@@ -3,6 +3,7 @@ package zenoh
 import (
 	"sync"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
@@ -97,7 +98,7 @@ func (s *Session) enqueueAliasDeclare(rt *session.Runtime, body wire.DeclareBody
 // U_KEYEXPR also flushes every lane first, so the messages queued before
 // it that use the id are not left behind in a batch.
 func aliasDeclareItem(body wire.DeclareBody) (session.OutboundItem, error) {
-	encoded, err := transport.EncodeNetworkMessage(&wire.Declare{Body: body})
+	encoded, err := codec.EncodeToBytes(&wire.Declare{Body: body})
 	if err != nil {
 		return session.OutboundItem{}, err
 	}

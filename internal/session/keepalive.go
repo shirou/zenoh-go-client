@@ -1,7 +1,6 @@
 package session
 
 import (
-	"bytes"
 	"log/slog"
 	"runtime/debug"
 	"time"
@@ -66,9 +65,5 @@ func keepaliveLoop(
 // be written as a stream batch. The encoding is deterministic (empty body,
 // no extensions) so we compute it once and reuse.
 func encodeKeepAlive() ([]byte, error) {
-	w := codec.NewWriter(4)
-	if err := (&wire.KeepAlive{}).EncodeTo(w); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(w.Bytes()), nil
+	return codec.EncodeToBytes(&wire.KeepAlive{})
 }

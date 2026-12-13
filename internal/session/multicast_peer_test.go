@@ -303,7 +303,7 @@ func TestMulticastPushPropagation(t *testing.T) {
 		KeyExpr: wire.WireExpr{Suffix: "demo/multicast"},
 		Body:    &wire.PutBody{Payload: []byte("hello-multicast")},
 	}
-	encoded, err := transport.EncodeNetworkMessage(push)
+	encoded, err := codec.EncodeToBytes(push)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
@@ -393,7 +393,7 @@ func TestMulticastFragmentPropagation(t *testing.T) {
 		KeyExpr: wire.WireExpr{Suffix: "demo/big"},
 		Body:    &wire.PutBody{Payload: payload},
 	}
-	encoded, err := transport.EncodeNetworkMessage(push)
+	encoded, err := codec.EncodeToBytes(push)
 	if err != nil {
 		t.Fatalf("encode: %v", err)
 	}
@@ -487,7 +487,7 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 		KeyExpr: wire.WireExpr{Suffix: "demo/loopback"},
 		Body:    &wire.PutBody{Payload: []byte("self")},
 	}
-	encoded, err := transport.EncodeNetworkMessage(push)
+	encoded, err := codec.EncodeToBytes(push)
 	if err != nil {
 		t.Fatal(err)
 	}

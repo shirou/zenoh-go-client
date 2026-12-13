@@ -145,7 +145,7 @@ func TestSessionRunPeerCloseTriggersShutdown(t *testing.T) {
 			return
 		}
 		// After handshake, immediately send CLOSE with EXPIRED.
-		closeBytes, _ := EncodeCloseMessage(CloseReasonExpired)
+		closeBytes, _ := codec.EncodeToBytes(&wire.Close{Session: true, Reason: CloseReasonExpired})
 		_ = serverLink.WriteBatch(closeBytes)
 		serverLink.Close()
 	}()

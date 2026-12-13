@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	intkeyexpr "github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/session"
@@ -631,7 +632,7 @@ func (s *Session) farewellTo(rt *session.Runtime) {
 		return
 	default:
 	}
-	closeBytes, err := session.EncodeCloseMessage(session.CloseReasonGeneric)
+	closeBytes, err := codec.EncodeToBytes(&wire.Close{Session: true, Reason: session.CloseReasonGeneric})
 	if err != nil {
 		return
 	}

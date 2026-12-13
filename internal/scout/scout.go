@@ -280,11 +280,7 @@ func encodeScout(zid wire.ZenohID, matcher wire.WhatAmIMatcher) ([]byte, error) 
 		Matcher: matcher,
 		ZID:     zid,
 	}
-	w := codec.NewWriter(32)
-	if err := msg.EncodeTo(w); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(w.Bytes()), nil
+	return codec.EncodeToBytes(msg)
 }
 
 func decodeHello(buf []byte, src *net.UDPAddr) (Hello, error) {

@@ -196,12 +196,12 @@ func (s *Session) enqueueNetworkAliased(ctx context.Context, msg, aliasedMsg cod
 		var err error
 		if useAlias {
 			if aliasedEncoded == nil {
-				aliasedEncoded, err = transport.EncodeNetworkMessage(aliasedMsg)
+				aliasedEncoded, err = codec.EncodeToBytes(aliasedMsg)
 			}
 			return aliasedEncoded, err
 		}
 		if encoded == nil {
-			encoded, err = transport.EncodeNetworkMessage(msg)
+			encoded, err = codec.EncodeToBytes(msg)
 		}
 		return encoded, err
 	}
@@ -321,7 +321,7 @@ func (s *Session) enqueueNetworkOn(target session.EntityReplayTarget, msg codec.
 	if target == nil {
 		return ErrSessionNotReady
 	}
-	encoded, err := transport.EncodeNetworkMessage(msg)
+	encoded, err := codec.EncodeToBytes(msg)
 	if err != nil {
 		return err
 	}

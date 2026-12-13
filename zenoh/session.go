@@ -102,11 +102,6 @@ type Session struct {
 	// mode. Close iterates them.
 	listenersMu sync.Mutex
 	listeners   []link.Listener
-
-	// multicastRuntimes holds every MulticastRuntime opened for a UDP
-	// endpoint in peer mode. Close iterates them.
-	multicastMu       sync.Mutex
-	multicastRuntimes []*session.MulticastRuntime
 }
 
 // Open dials the first reachable endpoint in cfg.Endpoints, completes the
@@ -242,21 +237,9 @@ func (s *Session) Close() error {
 		rt.GracefulShutdown(closeDrainTimeout)
 	})
 	s.closeAllListeners()
-	s.closeAllMulticastRuntimes()
+	s.inner.CloseMulticastRuntimes()
 	<-s.done
 	return nil
-}
-
-// closeAllMulticastRuntimes closes every MulticastRuntime registered by
-// the peer-mode supervisor. Idempotent.
-func (s *Session) closeAllMulticastRuntimes() {
-	s.multicastMu.Lock()
-	rts := s.multicastRuntimes
-	s.multicastRuntimes = nil
-	s.multicastMu.Unlock()
-	for _, rt := range rts {
-		_ = rt.Close()
-	}
 }
 
 // MulticastPeers returns the ZenohIDs of every peer currently visible
@@ -264,11 +247,8 @@ func (s *Session) closeAllMulticastRuntimes() {
 // mode is discovery-only at the moment; this lets callers inspect the
 // peer table without exposing the lower-level MulticastPeerEntry type.
 func (s *Session) MulticastPeers() []Id {
-	s.multicastMu.Lock()
-	rts := append([]*session.MulticastRuntime{}, s.multicastRuntimes...)
-	s.multicastMu.Unlock()
 	var out []Id
-	for _, rt := range rts {
+	for _, rt := range s.inner.SnapshotMulticastRuntimes() {
 		for _, e := range rt.Table().Snapshot() {
 			out = append(out, IdFromWireID(e.ZID))
 		}
@@ -664,20 +644,6 @@ func (s *Session) snapshotRuntime() *session.Runtime {
 // established remote peer.
 func (s *Session) snapshotAllRuntimes() []*session.Runtime {
 	return s.inner.SnapshotRuntimes()
-}
-
-// snapshotMulticastRuntimes returns every active multicast runtime
-// owned by this Session. Empty when the session has no UDP-multicast
-// endpoint, or after Close has torn them down.
-func (s *Session) snapshotMulticastRuntimes() []*session.MulticastRuntime {
-	s.multicastMu.Lock()
-	defer s.multicastMu.Unlock()
-	if len(s.multicastRuntimes) == 0 {
-		return nil
-	}
-	out := make([]*session.MulticastRuntime, len(s.multicastRuntimes))
-	copy(out, s.multicastRuntimes)
-	return out
 }
 
 // resolveZID parses hex or falls back to a fresh random ID.

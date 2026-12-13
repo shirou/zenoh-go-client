@@ -142,9 +142,7 @@ func (s *Session) startMulticastEndpoint(endpoint string) error {
 		_ = lnk.Close()
 		return err
 	}
-	s.multicastMu.Lock()
-	s.multicastRuntimes = append(s.multicastRuntimes, rt)
-	s.multicastMu.Unlock()
+	s.inner.AddMulticastRuntime(rt)
 	// When the user closes the session, master ctx → cancel → runtime
 	// observes via its own ctx. Tie that here so peerWG.Wait blocks until
 	// the runtime exits.

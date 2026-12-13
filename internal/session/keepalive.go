@@ -1,12 +1,12 @@
 package session
 
 import (
-	"bytes"
 	"log/slog"
 	"runtime/debug"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -16,7 +16,7 @@ import (
 // KEEPALIVE is a transport-layer message and is emitted as its own framed
 // batch (not inside a FRAME) via the RawBatch path of the outbound queue.
 func keepaliveLoop(
-	outQ chan<- OutboundItem,
+	outQ chan<- transport.OutboundItem,
 	peerLeaseMs uint64,
 	divisor int,
 	closing <-chan struct{},
@@ -54,7 +54,7 @@ func keepaliveLoop(
 			return
 		case <-ticker.C:
 			select {
-			case outQ <- OutboundItem{RawBatch: encoded}:
+			case outQ <- transport.OutboundItem{RawBatch: encoded}:
 			case <-closing:
 				return
 			}
@@ -66,9 +66,5 @@ func keepaliveLoop(
 // be written as a stream batch. The encoding is deterministic (empty body,
 // no extensions) so we compute it once and reuse.
 func encodeKeepAlive() ([]byte, error) {
-	w := codec.NewWriter(4)
-	if err := (&wire.KeepAlive{}).EncodeTo(w); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(w.Bytes()), nil
+	return codec.EncodeToBytes(&wire.KeepAlive{})
 }

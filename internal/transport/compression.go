@@ -7,6 +7,7 @@ import (
 	"github.com/pierrec/lz4/v4"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 )
 
 // batchHeaderCompressed is bit 0 of the one-byte batch header that zenoh
@@ -25,17 +26,17 @@ var errEmptyBatch = errors.New("compression: empty batch")
 // transport_compression enabled: a header byte, then the LZ4-compressed
 // batch, or the batch as is when compressing would not make it smaller.
 //
-// Like every Link it supports one reader and one writer at a time; each
+// Like every link.Link it supports one reader and one writer at a time; each
 // side has its own buffer.
 type compressedLink struct {
-	Link
+	link.Link
 	comp lz4.Compressor
 	wbuf []byte
 	rbuf []byte
 }
 
 // NewCompressedLink wraps l for a session that negotiated compression.
-func NewCompressedLink(l Link) Link {
+func NewCompressedLink(l link.Link) link.Link {
 	return &compressedLink{
 		Link: l,
 		wbuf: make([]byte, codec.MaxBatchSize),

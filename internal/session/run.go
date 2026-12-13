@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -16,8 +18,8 @@ import (
 // RunConfig bundles everything Session.Run needs to start the per-runtime
 // goroutines once a link is up and a handshake has completed.
 type RunConfig struct {
-	Link      transport.Link
-	Result    *HandshakeResult
+	Link      link.Link
+	Result    *handshake.Result
 	OutQSize  int             // buffered size of the outbound item queue
 	MaxMsgSz  int             // cap for FRAGMENT reassembly
 	KeepAlive int             // peer lease divisor (defaults to 4)
@@ -29,8 +31,8 @@ type RunConfig struct {
 // Shutdown() drains everything; a single Session can create multiple
 // Runtimes over its lifetime when the link is re-established after a drop.
 type Runtime struct {
-	OutQ       chan<- OutboundItem
-	Result     *HandshakeResult
+	OutQ       chan<- transport.OutboundItem
+	Result     *handshake.Result
 	LinkClosed <-chan struct{} // closed when the reader goroutine exits
 	PeerClose  <-chan uint8    // fires with reason code on peer CLOSE
 	LastRecvMs *atomic.Int64
@@ -47,7 +49,7 @@ type Runtime struct {
 	writerDone chan struct{}
 	stopOnce   sync.Once
 	done       chan struct{}
-	link       transport.Link
+	link       link.Link
 
 	// aliases holds the LocalAliases whose D_KEYEXPR this link has been
 	// sent. Only these may name their key by id here; a fresh link starts
@@ -241,7 +243,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		cfg.Dispatch = noopDispatch
 	}
 
-	outQ := make(chan OutboundItem, cfg.OutQSize)
+	outQ := make(chan transport.OutboundItem, cfg.OutQSize)
 	peerClose := make(chan uint8, 1)
 	linkClosed := make(chan struct{})
 	lastRecv := new(atomic.Int64)
@@ -306,7 +308,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	})
 
 	wg.Go(func() {
-		writerLoop(outQ, batcher, cfg.Link, rt.stop, rt.drain, rt.writerDone, s.logger)
+		transport.WriterLoop(outQ, batcher, cfg.Link, rt.stop, rt.drain, rt.writerDone, s.logger)
 	})
 
 	// A lease is the announcer's commitment to transmit: we must send within

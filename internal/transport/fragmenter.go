@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"bytes"
 	"fmt"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -64,17 +63,4 @@ func (f *Fragmenter) Fragment(msgBytes []byte, reliable bool, seqNumStart uint64
 		sn = (sn + 1) & mask
 	}
 	return sn, nil
-}
-
-// EncodeNetworkMessage serialises a network-layer wire message into a byte
-// slice ready to be placed inside a FRAME body or fragmented.
-//
-// The caller usually feeds the result either directly into a batch buffer
-// (when it fits) or into Fragmenter.Fragment (when it does not).
-func EncodeNetworkMessage(msg codec.Encoder) ([]byte, error) {
-	w := codec.NewWriter(256)
-	if err := msg.EncodeTo(w); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(w.Bytes()), nil
 }

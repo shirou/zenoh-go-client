@@ -7,7 +7,7 @@ import (
 	"os"
 	"unicode/utf8"
 
-	"github.com/shirou/zenoh-go-client/internal/session"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 )
 
 // AuthConfig configures session authentication, zenohd's transport/auth.
@@ -50,11 +50,11 @@ func (u UsrPwdConfig) redacted() usrpwdConfigFields {
 
 // buildUsrPwd turns the config into the handshake's authenticator, or nil
 // when user/password authentication is off.
-func buildUsrPwd(c UsrPwdConfig) (*session.UsrPwd, error) {
+func buildUsrPwd(c UsrPwdConfig) (*handshake.UsrPwd, error) {
 	if (c.User == "") != (c.Password == "") {
 		return nil, errors.New("zenoh: usrpwd: user and password must be set together")
 	}
-	a := &session.UsrPwd{User: []byte(c.User), Password: []byte(c.Password)}
+	a := &handshake.UsrPwd{User: []byte(c.User), Password: []byte(c.Password)}
 	if c.DictionaryFile != "" {
 		dict, err := readUsrPwdDictionary(c.DictionaryFile)
 		if err != nil {

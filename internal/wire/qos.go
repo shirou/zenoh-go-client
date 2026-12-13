@@ -1,5 +1,7 @@
 package wire
 
+import "github.com/shirou/zenoh-go-client/internal/codec"
+
 // QoS extension on network messages (PUSH / REQUEST / RESPONSE / DECLARE /
 // INTEREST / RESPONSE_FINAL / OAM / FRAME).
 //
@@ -80,4 +82,9 @@ func DecodeQoSZ64(v uint64) QoS {
 		Express:       b&(1<<4) != 0,
 		DontDropFirst: b&(1<<5) != 0,
 	}
+}
+
+// Ext returns q as the Z64 QoS extension a network message carries.
+func (q QoS) Ext() codec.Extension {
+	return codec.NewZ64Ext(ExtIDQoS, false, q.EncodeZ64())
 }

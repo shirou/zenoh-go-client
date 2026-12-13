@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
-	"github.com/shirou/zenoh-go-client/internal/multicast"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -123,7 +123,7 @@ func Run(ctx context.Context, opts Options, deliver func(Hello)) error {
 		matcher = wire.MatcherAny
 	}
 
-	plan := multicast.Plan{
+	plan := link.MulticastPlan{
 		Group:        scoutMulticastAddress(opts.MulticastAddress),
 		Interface:    opts.MulticastInterface,
 		TTL:          opts.MulticastTTL,
@@ -135,7 +135,7 @@ func Run(ctx context.Context, opts Options, deliver func(Hello)) error {
 		// Disable the multicast group entirely for unicast-only scouting.
 		plan.Group = ""
 	}
-	sockets, err := multicast.Open(plan)
+	sockets, err := link.OpenMulticast(plan)
 	if err != nil {
 		return err
 	}
@@ -280,11 +280,7 @@ func encodeScout(zid wire.ZenohID, matcher wire.WhatAmIMatcher) ([]byte, error) 
 		Matcher: matcher,
 		ZID:     zid,
 	}
-	w := codec.NewWriter(32)
-	if err := msg.EncodeTo(w); err != nil {
-		return nil, err
-	}
-	return bytes.Clone(w.Bytes()), nil
+	return codec.EncodeToBytes(msg)
 }
 
 func decodeHello(buf []byte, src *net.UDPAddr) (Hello, error) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -34,8 +35,8 @@ func (l *stubLink) RemoteLocator() locator.Locator {
 }
 func (l *stubLink) LocalAddress() string { return "" }
 
-func stubResult() *HandshakeResult {
-	return &HandshakeResult{
+func stubResult() *handshake.Result {
+	return &handshake.Result{
 		PeerZID:              wire.ZenohID{Bytes: []byte{0x02}},
 		PeerWhatAmI:          wire.WhatAmIPeer,
 		NegotiatedBatchSize:  1024,
@@ -69,7 +70,7 @@ func TestWriterCountsDroppedMessages(t *testing.T) {
 	enqueue := func(express bool) {
 		t.Helper()
 		msg := &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: wire.QoSPriorityData, Express: express}
-		if !rt.Enqueue(OutboundItem{NetworkMsg: msg}) {
+		if !rt.Enqueue(transport.OutboundItem{NetworkMsg: msg}) {
 			t.Fatal("Enqueue failed")
 		}
 	}
@@ -107,7 +108,7 @@ func TestWriterSurvivesInvalidPriority(t *testing.T) {
 
 	for _, p := range []wire.QoSPriority{wire.QoSPriorityBackground + 1, wire.QoSPriorityData} {
 		msg := &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: p, Express: true}
-		if !rt.Enqueue(OutboundItem{NetworkMsg: msg}) {
+		if !rt.Enqueue(transport.OutboundItem{NetworkMsg: msg}) {
 			t.Fatal("Enqueue failed")
 		}
 	}
@@ -127,7 +128,7 @@ func TestStatsAccumulateAcrossReconnect(t *testing.T) {
 	defer s.Close()
 	send := func(rt *Runtime) {
 		t.Helper()
-		if !rt.Enqueue(OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: wire.QoSPriorityData, Express: true}}) {
+		if !rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: wire.QoSPriorityData, Express: true}}) {
 			t.Fatal("Enqueue failed")
 		}
 	}
@@ -167,15 +168,15 @@ func TestStatsAccumulateAcrossReconnect(t *testing.T) {
 func TestMulticastCountsQueueFullDrops(t *testing.T) {
 	var stats transport.TrafficStats
 	rt := &MulticastRuntime{
-		outQ:       make(chan OutboundItem), // no reader: always full
+		outQ:       make(chan transport.OutboundItem), // no reader: always full
 		linkClosed: make(chan struct{}),
 		stats:      &stats,
 		logger:     slog.New(slog.DiscardHandler),
 	}
-	if rt.Enqueue(OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}}}) {
+	if rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}}}) {
 		t.Fatal("Enqueue on a full queue succeeded")
 	}
-	rt.Enqueue(OutboundItem{RawBatch: []byte{0x01}})
+	rt.Enqueue(transport.OutboundItem{RawBatch: []byte{0x01}})
 	if got := stats.Snapshot().TxDropped; got != 1 {
 		t.Errorf("TxDropped = %d, want 1", got)
 	}

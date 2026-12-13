@@ -51,6 +51,9 @@ type Session struct {
 	inboundTokensOnce sync.Once
 	inboundTokens     *inboundTokens
 
+	tokensOnce sync.Once
+	tokens     *tokens
+
 	matchingOnce sync.Once
 	matching     *matchingRegistry
 
@@ -60,6 +63,12 @@ type Session struct {
 	// through ForEachRuntime which read-locks once.
 	runtimesMu sync.RWMutex
 	runtimes   map[string]*Runtime
+
+	// multicastRuntimes holds every MulticastRuntime opened for a UDP
+	// endpoint. The outbound fan-out sends to them alongside the unicast
+	// runtimes; CloseMulticastRuntimes tears them down.
+	multicastMu       sync.Mutex
+	multicastRuntimes []*MulticastRuntime
 
 	// multiRuntime relaxes the single-runtime state machine so peer mode
 	// can drive multiple parallel handshakes against different peers

@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"crypto/rand"
 	"fmt"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -99,4 +100,28 @@ func DecodeZIDBytes(r *codec.Reader, zidLen int) (ZenohID, error) {
 		return ZenohID{}, fmt.Errorf("wire: ZID is zero")
 	}
 	return ZenohID{Bytes: b}, nil
+}
+
+// RandomZenohID returns a random ZenohID of up to 16 bytes backed by
+// crypto/rand.
+//
+// crypto/rand.Read never returns an error on modern Go (stdlib panics
+// internally instead), so we don't propagate one.
+//
+// The bytes are a random non-zero 128-bit number in little-endian order
+// without its zero high-order bytes, the form zenoh-rust gives every
+// ZenohID: a rust node that echoes the ID back (timestamps, source info)
+// then sends the same bytes.
+func RandomZenohID() ZenohID {
+	for {
+		var b [16]byte
+		_, _ = rand.Read(b[:])
+		n := len(b)
+		for n > 0 && b[n-1] == 0 {
+			n--
+		}
+		if n > 0 {
+			return ZenohID{Bytes: b[:n]}
+		}
+	}
 }

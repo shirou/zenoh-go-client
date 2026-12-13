@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -162,7 +163,7 @@ type MulticastInboundDispatch func(src *MulticastPeerEntry, h codec.Header, r *c
 
 // MulticastConfig captures the inputs the Multicast lifecycle needs.
 type MulticastConfig struct {
-	Link             *transport.UDPMulticastLink
+	Link             *link.UDPMulticastLink
 	ZID              wire.ZenohID
 	WhatAmI          wire.WhatAmI
 	LeaseMillis      uint64
@@ -196,16 +197,16 @@ type MulticastConfig struct {
 
 // MulticastRuntime owns the multicast Link and the goroutines that
 // service it: JOIN-send loop, JOIN-receive loop, outbound writer, and
-// eviction loop. The outbound writer is the same writerLoop the unicast
-// Runtime uses; multicast just feeds it a UDPMulticastLink.
+// eviction loop. The outbound writer is the same transport.WriterLoop
+// the unicast Runtime uses; multicast just feeds it a UDPMulticastLink.
 type MulticastRuntime struct {
-	link     *transport.UDPMulticastLink
+	link     *link.UDPMulticastLink
 	table    *MulticastPeerTable
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 	logger   *slog.Logger
 	closed   atomic.Bool
-	outQ     chan OutboundItem
+	outQ     chan transport.OutboundItem
 	batcher  *transport.Batcher
 	selfZID  wire.ZenohID
 	dispatch MulticastInboundDispatch
@@ -213,7 +214,7 @@ type MulticastRuntime struct {
 	snMask   uint64
 	dropped  atomic.Uint64
 	// txLink is the link with its writes counted in stats.
-	txLink     transport.Link
+	txLink     link.Link
 	stats      *transport.TrafficStats
 	linkClosed chan struct{}
 	writerDone chan struct{}
@@ -230,7 +231,7 @@ func (rt *MulticastRuntime) Dropped() uint64 { return rt.dropped.Load() }
 // Non-blocking: returns true on accept, false on full-queue or
 // torn-down runtime. Multicast is best-effort by design — the caller
 // has no useful retry, so the policy is "drop and move on."
-func (rt *MulticastRuntime) Enqueue(item OutboundItem) bool {
+func (rt *MulticastRuntime) Enqueue(item transport.OutboundItem) bool {
 	select {
 	case rt.outQ <- item:
 		return true
@@ -264,10 +265,10 @@ func (rt *MulticastRuntime) Close() error {
 }
 
 // StartMulticastPeer brings up the multicast lifecycle: the JOIN
-// send/receive loops, an outbound writer driving the same writerLoop
-// the unicast Runtime uses, per-peer FRAGMENT reassembly, and the
-// eviction loop. The returned MulticastRuntime owns the goroutines;
-// call Close to tear them down.
+// send/receive loops, an outbound writer driving the same
+// transport.WriterLoop the unicast Runtime uses, per-peer FRAGMENT
+// reassembly, and the eviction loop. The returned MulticastRuntime owns
+// the goroutines; call Close to tear them down.
 func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, error) {
 	if cfg.Link == nil {
 		return nil, errors.New("multicast: nil link")
@@ -282,7 +283,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 		cfg.EvictionInterval = time.Duration(cfg.LeaseMillis/4) * time.Millisecond
 	}
 	if cfg.BatchSize == 0 {
-		cfg.BatchSize = uint16(transport.MulticastBatchSize)
+		cfg.BatchSize = uint16(link.MulticastBatchSize)
 	}
 	if cfg.Resolution == 0 {
 		cfg.Resolution = wire.DefaultResolution
@@ -304,7 +305,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 	seeds := laneSeedsFromSNs(cfg.InitialSNs)
 	snMask := cfg.Resolution.Mask(wire.FieldFrameSN)
 	// Writes go through txLink so they are counted; reads are counted
-	// in runReadLoop, since ReadBatchFrom is not part of transport.Link.
+	// in runReadLoop, since ReadBatchFrom is not part of link.Link.
 	txLink := transport.NewCountingLink(cfg.Link, &s.stats)
 	batcher := transport.NewBatcherWithLaneSeeds(int(cfg.BatchSize), cfg.QoS, seeds, snMask, txLink.WriteBatch)
 	batcher.SetStats(&s.stats)
@@ -315,7 +316,7 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 		table:      NewMulticastPeerTable(),
 		cancel:     cancel,
 		logger:     cfg.Logger,
-		outQ:       make(chan OutboundItem, cfg.OutQSize),
+		outQ:       make(chan transport.OutboundItem, cfg.OutQSize),
 		batcher:    batcher,
 		selfZID:    cfg.ZID,
 		dispatch:   cfg.Dispatch,
@@ -329,12 +330,12 @@ func (s *Session) StartMulticastPeer(cfg MulticastConfig) (*MulticastRuntime, er
 	rt.wg.Go(func() { rt.runJoinSendLoop(ctx, cfg, joinInterval) })
 	rt.wg.Go(func() { rt.runReadLoop(ctx, cfg) })
 	rt.wg.Go(func() { rt.runEvictionLoop(ctx, cfg) })
-	// writerLoop's drain channel is never closed — multicast is
+	// transport.WriterLoop's drain channel is never closed — multicast is
 	// fire-and-forget, no graceful flush semantics. linkClosed acts as
 	// the stop signal.
 	neverDrain := make(chan struct{})
 	rt.wg.Go(func() {
-		writerLoop(rt.outQ, rt.batcher, rt.txLink, rt.linkClosed, neverDrain, rt.writerDone, rt.logger)
+		transport.WriterLoop(rt.outQ, rt.batcher, rt.txLink, rt.linkClosed, neverDrain, rt.writerDone, rt.logger)
 	})
 	return rt, nil
 }
@@ -394,7 +395,7 @@ func (rt *MulticastRuntime) runReadLoop(ctx context.Context, cfg MulticastConfig
 		<-ctx.Done()
 		_ = rt.link.Close()
 	}()
-	buf := make([]byte, transport.MulticastBatchSize)
+	buf := make([]byte, link.MulticastBatchSize)
 	for {
 		n, src, err := rt.link.ReadBatchFrom(buf)
 		if err != nil {

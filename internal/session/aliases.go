@@ -158,9 +158,9 @@ func (s *Session) FreeLocalAlias(a *LocalAlias) {
 	}
 }
 
-// ForEachLocalAlias calls fn for every held alias, for replay on a new
+// forEachLocalAlias calls fn for every held alias, for replay on a new
 // link. fn runs after the table lock is released.
-func (s *Session) ForEachLocalAlias(fn func(*LocalAlias)) {
+func (s *Session) forEachLocalAlias(fn func(*LocalAlias)) {
 	reg := s.regLocalAliases()
 	reg.mu.RLock()
 	live := make([]*LocalAlias, 0, len(reg.byKey))

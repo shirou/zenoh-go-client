@@ -9,7 +9,7 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
 
-// pipeLink wraps a net.Conn (typically from net.Pipe) as a transport.Link
+// pipeLink wraps a net.Conn (typically from net.Pipe) as a link.Link
 // using the same stream framing as the real TCP link. Used for handshake
 // and session-level tests that don't need a real network.
 type pipeLink struct {

@@ -1,6 +1,7 @@
 package codec
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 )
@@ -77,10 +78,20 @@ func (r *Reader) ReadU16LE() (uint16, error) {
 }
 
 // Encoder is implemented by any wire message that can serialise itself
-// into a Writer. Shared by transport.EncodeNetworkMessage, the handshake
-// writeTransport helper, Session.enqueueNetwork, and test fixtures.
+// into a Writer.
 type Encoder interface {
 	EncodeTo(w *Writer) error
+}
+
+// EncodeToBytes serialises msg into a freshly allocated byte slice the
+// caller owns. It is the usual way to turn a single wire message into
+// bytes for a FRAME body, a FRAGMENT source, or a raw batch.
+func EncodeToBytes(msg Encoder) ([]byte, error) {
+	w := NewWriter(256)
+	if err := msg.EncodeTo(w); err != nil {
+		return nil, err
+	}
+	return bytes.Clone(w.Bytes()), nil
 }
 
 // Reader is a read cursor over a byte slice.

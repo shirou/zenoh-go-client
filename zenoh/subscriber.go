@@ -48,7 +48,7 @@ func (s *Session) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample]) (*
 
 	// Emit D_SUBSCRIBER to the peer so the router starts forwarding PUSH
 	// messages matching this key.
-	if err := s.sendDeclareSubscriber(id, keyExpr); err != nil {
+	if err := mapSendErr(s.inner.SendDeclareSubscriber(id, keyExpr.internalKeyExpr())); err != nil {
 		s.inner.UnregisterSubscriber(id)
 		handlerDrop()
 		return nil, fmt.Errorf("send D_SUBSCRIBER: %w", err)
@@ -79,48 +79,10 @@ func (s *Subscriber) Drop() {
 	s.session.inner.UnregisterSubscriber(s.id)
 	// Best-effort U_SUBSCRIBER emission. If the link is already gone, the
 	// router cleaned up when our session dropped.
-	_ = s.session.sendUndeclareSubscriber(s.id, s.keyExpr)
+	_ = s.session.inner.SendUndeclareSubscriber(s.id, s.keyExpr.internalKeyExpr())
 	if s.dropFn != nil {
 		s.dropFn()
 	}
-}
-
-// sendDeclareSubscriber encodes a DECLARE[D_SUBSCRIBER] and queues it for
-// transmission on the session's control priority.
-func (s *Session) sendDeclareSubscriber(id uint32, keyExpr KeyExpr) error {
-	msg := &wire.Declare{
-		Body: wire.NewDeclareSubscriber(id, keyExpr.toWire()),
-	}
-	return s.enqueueDeclare(msg)
-}
-
-func (s *Session) sendUndeclareSubscriber(id uint32, keyExpr KeyExpr) error {
-	msg := &wire.Declare{
-		Body: &wire.UndeclareEntity{
-			Kind:     wire.IDUndeclareSubscriber,
-			EntityID: id,
-			WireExpr: keyExpr.toWire(),
-		},
-	}
-	return s.enqueueDeclare(msg)
-}
-
-func (s *Session) enqueueDeclare(msg *wire.Declare) error {
-	return s.enqueueControl(msg)
-}
-
-// sendDeclareSubscriberOn is the per-target variant used by the
-// reconnect-replay and the multicast new-peer-discovered paths so a
-// freshly-installed Link or multicast group sees D_SUBSCRIBER for every
-// existing local subscriber.
-func (s *Session) sendDeclareSubscriberOn(target session.EntityReplayTarget, id uint32, keyExpr KeyExpr) error {
-	return s.enqueueDeclareOn(target, &wire.Declare{
-		Body: wire.NewDeclareSubscriber(id, keyExpr.toWire()),
-	})
-}
-
-func (s *Session) enqueueDeclareOn(target session.EntityReplayTarget, msg *wire.Declare) error {
-	return s.enqueueControlOn(target, msg)
 }
 
 // buildSample converts an internal PushSample to a public Sample. The

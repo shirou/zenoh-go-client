@@ -1193,20 +1193,6 @@ func drainSubscriberDeclare(t *testing.T, router *mockRouter, wantKey string) ui
 	return 0
 }
 
-func drainQueryableDeclare(t *testing.T, router *mockRouter, wantKey string) uint32 {
-	t.Helper()
-	select {
-	case d := <-router.declaredQ:
-		if d.key != wantKey {
-			t.Errorf("D_QUERYABLE key=%q, want %q", d.key, wantKey)
-		}
-		return d.id
-	case <-time.After(3 * time.Second):
-		t.Fatalf("D_QUERYABLE %q not observed within 3s", wantKey)
-	}
-	return 0
-}
-
 func drainTokenDeclare(t *testing.T, router *mockRouter, wantKey string) uint32 {
 	t.Helper()
 	select {

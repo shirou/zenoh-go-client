@@ -72,7 +72,9 @@ const handshakeTimeout = 10 * time.Second
 type Orchestrator struct {
 	cfg   Config
 	inner *session.Session
-	done  chan struct{} // closed when the reconnect loop or peer supervisor has exited
+	// done is closed when the reconnect loop (client mode) or the peer
+	// supervisor (peer mode) has exited.
+	done chan struct{}
 
 	// curRuntime is the reconnect loop's view of the live client
 	// runtime, swapped atomically so readers stay lock-free. The inner
@@ -105,8 +107,8 @@ type Orchestrator struct {
 // Start brings the session's links up. In client mode it dials the first
 // reachable endpoint and completes the handshake before returning, bounded
 // by ctx; in peer mode it binds every listen endpoint and starts the
-// dial loops, which retry in the background. On error nothing keeps
-// running, but closing inner is left to the caller.
+// dial loops, which retry in the background. On error the listeners
+// bound so far are closed; closing inner is left to the caller.
 func Start(ctx context.Context, inner *session.Session, cfg Config) (*Orchestrator, error) {
 	o := &Orchestrator{
 		cfg:   cfg,
@@ -177,8 +179,8 @@ func (o *Orchestrator) uninstallRuntime(rt *session.Runtime) {
 	o.curRuntime.CompareAndSwap(rt, nil)
 }
 
-// closeAllListeners closes every link.Listener registered by the
-// peer-mode supervisor. Idempotent.
+// closeAllListeners closes every link.Listener openPeer bound.
+// Idempotent.
 func (o *Orchestrator) closeAllListeners() {
 	o.listenersMu.Lock()
 	lns := o.listeners

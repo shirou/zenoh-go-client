@@ -16,11 +16,10 @@ import (
 )
 
 // openPeer brings up listeners and outbound dial loops in peer mode.
-// Listeners are bound synchronously so the returned session is
-// guaranteed to be reachable when Open returns; outbound dials retry in
-// the background.
+// Listeners are bound synchronously so the session is guaranteed to be
+// reachable when Start returns; outbound dials retry in the background.
 //
-// Endpoints are parse-validated up front so a malformed entry fails Open
+// Endpoints are parse-validated up front so a malformed entry fails Start
 // immediately rather than feeding an infinite log-spam retry loop.
 func (o *Orchestrator) openPeer(ctx context.Context) error {
 	udpEndpoints, tcpEndpoints, err := splitMulticastEndpoints(o.cfg.Endpoints)
@@ -58,7 +57,7 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 
 // splitMulticastEndpoints partitions Endpoints into UDP (multicast peer
 // transports) and everything else (TCP today, TLS/QUIC eventually). A
-// parse failure is surfaced as an error so the caller can fail Open
+// parse failure is surfaced as an error so the caller can fail Start
 // instead of letting the bad endpoint loop forever in runOutboundLoop.
 func splitMulticastEndpoints(eps []string) (udp, other []string, err error) {
 	for _, ep := range eps {

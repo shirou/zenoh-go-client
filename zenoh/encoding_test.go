@@ -28,11 +28,11 @@ func TestEncodingStringRoundtrip(t *testing.T) {
 }
 
 func TestEncodingUnknownString(t *testing.T) {
-	// Unknown prefix falls back to ZENOH_BYTES with the full string stored
-	// as the schema (matches zenoh-rust behavior).
+	// An unknown prefix gives a custom encoding with the full string
+	// stored as the schema, as zenoh-rust does.
 	e := NewEncodingFromString("custom/thing;v1")
-	if e.ID() != 0 {
-		t.Errorf("unknown prefix should use id=0, got %d", e.ID())
+	if e.ID() != customEncodingID {
+		t.Errorf("unknown prefix should use the custom id %#x, got %#x", customEncodingID, e.ID())
 	}
 	if e.Schema() != "custom/thing;v1" {
 		t.Errorf("unknown prefix schema = %q, want full string", e.Schema())
@@ -42,7 +42,26 @@ func TestEncodingUnknownString(t *testing.T) {
 func TestEncodingUnknownID(t *testing.T) {
 	// Wire may deliver an id we don't know; String() must still render.
 	e := Encoding{id: 9999}
-	if got := e.String(); got != "<9999>" {
-		t.Errorf("unknown id String() = %q, want <9999>", got)
+	if got := e.String(); got != "unknown(9999)" {
+		t.Errorf("unknown id String() = %q, want unknown(9999)", got)
+	}
+}
+
+// A schema received off the wire may not be UTF-8. zenoh-rust shows it
+// as "unknown(non-utf8)", and a custom encoding then has no name for
+// WithSchema to keep.
+func TestEncodingNonUTF8Schema(t *testing.T) {
+	cases := []struct {
+		enc  Encoding
+		want string
+	}{
+		{Encoding{id: customEncodingID, schema: "abc;\xff"}, "unknown(non-utf8)"},
+		{EncodingTextPlain.WithSchema("\xff"), "text/plain;unknown(non-utf8)"},
+		{Encoding{id: customEncodingID, schema: "abc;\xff"}.WithSchema("v2"), "v2"},
+	}
+	for _, c := range cases {
+		if got := c.enc.String(); got != c.want {
+			t.Errorf("%#v.String() = %q, want %q", c.enc, got, c.want)
+		}
 	}
 }

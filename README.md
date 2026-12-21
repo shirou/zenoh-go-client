@@ -226,7 +226,11 @@ Runnable variants live under [`examples/`](examples/):
   (`EncodingZenohBytes` / `EncodingTextPlain` / `EncodingApplicationJson` /
   `EncodingImagePng` / `EncodingVideoH264` / …)
 - `Encoding.String()` / `NewEncodingFromString()` round-trip through the
-  canonical `"<prefix>;<schema>"` form (e.g. `text/plain;utf-8`)
+  canonical `"<prefix>;<schema>"` form (e.g. `text/plain;utf-8`); an
+  unknown prefix becomes zenoh-rust's custom encoding (id 0xFFFF) and
+  keeps its string. Peers that predate the custom id, such as
+  zenoh-python 1.2.1, show it as `unknown(65535);<string>`;
+  `EncodingZenohBytes.WithSchema("<string>")` sends the older form
 
 ### Query / Queryable
 

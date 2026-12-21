@@ -3,6 +3,7 @@ package zenoh
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -20,23 +21,40 @@ type Encoding struct {
 // NewEncodingDefault returns the "no encoding" default (ZENOH_BYTES, id=0).
 func NewEncodingDefault() Encoding { return Encoding{} }
 
+// customEncodingID marks an encoding outside the predefined catalogue,
+// as zenoh-rust's CUSTOM_ENCODING_ID does: its schema holds the whole
+// encoding string, name and schema alike.
+const customEncodingID uint32 = 0xFFFF
+
 // NewEncodingFromString parses a zenoh-encoding string of the form
-// "<prefix>[;schema]". The prefix is matched against the predefined
-// catalogue (e.g. "text/plain"); an unknown prefix becomes the default
-// encoding with the full string stored as the schema. The result never
-// returns an error — parse is lossless (round-trips through String()).
+// "<prefix>[;schema]", as zenoh-rust's Encoding::from(&str) does. A
+// prefix in the predefined catalogue (e.g. "text/plain") gives its id
+// with the rest as the schema; any other string is a custom encoding
+// that keeps the whole string, so String gives it back unchanged. The
+// empty string gives the default encoding. It never fails.
+//
+// String of the result gives s back, except that a predefined prefix
+// loses the separator before an empty schema ("text/plain;" comes back
+// as "text/plain") and the empty string comes back as "zenoh/bytes".
 func NewEncodingFromString(s string) Encoding {
+	if s == "" {
+		return Encoding{}
+	}
 	prefix, schema, _ := strings.Cut(s, schemaSep)
 	if id, ok := encodingPrefixToID[prefix]; ok {
 		return Encoding{id: id, schema: schema}
 	}
-	return Encoding{id: 0, schema: s}
+	return Encoding{id: customEncodingID, schema: s}
 }
 
-// String returns the zenoh-encoding string "<prefix>[;schema]". The
-// prefix is the predefined name for id (e.g. "text/plain"); for unknown
-// ids the prefix is the numeric id surrounded by <>.
+// String returns the zenoh-encoding string "<prefix>[;schema]", as
+// zenoh-rust formats it. The prefix is the predefined name for id (e.g.
+// "text/plain"); a custom encoding gives its stored string as is, and
+// any other id gives "unknown(N)" as the prefix.
 func (e Encoding) String() string {
+	if e.id == customEncodingID {
+		return e.schemaText()
+	}
 	prefix, ok := encodingIDToPrefix[e.id]
 	if !ok {
 		prefix = fmtUnknownEncoding(e.id)
@@ -44,7 +62,17 @@ func (e Encoding) String() string {
 	if e.schema == "" {
 		return prefix
 	}
-	return prefix + schemaSep + e.schema
+	return prefix + schemaSep + e.schemaText()
+}
+
+// schemaText is the schema for display. A schema received off the wire
+// may not be UTF-8; zenoh-rust shows such a schema as
+// "unknown(non-utf8)".
+func (e Encoding) schemaText() string {
+	if !utf8.ValidString(e.schema) {
+		return "unknown(non-utf8)"
+	}
+	return e.schema
 }
 
 // ID returns the numeric encoding identifier.
@@ -53,8 +81,24 @@ func (e Encoding) ID() uint32 { return e.id }
 // Schema returns the schema string (may be empty).
 func (e Encoding) Schema() string { return e.schema }
 
-// WithSchema returns a copy of e with the schema replaced.
+// WithSchema returns a copy of e with the schema replaced. A custom
+// encoding keeps its name, the part of its string before the first
+// separator, and takes schema after it, as in zenoh-rust; a custom
+// string that is not UTF-8 has no name to keep.
 func (e Encoding) WithSchema(schema string) Encoding {
+	if e.id == customEncodingID {
+		var name string
+		if utf8.ValidString(e.schema) {
+			name, _, _ = strings.Cut(e.schema, schemaSep)
+		}
+		switch {
+		case name == "":
+		case schema == "":
+			schema = name
+		default:
+			schema = name + schemaSep + schema
+		}
+	}
 	e.schema = schema
 	return e
 }
@@ -219,11 +263,11 @@ func AllPredefinedEncodings() []Encoding {
 	return out
 }
 
-// fmtUnknownEncoding formats an unknown encoding id for display. Mirrors
-// zenoh-rust's "<N>" convention. Called only when an id is not in the
-// 53-entry catalogue, so it is not on the data-plane hot path.
+// fmtUnknownEncoding formats an id that is neither in the catalogue nor
+// custom, as zenoh-rust's "unknown(N)". Called only for such ids, so it
+// is not on the data-plane hot path.
 func fmtUnknownEncoding(id uint32) string {
-	return "<" + strconv.FormatUint(uint64(id), 10) + ">"
+	return "unknown(" + strconv.FormatUint(uint64(id), 10) + ")"
 }
 
 // toWire converts the public Encoding to the wire representation.

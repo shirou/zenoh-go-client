@@ -70,8 +70,10 @@ func TestGoEncodingCatalogPySub(t *testing.T) {
 }
 
 // TestGoEncodingSchemaAndCustom: "<prefix>;<schema>" round-trips, and an
-// unrecognised prefix is preserved as the schema of the default encoding
-// (zenoh-rust's documented fallback).
+// unrecognised prefix is sent as zenoh-rust's custom encoding (id
+// 0xFFFF). zenoh-python 1.2.1, pinned in requirements.txt, predates the
+// custom id and shows it as unknown(65535); a release that knows it
+// shows the string unchanged.
 func TestGoEncodingSchemaAndCustom(t *testing.T) {
 	requireZenohd(t)
 
@@ -94,7 +96,7 @@ func TestGoEncodingSchemaAndCustom(t *testing.T) {
 		{
 			label:   "unknown_prefix_as_schema",
 			enc:     zenoh.NewEncodingFromString("custom/something-new"),
-			wantStr: "zenoh/bytes;custom/something-new",
+			wantStr: "unknown(65535);custom/something-new",
 		},
 	}
 

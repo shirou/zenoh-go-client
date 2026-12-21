@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -15,6 +16,8 @@ import (
 // Supported JSON5 features: line (//) and block (/* */) comments, unquoted
 // identifier keys, single-quoted strings, trailing commas in objects and
 // arrays, hex integer literals (0x...), and leading / trailing decimal points.
+// A \xHH or \uHHHH escape is the character with that code point, a \u pair
+// of surrogates is one character, and a lone surrogate is U+FFFD.
 // NaN / Infinity / unicode line separators are not accepted — use plain
 // numbers instead.
 func Parse(s string) (any, error) {
@@ -242,15 +245,36 @@ func (p *parser) string() (string, error) {
 				b.WriteByte(0)
 			case '\n': // line continuation
 			case 'u':
-				if p.pos+4 > len(p.src) {
-					return "", p.errf("truncated \\u escape")
-				}
-				n, err := strconv.ParseUint(p.src[p.pos:p.pos+4], 16, 32)
+				r, err := p.hex4()
 				if err != nil {
-					return "", p.errf("bad \\u escape: %v", err)
+					return "", err
 				}
-				b.WriteRune(rune(n))
-				p.pos += 4
+				// A high surrogate followed by an escaped low one is
+				// one character, as in JSON, even with line
+				// continuations between them, which add nothing.
+				// Any other surrogate becomes U+FFFD, and what follows
+				// it is read again on its own.
+				if utf16.IsSurrogate(r) {
+					save := p.pos
+					for strings.HasPrefix(p.src[p.pos:], "\\\n") {
+						p.pos += 2
+					}
+					pair := unicode.ReplacementChar
+					if strings.HasPrefix(p.src[p.pos:], `\u`) {
+						p.pos += 2
+						lo, err := p.hex4()
+						if err != nil {
+							return "", err
+						}
+						pair = utf16.DecodeRune(r, lo)
+					}
+					if pair != unicode.ReplacementChar {
+						r = pair
+					} else {
+						p.pos = save
+					}
+				}
+				b.WriteRune(r)
 			case 'x':
 				if p.pos+2 > len(p.src) {
 					return "", p.errf("truncated \\x escape")
@@ -259,7 +283,8 @@ func (p *parser) string() (string, error) {
 				if err != nil {
 					return "", p.errf("bad \\x escape: %v", err)
 				}
-				b.WriteByte(byte(n))
+				// \xHH is the code point HH, not a byte.
+				b.WriteRune(rune(n))
 				p.pos += 2
 			default:
 				return "", p.errf("unknown escape \\%c", esc)
@@ -270,6 +295,19 @@ func (p *parser) string() (string, error) {
 		p.pos++
 	}
 	return "", p.errf("unterminated string")
+}
+
+// hex4 reads the four hex digits of a \u escape.
+func (p *parser) hex4() (rune, error) {
+	if p.pos+4 > len(p.src) {
+		return 0, p.errf("truncated \\u escape")
+	}
+	n, err := strconv.ParseUint(p.src[p.pos:p.pos+4], 16, 32)
+	if err != nil {
+		return 0, p.errf("bad \\u escape: %v", err)
+	}
+	p.pos += 4
+	return rune(n), nil
 }
 
 func (p *parser) bool() (bool, error) {

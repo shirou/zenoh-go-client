@@ -15,6 +15,10 @@ func TestParsePrimitives(t *testing.T) {
 		`"\t"`:                      "\t",
 		`"A"`:                       "A",
 		`"\x41"`:                    "A",
+		`"\xe9"`:                    "é", // a code point, not a byte
+		`"\ud83d\ude00"`:            "😀", // surrogate pair
+		`"\ud83d!"`:                 "\uFFFD!",
+		`"\ud83d\u0041"`:            "\uFFFDA",
 		`"line1\` + "\n" + `line2"`: "line1line2", // line continuation
 		`42`:                        int64(42),
 		`-7`:                        int64(-7),
@@ -37,6 +41,9 @@ func TestParsePrimitives(t *testing.T) {
 		`{"quoted": 1}`:             map[string]any{"quoted": int64(1)},
 		`[[1, 2], [3]]`:             []any{[]any{int64(1), int64(2)}, []any{int64(3)}},
 		`{"a": {"b": 1}}`:           map[string]any{"a": map[string]any{"b": int64(1)}},
+
+		// A line continuation inside a surrogate pair adds nothing.
+		`"\ud83d\` + "\n" + `\ude00"`: "😀",
 	}
 	for src, want := range cases {
 		t.Run(src, func(t *testing.T) {

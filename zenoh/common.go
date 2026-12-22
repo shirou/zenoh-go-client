@@ -205,21 +205,17 @@ func (id Id) IsZero() bool { return len(id.bytes) == 0 }
 // Equal reports whether two Ids have the same bytes.
 func (id Id) Equal(other Id) bool { return bytes.Equal(id.bytes, other.bytes) }
 
-// ToWireID converts the public Id to the internal wire representation.
+// toWireID converts the public Id to the internal wire representation.
 // Returns the zero wire.ZenohID for an empty Id. The returned ZenohID owns
 // its Bytes slice (copied from the source).
-//
-// This is an internal-leaning helper exposed so the zenoh package itself
-// (which bridges between the public API and internal/wire) does not need to
-// reach into the private byte field. User code should not need it.
-func (id Id) ToWireID() wire.ZenohID {
+func (id Id) toWireID() wire.ZenohID {
 	return wire.ZenohID{Bytes: bytes.Clone(id.bytes)}
 }
 
-// IdFromWireID builds a public Id from a wire ZenohID, dropping zero
+// idFromWireID builds a public Id from a wire ZenohID, dropping zero
 // high-order bytes as NewIdFromBytes does: a peer such as an older version
 // of this client may send them, and the Id must still Equal the one built
 // from its hex. A zero-length or all-zero wire ZenohID maps to the zero Id.
-func IdFromWireID(z wire.ZenohID) Id {
+func idFromWireID(z wire.ZenohID) Id {
 	return Id{bytes: bytes.Clone(trimZIDBytes(z.Bytes))}
 }

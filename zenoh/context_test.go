@@ -46,6 +46,45 @@ func TestCancelledContextIsRefused(t *testing.T) {
 	}
 }
 
+// TestUnusableCalls makes every call that takes a key expression with the
+// zero one and, once the session is closed, with a valid one.
+func TestUnusableCalls(t *testing.T) {
+	_, sess := openMockSession(t)
+	ke := mustKeyExpr(t, "demo/unusable")
+	handler := func(*Query) {}
+	calls := map[string]func(KeyExpr) error{
+		"Put":               func(ke KeyExpr) error { return sess.Put(ke, NewZBytesFromString("x"), nil) },
+		"Delete":            func(ke KeyExpr) error { return sess.Delete(ke, nil) },
+		"Get":               func(ke KeyExpr) error { _, err := sess.Get(ke, nil); return err },
+		"DeclarePublisher":  func(ke KeyExpr) error { _, err := sess.DeclarePublisher(ke, nil); return err },
+		"DeclareQuerier":    func(ke KeyExpr) error { _, err := sess.DeclareQuerier(ke, nil); return err },
+		"DeclareQueryable":  func(ke KeyExpr) error { _, err := sess.DeclareQueryable(ke, handler, nil); return err },
+		"DeclareSubscriber": func(ke KeyExpr) error { _, err := sess.DeclareSubscriber(ke, NewFifoChannel[Sample](1)); return err },
+		"DeclareToken":      func(ke KeyExpr) error { _, err := sess.Liveliness().DeclareToken(ke, nil); return err },
+		"liveliness Get":    func(ke KeyExpr) error { _, err := sess.Liveliness().Get(ke, nil); return err },
+		"liveliness Subscribe": func(ke KeyExpr) error {
+			_, err := sess.Liveliness().DeclareSubscriber(ke, NewFifoChannel[Sample](1), nil)
+			return err
+		},
+	}
+	for name, call := range calls {
+		if err := call(KeyExpr{}); !errors.Is(err, ErrInvalidKeyExpr) {
+			t.Errorf("%s with a zero KeyExpr = %v, want ErrInvalidKeyExpr", name, err)
+		}
+	}
+	if _, err := sess.DeclareQueryable(ke, nil, nil); err == nil || errors.Is(err, ErrInvalidKeyExpr) {
+		t.Errorf("DeclareQueryable with a nil handler = %v, want an error about the handler", err)
+	}
+	if err := sess.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range calls {
+		if err := call(ke); !errors.Is(err, ErrSessionClosed) {
+			t.Errorf("%s on a closed session = %v, want ErrSessionClosed", name, err)
+		}
+	}
+}
+
 // TestOpenCancelAbortsDial dials a TEST-NET-1 address (RFC 5737), where a
 // connection attempt normally stays unanswered.
 func TestOpenCancelAbortsDial(t *testing.T) {

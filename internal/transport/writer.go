@@ -91,7 +91,7 @@ func WriterLoop(
 			// exit. The link is still open so the items make it to the
 			// wire; GracefulShutdown closes the link only after we
 			// finish.
-			drainOnExit(outQ, batcher, lnk, logger, writeDead)
+			drainAvailable(outQ, batcher, lnk, logger, writeDead)
 			return
 		case <-closing:
 			discardQueued(outQ, batcher)
@@ -108,38 +108,6 @@ func discardQueued(outQ <-chan OutboundItem, batcher *Batcher) {
 		case item := <-outQ:
 			countDropped(batcher, item)
 		default:
-			return
-		}
-	}
-}
-
-// drainOnExit consumes every item already sitting in outQ and forwards
-// each through handleItem, then flushes. Returns once outQ is empty for
-// at least one default-branch poll. Used by the graceful-stop path.
-func drainOnExit(
-	outQ <-chan OutboundItem,
-	batcher *Batcher,
-	lnk link.Link,
-	logger *slog.Logger,
-	writeDead bool,
-) {
-	for {
-		select {
-		case item := <-outQ:
-			if writeDead {
-				countDropped(batcher, item)
-				continue
-			}
-			if err := handleItem(item, batcher, lnk, logger); err != nil {
-				logWriteErr(logger, "writer: link write failed during drain", err)
-				writeDead = true
-			}
-		default:
-			if !writeDead {
-				if err := batcher.FlushAll(); err != nil {
-					logWriteErr(logger, "writer: link flush failed during drain", err)
-				}
-			}
 			return
 		}
 	}

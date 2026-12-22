@@ -15,19 +15,6 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// sessionModeToWire converts the public SessionMode to the wire-level
-// WhatAmI used in INIT/OPEN/JOIN handshakes.
-func sessionModeToWire(m SessionMode) wire.WhatAmI {
-	switch m {
-	case ModePeer:
-		return wire.WhatAmIPeer
-	case ModeRouter:
-		return wire.WhatAmIRouter
-	default:
-		return wire.WhatAmIClient
-	}
-}
-
 // Session is a client's connection to a router or peer, or a peer's
 // connections to other nodes. Session values are safe for concurrent use.
 //
@@ -48,6 +35,18 @@ type Session struct {
 
 	// lastTimestamp is the NTP64 time NewTimestamp returned last.
 	lastTimestamp atomic.Uint64
+}
+
+// checkUsable returns ErrSessionClosed if the session is closed, and
+// ErrInvalidKeyExpr if keyExpr is the zero value.
+func (s *Session) checkUsable(keyExpr KeyExpr) error {
+	if s.closed.Load() {
+		return ErrSessionClosed
+	}
+	if keyExpr.IsZero() {
+		return ErrInvalidKeyExpr
+	}
+	return nil
 }
 
 // Open dials the first reachable endpoint in cfg.Endpoints, then
@@ -104,8 +103,8 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 
 	ocfg := orchestrator.Config{
 		Peer:            cfg.Mode == ModePeer,
-		ZID:             zid.ToWireID(),
-		WhatAmI:         sessionModeToWire(cfg.Mode),
+		ZID:             zid.toWireID(),
+		WhatAmI:         wire.WhatAmI(cfg.Mode.AsWhatAmI()),
 		ListenEndpoints: cfg.ListenEndpoints,
 		Link:            linkCfg,
 		UsrPwd:          usrpwd,
@@ -151,7 +150,7 @@ func peerScoutConfig(cfg Config, zid Id, logger *slog.Logger) (*scout.Options, u
 	}
 	// Disable the implicit timeout — peer-mode scouting runs until Close.
 	opts.Timeout = -1
-	opts.ZID = zid.ToWireID()
+	opts.ZID = zid.toWireID()
 	return &opts, uint8(mask)
 }
 
@@ -176,7 +175,7 @@ func (s *Session) MulticastPeers() []Id {
 	var out []Id
 	for _, rt := range s.inner.SnapshotMulticastRuntimes() {
 		for _, e := range rt.Table().Snapshot() {
-			out = append(out, IdFromWireID(e.ZID))
+			out = append(out, idFromWireID(e.ZID))
 		}
 	}
 	return out
@@ -203,7 +202,7 @@ func (s *Session) peerIDsByRole(role wire.WhatAmI) []Id {
 			return
 		}
 		if rt.Result.PeerWhatAmI == role {
-			out = append(out, IdFromWireID(rt.Result.PeerZID))
+			out = append(out, idFromWireID(rt.Result.PeerZID))
 		}
 	})
 	return out
@@ -240,7 +239,7 @@ func validateNamespace(ns string) error {
 // resolveZID parses hex or falls back to a fresh random ID.
 func resolveZID(hexStr string) (Id, error) {
 	if hexStr == "" {
-		return IdFromWireID(wire.RandomZenohID()), nil
+		return idFromWireID(wire.RandomZenohID()), nil
 	}
 	return NewIdFromHex(hexStr)
 }

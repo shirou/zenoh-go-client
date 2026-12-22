@@ -22,7 +22,6 @@ type LivelinessEvent struct {
 type LivelinessDeliverFn func(LivelinessEvent)
 
 type livelinessSubEntry struct {
-	id      uint32
 	keyExpr keyexpr.KeyExpr
 	history bool
 	deliver LivelinessDeliverFn
@@ -57,7 +56,7 @@ func (s *Session) regLivelinessSubs() *livelinessSubs {
 func (s *Session) RegisterLivelinessSubscriber(id uint32, ke keyexpr.KeyExpr, history bool, deliver LivelinessDeliverFn) (replay func()) {
 	tokens := s.regInboundTokens()
 	reg := s.regLivelinessSubs()
-	entry := &livelinessSubEntry{id: id, keyExpr: ke, history: history, deliver: deliver}
+	entry := &livelinessSubEntry{keyExpr: ke, history: history, deliver: deliver}
 	// Lock order inboundTokens → livelinessSubs, as in onTokenDeclare, so
 	// a token arriving concurrently is either in the replay snapshot or
 	// dispatched to the new subscriber, never both or neither.

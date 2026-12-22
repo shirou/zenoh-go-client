@@ -23,7 +23,7 @@ import (
 // Endpoints are parse-validated up front so a malformed entry fails Start
 // immediately rather than feeding an infinite log-spam retry loop.
 func (o *Orchestrator) openPeer(ctx context.Context) error {
-	udpEndpoints, tcpEndpoints, err := splitMulticastEndpoints(o.cfg.Endpoints)
+	udpEndpoints, unicastEndpoints, err := splitMulticastEndpoints(o.cfg.Endpoints)
 	if err != nil {
 		return fmt.Errorf("connect endpoint: %w", err)
 	}
@@ -47,7 +47,7 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 		o.listenersMu.Unlock()
 		o.peerWG.Go(func() { o.runAcceptLoop(ln) })
 	}
-	for _, ep := range tcpEndpoints {
+	for _, ep := range unicastEndpoints {
 		o.peerWG.Go(func() { o.runOutboundLoop([]string{ep}) })
 	}
 	for _, group := range o.cfg.OneOfEndpoints {
@@ -70,7 +70,7 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 // transports) and everything else (unicast). A parse failure is surfaced
 // as an error so the caller can fail Start instead of letting the bad
 // endpoint loop forever in runOutboundLoop.
-func splitMulticastEndpoints(eps []string) (udp, other []string, err error) {
+func splitMulticastEndpoints(eps []string) (udp, unicast []string, err error) {
 	for _, ep := range eps {
 		loc, perr := locator.Parse(ep)
 		if perr != nil {
@@ -79,10 +79,10 @@ func splitMulticastEndpoints(eps []string) (udp, other []string, err error) {
 		if loc.Scheme == locator.SchemeUDP {
 			udp = append(udp, ep)
 		} else {
-			other = append(other, ep)
+			unicast = append(unicast, ep)
 		}
 	}
-	return udp, other, nil
+	return udp, unicast, nil
 }
 
 // validateEndpointsParse checks every entry parses as a locator. Used for

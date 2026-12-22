@@ -60,11 +60,8 @@ func (s *Session) Put(keyExpr KeyExpr, payload ZBytes, opts *PutOptions) error {
 // PutWithContext is Put with a caller-supplied context, which bounds the wait
 // for a link that has no room for the sample.
 func (s *Session) PutWithContext(ctx context.Context, keyExpr KeyExpr, payload ZBytes, opts *PutOptions) error {
-	if s.closed.Load() {
-		return ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -94,11 +91,8 @@ func (s *Session) Delete(keyExpr KeyExpr, opts *PutOptions) error {
 
 // DeleteWithContext is Delete with a caller-supplied context.
 func (s *Session) DeleteWithContext(ctx context.Context, keyExpr KeyExpr, opts *PutOptions) error {
-	if s.closed.Load() {
-		return ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -167,7 +161,6 @@ func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody, qos wire
 	}
 	sample.KeyExpr = keyExpr.String()
 	sample.ParsedKeyExpr = keyExpr.internalKeyExpr()
-	sample.SourceZID = s.zid.ToWireID()
 	sample.QoS = qos
 	sample.TimestampStack = stack
 	s.inner.DispatchLocalPush(keyExpr.internalKeyExpr(), sample)
@@ -190,7 +183,7 @@ func timestampToWire(ts TimeStamp, has bool) *wire.Timestamp {
 	if !has {
 		return nil
 	}
-	return &wire.Timestamp{NTP64: ts.Time(), ZID: ts.Id().ToWireID()}
+	return &wire.Timestamp{NTP64: ts.Time(), ZID: ts.Id().toWireID()}
 }
 
 // mapSendErr converts the inner session's send errors into the public

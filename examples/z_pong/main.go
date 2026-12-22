@@ -19,11 +19,8 @@ func main() {
 	noExpress := flag.Bool("no-express", false, "disable express batching")
 	flag.Parse()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	go func() { <-sig; cancel() }()
 
 	openCtx, openCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer openCancel()

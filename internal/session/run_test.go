@@ -113,23 +113,13 @@ func TestSessionRunHandshakeAndKeepalive(t *testing.T) {
 	}
 }
 
-// TestSessionRunPeerCloseTriggersShutdown: peer sends CLOSE → reader
-// observes it, triggers link close, client-side shuts down cleanly.
+// TestSessionRunPeerCloseTriggersShutdown: a CLOSE from the peer ends the
+// Runtime even if the peer leaves the link open.
 func TestSessionRunPeerCloseTriggersShutdown(t *testing.T) {
 	s, rt := startClient(t, 10_000, func(peer link.Link) {
 		closeBytes, _ := codec.EncodeToBytes(&wire.Close{Session: true, Reason: wire.CloseReasonExpired})
 		_ = peer.WriteBatch(closeBytes)
-		_ = peer.Close()
 	})
-
-	select {
-	case reason := <-rt.PeerClose:
-		if reason != wire.CloseReasonExpired {
-			t.Errorf("peer close reason = %#x, want %#x", reason, wire.CloseReasonExpired)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("peer close not observed within 2s")
-	}
 	waitLinkClosed(t, rt)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)

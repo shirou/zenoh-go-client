@@ -13,7 +13,7 @@ import (
 // WhatAmI (bits 1:0) into a single byte followed by (1+zid_len) bytes.
 //
 // Bytes aliases the decoder buffer by default. Callers that must retain a
-// ZenohID across batch reads should Clone it (use zenoh.IdFromWireID which
+// ZenohID across batch reads should Clone it (use zenoh.idFromWireID which
 // does this at the public-API boundary).
 type ZenohID struct {
 	Bytes []byte
@@ -79,7 +79,7 @@ func EncodeZIDBytes(w *codec.Writer, zid ZenohID, zidLen int) error {
 
 // DecodeZIDBytes reads zid_len bytes and returns a ZenohID whose Bytes
 // aliases the reader's backing buffer. Callers that retain the ZenohID past
-// the next batch read must clone it (e.g. via zenoh.IdFromWireID).
+// the next batch read must clone it (e.g. via zenoh.idFromWireID).
 //
 // Like zenoh-rust (uhlc::ID's TryFrom<&[u8]>), it rejects more than 16
 // bytes and a zero value, and drops zero high-order bytes, so an ID sent

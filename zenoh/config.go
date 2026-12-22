@@ -457,6 +457,18 @@ func asSubtree(n any) (tree subtree, strict, ok bool) {
 	return nil, false, false
 }
 
+// set is a leaf that stores what parse makes of the value.
+func set[T any](parse func(v any, path string) (T, error), store func(*Config, T)) leaf {
+	return func(c *Config, v any, p string) error {
+		x, err := parse(v, p)
+		if err != nil {
+			return err
+		}
+		store(c, x)
+		return nil
+	}
+}
+
 // perRole lets l's value also be given as {router: ..., peer: ...,
 // client: ...}. The value for c.Mode is applied; without one the setting
 // goes back to its default, so reset must clear every field l sets. The
@@ -499,14 +511,8 @@ func perRole(l leaf, reset func(*Config)) leaf {
 }
 
 var listenHandlers = subtree{
-	keyEndpoints: perRole(func(c *Config, v any, p string) error {
-		eps, err := asStringSlice(v, p)
-		if err != nil {
-			return err
-		}
-		c.ListenEndpoints = eps
-		return nil
-	}, func(c *Config) { c.ListenEndpoints = nil }),
+	keyEndpoints: perRole(set(asStringSlice, func(c *Config, eps []string) { c.ListenEndpoints = eps }),
+		func(c *Config) { c.ListenEndpoints = nil }),
 }
 
 var connectHandlers = subtree{
@@ -521,124 +527,49 @@ var connectHandlers = subtree{
 		return nil
 	}, func(c *Config) { c.Endpoints, c.OneOfEndpoints = nil, nil }),
 	keyRetry: subtree{
-		keyPeriodInitMs: perRole(func(c *Config, v any, p string) error {
-			ms, err := asRetryMillis(v, p)
-			if err != nil {
-				return err
-			}
-			c.ReconnectInitial = time.Duration(ms) * time.Millisecond
-			return nil
-		}, func(c *Config) { c.ReconnectInitial = 0 }),
-		keyPeriodMaxMs: perRole(func(c *Config, v any, p string) error {
-			ms, err := asRetryMillis(v, p)
-			if err != nil {
-				return err
-			}
-			c.ReconnectMax = time.Duration(ms) * time.Millisecond
-			return nil
-		}, func(c *Config) { c.ReconnectMax = 0 }),
-		keyPeriodIncreaseFactor: perRole(func(c *Config, v any, p string) error {
-			f, err := asFloat(v, p)
-			if err != nil {
-				return err
-			}
-			c.ReconnectFactor = f
-			return nil
-		}, func(c *Config) { c.ReconnectFactor = 0 }),
+		keyPeriodInitMs: perRole(set(asRetryMillis, func(c *Config, ms uint64) { c.ReconnectInitial = time.Duration(ms) * time.Millisecond }),
+			func(c *Config) { c.ReconnectInitial = 0 }),
+		keyPeriodMaxMs: perRole(set(asRetryMillis, func(c *Config, ms uint64) { c.ReconnectMax = time.Duration(ms) * time.Millisecond }),
+			func(c *Config) { c.ReconnectMax = 0 }),
+		keyPeriodIncreaseFactor: perRole(set(asFloat, func(c *Config, f float64) { c.ReconnectFactor = f }),
+			func(c *Config) { c.ReconnectFactor = 0 }),
 	},
 }
 
 var scoutingHandlers = subtree{
-	keyTimeout: leaf(func(c *Config, v any, p string) error {
-		ms, err := asUint(v, p)
-		if err != nil {
-			return err
-		}
-		c.Scouting.Timeout = time.Duration(ms) * time.Millisecond
-		return nil
-	}),
+	keyTimeout: set(asUint, func(c *Config, ms uint64) { c.Scouting.Timeout = time.Duration(ms) * time.Millisecond }),
 	keyMulticast: subtree{
-		keyEnabled: leaf(func(c *Config, v any, p string) error {
-			b, err := asBool(v, p)
-			if err != nil {
-				return err
-			}
+		keyEnabled: set(asBool, func(c *Config, b bool) {
 			if b {
 				c.Scouting.MulticastMode = MulticastAuto
 			} else {
 				c.Scouting.MulticastMode = MulticastOff
 			}
-			return nil
 		}),
-		keyAddress: leaf(func(c *Config, v any, p string) error {
-			s, err := asString(v, p)
-			if err != nil {
-				return err
-			}
-			c.Scouting.MulticastAddress = s
-			return nil
-		}),
-		keyInterface: leaf(func(c *Config, v any, p string) error {
-			s, err := asString(v, p)
-			if err != nil {
-				return err
-			}
+		keyAddress: set(asString, func(c *Config, s string) { c.Scouting.MulticastAddress = s }),
+		keyInterface: set(asString, func(c *Config, s string) {
 			if s == "auto" {
 				s = ""
 			}
 			c.Scouting.MulticastInterface = s
-			return nil
 		}),
-		keyTTL: leaf(func(c *Config, v any, p string) error {
-			n, err := asUint(v, p)
-			if err != nil {
-				return err
-			}
-			c.Scouting.MulticastTTL = int(n)
-			return nil
-		}),
-		keyListen: perRole(func(c *Config, v any, p string) error {
-			b, err := asBool(v, p)
-			if err != nil {
-				return err
-			}
-			c.Scouting.MulticastListen = b
-			return nil
-		}, func(c *Config) { c.Scouting.MulticastListen = false }),
-		keyAutoconnect: perRole(func(c *Config, v any, p string) error {
-			mask, err := parseAutoconnect(v, p)
-			if err != nil {
-				return err
-			}
-			c.AutoconnectMask = mask
-			return nil
-		}, func(c *Config) { c.AutoconnectMask = 0 }),
+		keyTTL: set(asUint, func(c *Config, n uint64) { c.Scouting.MulticastTTL = int(n) }),
+		keyListen: perRole(set(asBool, func(c *Config, b bool) { c.Scouting.MulticastListen = b }),
+			func(c *Config) { c.Scouting.MulticastListen = false }),
+		keyAutoconnect: perRole(set(parseAutoconnect, func(c *Config, mask What) { c.AutoconnectMask = mask }),
+			func(c *Config) { c.AutoconnectMask = 0 }),
 	},
 }
 
 var transportHandlers = subtree{
 	keyUnicast: subtree{
 		keyCompression: subtree{
-			keyEnabled: leaf(func(c *Config, v any, p string) error {
-				b, err := asBool(v, p)
-				if err != nil {
-					return err
-				}
-				c.Compression = b
-				return nil
-			}),
+			keyEnabled: set(asBool, func(c *Config, b bool) { c.Compression = b }),
 		},
 	},
 	keyMulticast: subtree{
 		keyQoS: subtree{
-			keyEnabled: leaf(func(c *Config, v any, p string) error {
-				b, err := asBool(v, p)
-				if err != nil {
-					return err
-				}
-				c.MulticastQoS = b
-				return nil
-			}),
+			keyEnabled: set(asBool, func(c *Config, b bool) { c.MulticastQoS = b }),
 		},
 	},
 	keyLink: subtree{
@@ -705,7 +636,7 @@ func optionalString(field func(*Config) *string) leaf {
 
 // tlsBool is a leaf for a bool under transport/link/tls. null, which
 // rust's DEFAULT_CONFIG.json5 uses for "unset", leaves the field as it is.
-func tlsBool(set func(*TLSConfig, bool)) leaf {
+func tlsBool(store func(*TLSConfig, bool)) leaf {
 	return func(c *Config, v any, p string) error {
 		if v == nil {
 			return nil
@@ -714,7 +645,7 @@ func tlsBool(set func(*TLSConfig, bool)) leaf {
 		if err != nil {
 			return err
 		}
-		set(&c.TLS, b)
+		store(&c.TLS, b)
 		return nil
 	}
 }

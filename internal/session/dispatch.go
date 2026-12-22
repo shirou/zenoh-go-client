@@ -36,7 +36,7 @@ func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayT
 			if err != nil {
 				return fmt.Errorf("dispatch PUSH: %w", err)
 			}
-			return s.onPushFromPeer(push, peerZID, aliases)
+			return s.onPush(push, aliases)
 		case wire.IDNetworkRequest:
 			req, err := wire.DecodeRequest(r, h)
 			if err != nil {
@@ -99,26 +99,12 @@ func (s *Session) onRequest(req *wire.Request, srcZID wire.ZenohID, aliases *rem
 		TimestampStack: wire.FindTimestampStack(req.Extensions),
 		Requester:      string(srcZID.Bytes),
 	}
-	full, resolution := s.resolveKey(req.KeyExpr, aliases)
-	if resolution != keyResolved {
-		if resolution == keyUnknownAlias {
-			s.logger.Warn("dispatch REQUEST with unknown ExprId alias",
-				"scope", req.KeyExpr.Scope)
-		}
+	ke, ok := s.resolveKeyExpr("REQUEST", req.KeyExpr, aliases)
+	if !ok {
 		s.FinishQuery(&qr)
 		return nil
 	}
-	ke, err := keyexpr.New(full)
-	if err != nil {
-		// The message decoded cleanly, so the stream is still in sync. A
-		// key this client cannot parse must not tear the link down — the
-		// rust client logs and continues (api/session.rs). Skip the
-		// message.
-		s.logger.Warn("dispatch REQUEST: unsupported key; skipping", "key", full, "err", err)
-		s.FinishQuery(&qr)
-		return nil
-	}
-	qr.KeyExpr, qr.ParsedKeyExpr = full, ke
+	qr.KeyExpr, qr.ParsedKeyExpr = ke.String(), ke
 	if req.Body != nil {
 		qr.SetBody(req.Body)
 		qr.Attachment = bytes.Clone(qr.Attachment)
@@ -279,36 +265,37 @@ func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID, aliase
 // onMatchingEntityDeclare resolves the incoming key expression (honouring
 // receive-side aliases) and feeds it into the matching registry.
 func (s *Session) onMatchingEntityDeclare(kind MatchingKind, srcZID wire.ZenohID, body *wire.DeclareEntity, aliases *remoteAliases) error {
-	ke := s.resolveMatchingKey(body.KeyExpr, aliases, kind)
-	if ke.IsZero() {
+	msgType := "D_SUBSCRIBER"
+	if kind == MatchingQueryables {
+		msgType = "D_QUERYABLE"
+	}
+	ke, ok := s.resolveKeyExpr(msgType, body.KeyExpr, aliases)
+	if !ok {
 		return nil
 	}
 	s.onMatchingDeclare(kind, srcZID, body.EntityID, ke)
 	return nil
 }
 
-// resolveMatchingKey returns the zero KeyExpr, after logging why, when w
-// does not resolve to a key we support.
-func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, kind MatchingKind) keyexpr.KeyExpr {
-	full, resolution := s.resolveKey(w, aliases)
-	if resolution == keyOutOfNamespace {
-		return keyexpr.KeyExpr{}
-	}
-	if resolution != keyResolved || full == "" {
-		// Router sent an unresolvable alias. Log once and ignore; the next
-		// D_KEYEXPR should repair the table.
-		s.logger.Warn("dispatch: matching entity with unknown alias",
-			"kind", kind, "scope", w.Scope)
-		return keyexpr.KeyExpr{}
+// resolveKeyExpr resolves the key of a received message; msgType names the
+// message in the log. ok is false for a key this session cannot use. That
+// skips the message rather than ending the link: it decoded cleanly, so the
+// ones after it are fine. zenoh-rust does the same (api/session.rs).
+func (s *Session) resolveKeyExpr(msgType string, we wire.WireExpr, aliases *remoteAliases) (ke keyexpr.KeyExpr, ok bool) {
+	full, resolution := s.resolveKey(we, aliases)
+	switch resolution {
+	case keyOutOfNamespace:
+		return keyexpr.KeyExpr{}, false
+	case keyUnknownAlias:
+		s.logger.Warn("dispatch: unknown ExprId alias; skipping", "msg_type", msgType, "scope", we.Scope)
+		return keyexpr.KeyExpr{}, false
 	}
 	ke, err := keyexpr.New(full)
 	if err != nil {
-		// A key this client cannot parse must not be link-fatal; skip the declaration like the rust client does.
-		s.logger.Warn("dispatch: matching entity with unsupported key; skipping",
-			"kind", kind, "key", full, "err", err)
-		return keyexpr.KeyExpr{}
+		s.logger.Warn("dispatch: unsupported key; skipping", "msg_type", msgType, "key", full, "err", err)
+		return keyexpr.KeyExpr{}, false
 	}
-	return ke
+	return ke, true
 }
 
 // onTokenDeclare follows zenoh-rust's DeclareToken handling
@@ -317,21 +304,12 @@ func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, ki
 // (rust keys by entity id alone; see inboundTokenKey) and, if it answers
 // an INTEREST's Current part, only to subscribers with history.
 func (s *Session) onTokenDeclare(d *wire.Declare, srcZID wire.ZenohID, body *wire.DeclareEntity, aliases *remoteAliases) error {
-	full, resolution := s.resolveKey(body.KeyExpr, aliases)
-	if resolution != keyResolved {
-		if resolution == keyUnknownAlias {
-			s.logger.Warn("dispatch D_TOKEN with unknown ExprId alias",
-				"scope", body.KeyExpr.Scope)
-		}
-		return nil
-	}
-	ke, err := keyexpr.New(full)
-	if err != nil {
-		s.logger.Warn("dispatch D_TOKEN: unsupported key; skipping", "key", full, "err", err)
+	ke, ok := s.resolveKeyExpr("D_TOKEN", body.KeyExpr, aliases)
+	if !ok {
 		return nil
 	}
 	ev := LivelinessEvent{
-		KeyExpr:       full,
+		KeyExpr:       ke.String(),
 		ParsedKeyExpr: ke,
 		IsAlive:       true,
 	}
@@ -347,7 +325,7 @@ func (s *Session) onTokenDeclare(d *wire.Declare, srcZID wire.ZenohID, body *wir
 			// a real id (to a subscriber dropped meanwhile) is remembered:
 			// the router undeclares that token by id alone.
 			s.logger.Debug("dispatch D_TOKEN: reply to a finished liveliness Get; dropping",
-				"interestID", d.InterestID, "key", full)
+				"interestID", d.InterestID, "key", ke.String())
 			return nil
 		}
 	}
@@ -393,22 +371,11 @@ func (s *Session) onTokenUndeclare(d *wire.Declare, srcZID wire.ZenohID, body *w
 	return nil
 }
 
-// onPushFromPeer builds a PushSample from the decoded PUSH and routes
-// it to every matching subscriber. srcZID identifies the originating
-// peer; populated for both unicast (the Runtime's peer ZID) and
-// multicast (decoded from the datagram source).
-func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID, aliases *remoteAliases) error {
-	full, resolution := s.resolveKey(p.KeyExpr, aliases)
-	if resolution != keyResolved {
-		if resolution == keyUnknownAlias {
-			s.logger.Warn("dispatch PUSH with unknown ExprId alias",
-				"scope", p.KeyExpr.Scope)
-		}
-		return nil
-	}
-	ke, err := keyexpr.New(full)
-	if err != nil {
-		s.logger.Warn("dispatch PUSH: unsupported key; skipping", "key", full, "err", err)
+// onPush builds a PushSample from the decoded PUSH and routes it to every
+// matching subscriber.
+func (s *Session) onPush(p *wire.Push, aliases *remoteAliases) error {
+	ke, ok := s.resolveKeyExpr("PUSH", p.KeyExpr, aliases)
+	if !ok {
 		return nil
 	}
 
@@ -416,7 +383,7 @@ func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID, aliases *rem
 	if !ok {
 		return fmt.Errorf("dispatch PUSH: unknown body type %T", p.Body)
 	}
-	sample.KeyExpr, sample.ParsedKeyExpr, sample.SourceZID = full, ke, srcZID
+	sample.KeyExpr, sample.ParsedKeyExpr = ke.String(), ke
 	sample.QoS = wire.FindQoS(p.Extensions)
 	sample.TimestampStack = wire.FindTimestampStack(p.Extensions)
 	s.dispatchPush(ke, sample, false)

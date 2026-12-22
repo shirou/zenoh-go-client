@@ -103,6 +103,16 @@ func TestRemoteAliasScopedDeclare(t *testing.T) {
 	expectKeys(t, got, "ours/leaf")
 }
 
+// A key that is no valid key expression costs its own message only.
+func TestUnsupportedKeyIsSkipped(t *testing.T) {
+	s := New()
+	got := subscribeAll(t, s)
+	d := s.networkDispatcher(wire.ZenohID{Bytes: []byte{1}}, nil)
+	feed(t, d, putTo(wire.WireExpr{Suffix: "a//b"}))
+	feed(t, d, putTo(wire.WireExpr{Suffix: "a/b"}))
+	expectKeys(t, got, "a/b")
+}
+
 // REQUEST goes through the same alias table as PUSH.
 func TestRequestResolvesRemoteAlias(t *testing.T) {
 	s := New()

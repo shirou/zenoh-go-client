@@ -64,7 +64,6 @@ func (q *QueryReceived) queryDone() bool {
 type QueryDeliverFn func(QueryReceived)
 
 type queryableEntry struct {
-	id       uint32
 	keyExpr  keyexpr.KeyExpr
 	deliver  QueryDeliverFn
 	complete bool // QueryableInfo.Complete flag for D_QUERYABLE replay on reconnect
@@ -90,7 +89,7 @@ func (s *Session) regQueryables() *queryables {
 func (s *Session) RegisterQueryable(id uint32, ke keyexpr.KeyExpr, deliver QueryDeliverFn, complete bool, origin Locality) {
 	reg := s.regQueryables()
 	reg.mu.Lock()
-	reg.byID[id] = &queryableEntry{id: id, keyExpr: ke, deliver: deliver, complete: complete, origin: origin}
+	reg.byID[id] = &queryableEntry{keyExpr: ke, deliver: deliver, complete: complete, origin: origin}
 	reg.mu.Unlock()
 }
 

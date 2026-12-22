@@ -86,11 +86,11 @@ func TestIdBounds(t *testing.T) {
 	}
 	// A wire ID with zero high-order bytes (an older Go peer) equals the
 	// normalized one; an all-zero wire ID is the zero Id.
-	if !IdFromWireID(wire.ZenohID{Bytes: []byte{1, 2, 0, 0}}).Equal(mustId(t, []byte{1, 2})) {
-		t.Error("IdFromWireID(01 02 00 00) != Id(01 02)")
+	if !idFromWireID(wire.ZenohID{Bytes: []byte{1, 2, 0, 0}}).Equal(mustId(t, []byte{1, 2})) {
+		t.Error("idFromWireID(01 02 00 00) != Id(01 02)")
 	}
-	if !IdFromWireID(wire.ZenohID{Bytes: []byte{0, 0}}).IsZero() {
-		t.Error("IdFromWireID(00 00) is not the zero Id")
+	if !idFromWireID(wire.ZenohID{Bytes: []byte{0, 0}}).IsZero() {
+		t.Error("idFromWireID(00 00) is not the zero Id")
 	}
 	// Zero high-order bytes are dropped, as rust does.
 	trimmed, err := NewIdFromBytes([]byte{1, 2, 0, 0})
@@ -107,21 +107,8 @@ func TestIdZero(t *testing.T) {
 	if zero.Len() != 0 {
 		t.Errorf("zero Id len = %d, want 0", zero.Len())
 	}
-	if !IdFromWireID(zero.ToWireID()).IsZero() {
+	if !idFromWireID(zero.toWireID()).IsZero() {
 		t.Error("zero Id roundtrip should stay zero")
-	}
-}
-
-func TestCloseReasonError(t *testing.T) {
-	err := CloseReasonError(CloseReasonConnectionToSelf)
-	if err.Code != -107 {
-		t.Errorf("Code = %d, want -107", err.Code)
-	}
-
-	// errors.Is works by matching Code
-	target := ZError{Code: -107}
-	if !errors.Is(err, target) {
-		t.Errorf("errors.Is should match by Code")
 	}
 }
 
@@ -129,11 +116,8 @@ func TestCloseReasonError(t *testing.T) {
 // errors.Is with the Code-based comparison doesn't conflate them.
 func TestSentinelCodesDistinct(t *testing.T) {
 	sentinels := []ZError{
-		ErrNotImplemented,
 		ErrAlreadyDropped,
 		ErrConnectionLost,
-		ErrPayloadTooLarge,
-		ErrAllEndpointsFailed,
 		ErrSessionClosed,
 		ErrInvalidKeyExpr,
 		ErrSessionNotReady,
@@ -148,9 +132,11 @@ func TestSentinelCodesDistinct(t *testing.T) {
 		seen[s.Code] = s.Msg
 	}
 
-	// errors.Is must differentiate NotImplemented from SessionNotReady.
-	if errors.Is(ErrSessionNotReady, ErrNotImplemented) {
-		t.Error("ErrSessionNotReady should not match ErrNotImplemented")
+	if errors.Is(ErrSessionNotReady, ErrConnectionLost) {
+		t.Error("ErrSessionNotReady should not match ErrConnectionLost")
+	}
+	if !errors.Is(ErrSessionNotReady, ZError{Code: ErrSessionNotReady.Code, Msg: "other text"}) {
+		t.Error("ErrSessionNotReady should match its Code whatever the Msg")
 	}
 }
 

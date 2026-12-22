@@ -140,7 +140,7 @@ func buildScoutOptions(config Config, options *ScoutOptions) (scout.Options, err
 		if err != nil {
 			return scout.Options{}, fmt.Errorf("zenoh: Scout invalid ZID: %w", err)
 		}
-		zid = id.ToWireID()
+		zid = id.toWireID()
 	}
 
 	timeout := time.Duration(options.TimeoutMs) * time.Millisecond
@@ -173,7 +173,7 @@ func buildScoutOptions(config Config, options *ScoutOptions) (scout.Options, err
 func helloFromInternal(h scout.Hello) Hello {
 	return Hello{
 		whatAmI:  WhatAmI(h.WhatAmI),
-		zid:      IdFromWireID(h.ZID),
+		zid:      idFromWireID(h.ZID),
 		locators: h.Locators,
 	}
 }

@@ -225,11 +225,8 @@ func (s *Session) Get(keyExpr KeyExpr, opts *GetOptions) (<-chan Reply, error) {
 // GetWithContext is Get with a caller-supplied context. Cancelling ctx
 // ends the Get and closes the reply channel. opts.Timeout applies as well.
 func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *GetOptions) (<-chan Reply, error) {
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -308,7 +305,7 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 	out := make(chan Reply, bufSize)
 	translatorExited := make(chan struct{})
 	if ctx.Done() != nil || timeout > 0 {
-		go s.runGetCancel(ctx, timeout, reqID, translatorExited)
+		go runCancelWatcher(ctx, timeout, translatorExited, func() { s.inner.CancelGet(reqID) })
 	}
 	mode := ConsolidationAuto
 	if o.HasConsolidation {
@@ -563,14 +560,6 @@ func mergeCancelContexts(a, b context.Context) (context.Context, func()) {
 		stopAfterFunc()
 		cancel()
 	}
-}
-
-// runGetCancel waits for ctx cancellation, a timeout expiry, or the Get to
-// terminate naturally (translatorExited closed). When ctx/timeout fires
-// first, it calls CancelGet so the translator exits and the public reply
-// channel closes.
-func (s *Session) runGetCancel(ctx context.Context, timeout time.Duration, reqID uint32, translatorExited <-chan struct{}) {
-	runCancelWatcher(ctx, timeout, translatorExited, func() { s.inner.CancelGet(reqID) })
 }
 
 // runCancelWatcher is the shared "race ctx / timer / exited-naturally"

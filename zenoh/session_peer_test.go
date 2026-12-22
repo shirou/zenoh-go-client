@@ -170,6 +170,18 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 		t.Skip("multicast peer discovery did not converge — likely IGMP unavailable in this sandbox")
 	}
 
+	events, err := sA.DeclareTransportEventsListener(NewFifoChannel[TransportEvent](4), &TransportEventsListenerOptions{History: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Drop()
+	if e := receive(t, events.Handler(), "event for B"); e.Kind() != SampleKindPut || !e.Transport().IsMulticast() || !e.Transport().ZId().Equal(sB.ZId()) {
+		t.Errorf("event = %+v, want the multicast peer B", e)
+	}
+	if n := len(sA.Links(nil)); n != 0 {
+		t.Errorf("%d unicast links, want none", n)
+	}
+
 	// B subscribes; A publishes; we expect exactly one delivery on B.
 	type seen struct {
 		key string

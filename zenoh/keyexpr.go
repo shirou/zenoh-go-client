@@ -2,7 +2,6 @@ package zenoh
 
 import (
 	"github.com/shirou/zenoh-go-client/internal/keyexpr"
-	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // KeyExpr is a validated zenoh key expression. The zero value is invalid;
@@ -58,11 +57,4 @@ func (k KeyExpr) Concat(suffix string) (KeyExpr, error) {
 		return KeyExpr{}, err
 	}
 	return KeyExpr{inner: concat}, nil
-}
-
-// toWire returns the WireExpr for full-string encoding (scope=0 + suffix).
-// Every emission sends the full key-expression string; aliasing and
-// alias-table support can be added later.
-func (k KeyExpr) toWire() wire.WireExpr {
-	return wire.WireExpr{Scope: 0, Suffix: k.inner.String()}
 }

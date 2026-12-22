@@ -218,7 +218,7 @@ func (l *Liveliness) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 	id := s.inner.IDs().AllocInterestID()
 	inboundCh := s.inner.RegisterLivelinessQuery(id, bufSize)
 
-	wexpr := keyExpr.toWire()
+	wexpr := s.inner.WireExpr(keyExpr.inner)
 	msg := &wire.Interest{
 		InterestID: id,
 		Mode:       wire.InterestModeCurrent,

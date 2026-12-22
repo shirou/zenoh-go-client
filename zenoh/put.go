@@ -140,7 +140,7 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	}
 	// Receivers read the sample's QoS from this extension, not from the
 	// FRAME's.
-	push := &wire.Push{KeyExpr: keyExpr.toWire(), Body: body, Extensions: qos.AppendExt(nil)}
+	push := &wire.Push{KeyExpr: s.inner.WireExpr(keyExpr.inner), Body: body, Extensions: qos.AppendExt(nil)}
 	if alias == nil {
 		return mapSendErr(s.inner.Broadcast(ctx, push, nil, nil, qos))
 	}

@@ -1,5 +1,7 @@
 package zenoh
 
+import "github.com/shirou/zenoh-go-client/internal/session"
+
 // LinkInfo is a snapshot of the currently-active link.
 //
 // The value is copied at the moment Session.LinkInfo is called; it does not
@@ -63,12 +65,20 @@ func (s *Session) LinkInfo() *LinkInfo {
 	if s.closed.Load() {
 		return nil
 	}
-	rt := s.snapshotRuntime()
-	if rt == nil || rt.Result == nil {
+	info, ok := linkInfoFrom(s.snapshotRuntime())
+	if !ok {
 		return nil
 	}
+	return &info
+}
+
+// linkInfoFrom describes the link of rt. ok is false when rt is nil.
+func linkInfoFrom(rt *session.Runtime) (info LinkInfo, ok bool) {
+	if rt == nil || rt.Result == nil {
+		return LinkInfo{}, false
+	}
 	loc := rt.LinkRemoteLocator()
-	return &LinkInfo{
+	return LinkInfo{
 		Scheme:               string(loc.Scheme),
 		LocalAddress:         rt.LinkLocalAddress(),
 		RemoteAddress:        loc.Address,
@@ -81,5 +91,5 @@ func (s *Session) LinkInfo() *LinkInfo {
 		PeerLeaseMillis:      rt.Result.PeerLeaseMillis,
 		QoSEnabled:           rt.Result.QoSEnabled,
 		CompressionEnabled:   rt.Result.CompressionEnabled,
-	}
+	}, true
 }

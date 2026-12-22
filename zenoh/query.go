@@ -159,7 +159,7 @@ func (q *Query) ReplyErr(payload ZBytes, encoding *Encoding) error {
 func (q *Query) sendResponse(keyExpr KeyExpr, body wire.ResponseBody, express bool) error {
 	res := &wire.Response{
 		RequestID: q.raw.RequestID,
-		KeyExpr:   keyExpr.toWire(),
+		KeyExpr:   q.session.inner.WireExpr(keyExpr.inner),
 		Body:      body,
 	}
 	return mapSendErr(q.session.inner.SendReply(&q.raw, keyExpr.internalKeyExpr(), res, express))

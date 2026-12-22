@@ -126,7 +126,11 @@ func (o *Orchestrator) startMulticastEndpoint(endpoint string) error {
 		BatchSize:   uint16(link.MulticastBatchSize),
 		QoS:         o.cfg.MulticastQoS,
 		Logger:      o.inner.Logger(),
-		OnPeerJoin: func(mrt *mcast.Runtime, _ *mcast.PeerEntry) {
+		OnPeerGone: func(mrt *mcast.Runtime, e *mcast.PeerEntry) {
+			o.inner.MulticastPeerDown(mrt, e)
+		},
+		OnPeerJoin: func(mrt *mcast.Runtime, e *mcast.PeerEntry) {
+			o.inner.MulticastPeerUp(mrt, e)
 			// Off the JOIN reader goroutine: replay can do many
 			// enqueues, and we don't want to block JOIN processing.
 			o.peerWG.Go(func() {
@@ -394,8 +398,7 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 		return nil, fmt.Errorf("run: %w", err)
 	}
 
-	o.inner.RegisterRuntime(peerZID, rt)
-	o.curRuntime.Store(rt)
+	o.installRuntime(rt)
 	if err := o.inner.ReplayTo(rt); err != nil {
 		o.inner.Logger().Warn("peer-mode replay failed", "err", err)
 	}

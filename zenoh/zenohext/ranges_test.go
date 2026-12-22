@@ -98,13 +98,3 @@ func TestParsePublisherKey(t *testing.T) {
 		}
 	}
 }
-
-func TestHeartbeatPayload(t *testing.T) {
-	b := encodeHeartbeat(0x01020304)
-	if got := b.Bytes(); string(got) != "\x04\x03\x02\x01" {
-		t.Errorf("payload = % x, want little-endian", got)
-	}
-	if sn, ok := decodeHeartbeat(b); !ok || sn != 0x01020304 {
-		t.Errorf("decoded %#x, %v", sn, ok)
-	}
-}

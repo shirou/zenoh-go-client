@@ -276,6 +276,18 @@ Runnable variants live under [`examples/`](examples/):
   restricted=keyExpr]` so the router tracks matching queryables; successive
   `Querier.Get` / `Querier.GetWithContext` inherit the querier's defaults
 
+### Serialization
+
+`zenohext.ZSerialize` and `ZDeserialize` use the serialization format shared
+by the zenoh bindings, such as `z_serialize` in Python. They take numbers of
+a fixed size, bools, strings, slices, arrays, maps, and types that implement
+`ZSerializeable` / `ZDeserializeable`:
+
+```go
+payload, err := zenohext.ZSerialize(map[string]float64{"temp": 21.5})
+values, err := zenohext.ZDeserialize[map[string]float64](payload)
+```
+
 ### Advanced publisher and subscriber
 
 Package [`zenoh/zenohext`](zenoh/zenohext/) ports the advanced publisher and
@@ -458,6 +470,11 @@ old wire bytes, reverse the hex string byte by byte (`"deadbeef"` becomes
 from every ZenohID (`"1200"`, wire `12 00`, can only become wire `12`), and
 an all-zero ZID is now rejected and needs a new value.
 
+`Namespace` (JSON5 `namespace`) is a prefix for all keys of the session,
+including queries and liveliness tokens: with `"site/a"`, a Put on `temp`
+goes out on `site/a/temp`, and a subscriber on `**` sees only what is below
+`site/a`, without that prefix.
+
 JSON5 features supported: `//` and `/* */` comments, single-quoted strings,
 trailing commas, unquoted identifier keys, hex integer literals. Keys the
 pure-Go client does not yet understand (e.g. most of `transport/*`, `routing/*`) are
@@ -620,6 +637,23 @@ if info := session.LinkInfo(); info != nil {
 ZID + role, negotiated batch size + resolution + leases, QoS and
 compression flags). Returns
 `nil` when the session is closed or mid-reconnect.
+
+`Session.Transports` and `Session.Links` list the nodes the session is
+connected to and the links used. To notice a lost link and the reconnect
+after it without polling:
+
+```go
+listener, err := session.DeclareLinkEventsListener(zenoh.NewFifoChannel[zenoh.LinkEvent](16),
+	&zenoh.LinkEventsListenerOptions{History: true}) // report the current link first
+for ev := range listener.Handler() { // closed by Drop and by Session.Close
+	up := ev.Kind() == zenoh.SampleKindPut
+	fmt.Println(ev.Link().RemoteLocator, up)
+}
+```
+
+`DeclareTransportEventsListener` does the same per node and also covers
+multicast peers. `Transport` in the options of `Links` and
+`DeclareLinkEventsListener` limits them to one node.
 
 ### Traffic statistics
 

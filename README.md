@@ -225,6 +225,7 @@ Runnable variants live under [`examples/`](examples/):
   sent with, its timestamp and its source info
 - `SubscriberOptions.AllowedOrigin` / `PutOptions.AllowedDestination`
   (`LocalityAny` / `LocalitySessionLocal` / `LocalityRemote`)
+- `TimestampInstrumentation`: see [Latency measurement](#latency-measurement)
 - **Self-delivery** — A `Put` reaches matching Subscribers in the same
   Session via local dispatch (matching zenoh-rust's default
   `Locality::Any`). The wire round-trip through the router is
@@ -275,6 +276,41 @@ Runnable variants live under [`examples/`](examples/):
 - `Session.DeclareQuerier` — emits `INTEREST[Mode=CurrentFuture, Q=1,
   restricted=keyExpr]` so the router tracks matching queryables; successive
   `Querier.Get` / `Querier.GetWithContext` inherit the querier's defaults
+
+### Latency measurement
+
+A message can collect timestamps on its way, to show where its latency comes
+from. The sender selects the points: where it sends the message (`Send`),
+each node that forwards it (`Route`), and where it reaches the receiving
+session (`Receive`):
+
+```go
+session.Put(ke, payload, &zenoh.PutOptions{
+	TimestampInstrumentation: zenoh.TimestampInstrumentation{Send: true, Route: true, Receive: true},
+})
+
+// in the subscriber
+if stack, ok := sample.TimestampStack(); ok {
+	for _, r := range stack.Records() {
+		if ts, ok := r.TimeStamp(); ok {
+			fmt.Println(r.Point(), ts.Id(), ts.SystemTime())
+		}
+	}
+}
+```
+
+- `PutOptions`, `PublisherOptions`, `GetOptions`, `QuerierOptions` and the
+  advanced publisher take it. A queryable reads the times with
+  `Query.TimestampStack()`; its replies, error replies included, continue them,
+  so `Reply.TimestampStack()` covers the whole round trip
+- The clocks of the nodes must agree for the differences to mean anything
+- `Config.TimestampCallback` replaces the timestamps this session adds with
+  bytes of your own, which receivers read with `TimestampStackRecord.Custom()`
+- The sender alone decides: a session adds its records, with its ZenohID and
+  clock, to every message that asks for them
+- Routers need zenoh 1.10 or later; an older one delivers the message without
+  the timestamps. This client never forwards messages, so it adds no `Route`
+- zenoh marks this API as unstable, so it may change
 
 ### Serialization
 

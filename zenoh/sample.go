@@ -39,6 +39,7 @@ type Sample struct {
 	qos      wire.QoS
 	src      SourceInfo
 	hasSrc   bool
+	stack    *wire.TimestampStack
 }
 
 // KeyExpr returns the key expression that addressed this sample.
@@ -77,3 +78,7 @@ func (s Sample) IsExpress() bool { return s.qos.Express }
 // SourceInfo returns the source information the publisher attached and a
 // bool indicating presence.
 func (s Sample) SourceInfo() (SourceInfo, bool) { return s.src, s.hasSrc }
+
+// TimestampStack returns the times the sample was timestamped on its way and
+// a bool indicating presence; see PutOptions.TimestampInstrumentation.
+func (s Sample) TimestampStack() (TimestampStack, bool) { return timestampStackFromWire(s.stack) }

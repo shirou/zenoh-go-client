@@ -21,6 +21,8 @@ type InboundReply struct {
 	Del           *wire.DelBody
 	Err           *wire.ErrBody
 	QoS           wire.QoS
+	// TimestampStack is nil when absent.
+	TimestampStack *wire.TimestampStack
 }
 
 // getCollector tracks an in-flight Get: the channel where replies are
@@ -229,6 +231,7 @@ func (g *gets) complete(requestID uint32, c *getCollector) {
 // closes its channel under the write lock, at the same time. The push
 // itself does not block.
 func (s *Session) deliverReply(requestID uint32, reply InboundReply) {
+	reply.TimestampStack = s.Stamp(reply.TimestampStack, wire.InterceptionReceive)
 	reg := s.regGets()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()

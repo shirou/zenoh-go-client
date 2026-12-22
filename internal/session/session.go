@@ -30,6 +30,9 @@ type Session struct {
 	// removed from every key that comes in. Registries hold keys without it.
 	namespace string
 
+	// stampFunc is the clock of TimestampStack records, nil for none.
+	stampFunc StampFunc
+
 	// connections tells listeners which nodes the session is connected to.
 	connections connections
 

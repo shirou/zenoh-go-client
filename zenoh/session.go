@@ -91,16 +91,13 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	// cfg field fmt prints without calling UsrPwdConfig.String.
 	cfg.Auth.UsrPwd.Password = ""
 
-	innerOpts := []session.Option{session.WithNamespace(cfg.Namespace)}
+	s := &Session{cfg: cfg, zid: zid}
+	innerOpts := []session.Option{session.WithNamespace(cfg.Namespace), session.WithStampFunc(s.stamp)}
 	if cfg.Mode == ModePeer {
 		innerOpts = append(innerOpts, session.WithMultiRuntime())
 	}
 	inner := session.New(innerOpts...)
-	s := &Session{
-		cfg:   cfg,
-		inner: inner,
-		zid:   zid,
-	}
+	s.inner = inner
 
 	ocfg := orchestrator.Config{
 		Peer:            cfg.Mode == ModePeer,

@@ -115,6 +115,7 @@ func buildSample(p session.PushSample) Sample {
 		keyExpr: KeyExpr{inner: p.ParsedKeyExpr},
 		payload: NewZBytes(p.Payload),
 		qos:     p.QoS,
+		stack:   p.TimestampStack,
 	}
 	if p.Kind == wire.IDDataDel {
 		out.kind = SampleKindDelete

@@ -41,6 +41,10 @@ type PutOptions struct {
 	AllowedDestination Locality
 	SourceInfo         SourceInfo
 	HasSourceInfo      bool
+	// TimestampInstrumentation makes nodes timestamp the sample on its way;
+	// subscribers read the times with Sample.TimestampStack. In per-call
+	// Publisher options, the zero value keeps the publisher's default.
+	TimestampInstrumentation TimestampInstrumentation
 
 	// alias is the declaring Publisher's key alias; set only by
 	// Publisher.mergeOptions, for that publisher's own key.
@@ -124,23 +128,29 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	}
 	qos := pushQoS(opts)
 	var alias *session.LocalAlias
+	var stack *wire.TimestampStack
 	dest := LocalityAny
 	if opts != nil {
 		alias, dest = opts.alias, opts.AllowedDestination
+		stack = s.newTimestampStack(opts.TimestampInstrumentation)
+	}
+	// Receivers read the sample's QoS from this extension, not from the
+	// FRAME's.
+	exts, err := stack.AppendExt(qos.AppendExt(nil))
+	if err != nil {
+		return err
 	}
 	// The session dispatches to its own matching subscribers itself.
 	// zenohd's egress_filter prevents the wire roundtrip from re-firing
 	// them; in peer-multicast our LoopbackDisabled+self-ZID guards do the
 	// same.
 	if dest != LocalityRemote {
-		dispatchLocalPush(s, keyExpr, body, qos.QoS)
+		dispatchLocalPush(s, keyExpr, body, qos.QoS, stack)
 	}
 	if dest == LocalitySessionLocal {
 		return nil
 	}
-	// Receivers read the sample's QoS from this extension, not from the
-	// FRAME's.
-	push := &wire.Push{KeyExpr: s.inner.WireExpr(keyExpr.inner), Body: body, Extensions: qos.AppendExt(nil)}
+	push := &wire.Push{KeyExpr: s.inner.WireExpr(keyExpr.inner), Body: body, Extensions: exts}
 	if alias == nil {
 		return mapSendErr(s.inner.Broadcast(ctx, push, nil, nil, qos))
 	}
@@ -154,7 +164,7 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 // subscriber registry. The source is our own ZID — used by the matching
 // dedup if a remote subscriber path later observes a same-(srcZID,id)
 // U_SUBSCRIBER from us.
-func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody, qos wire.QoS) {
+func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody, qos wire.QoS, stack *wire.TimestampStack) {
 	sample, ok := session.PushSampleFromBody(body)
 	if !ok {
 		return
@@ -163,6 +173,7 @@ func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody, qos wire
 	sample.ParsedKeyExpr = keyExpr.internalKeyExpr()
 	sample.SourceZID = s.zid.ToWireID()
 	sample.QoS = qos
+	sample.TimestampStack = stack
 	s.inner.DispatchLocalPush(keyExpr.internalKeyExpr(), sample)
 }
 

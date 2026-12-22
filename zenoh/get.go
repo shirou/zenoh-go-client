@@ -64,6 +64,7 @@ type Reply struct {
 	sample    Sample
 	hasSample bool
 	errBody   *wire.ErrBody
+	stack     *wire.TimestampStack
 }
 
 // KeyExpr returns the key expression the replier used.
@@ -87,6 +88,11 @@ func (r Reply) Err() (ZBytes, Encoding, bool) {
 	}
 	return NewZBytes(r.errBody.Payload), enc, true
 }
+
+// TimestampStack returns the times the query and then this reply, be it data
+// or an error, were timestamped on their way, and a bool indicating presence.
+// See GetOptions.TimestampInstrumentation.
+func (r Reply) TimestampStack() (TimestampStack, bool) { return timestampStackFromWire(r.stack) }
 
 // GetOptions controls a Session.Get call.
 type GetOptions struct {
@@ -168,6 +174,11 @@ type GetOptions struct {
 
 	SourceInfo    SourceInfo
 	HasSourceInfo bool
+
+	// TimestampInstrumentation makes nodes timestamp the query and its
+	// replies on their way. The queryable reads the times with
+	// Query.TimestampStack, the querier with Reply.TimestampStack.
+	TimestampInstrumentation TimestampInstrumentation
 
 	// cancelCtx is an optional extra cancellation source merged into the
 	// Get's context. Kept unexported so only code built with
@@ -257,6 +268,10 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 	if err != nil {
 		return nil, err
 	}
+	stack := s.newTimestampStack(o.TimestampInstrumentation)
+	if req.Extensions, err = stack.AppendExt(req.Extensions); err != nil {
+		return nil, err
+	}
 	reqID := s.inner.IDs().AllocRequestID()
 	req.RequestID = reqID
 
@@ -297,11 +312,12 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 	}
 	if o.AllowedDestination != LocalityRemote {
 		local := session.QueryReceived{
-			RequestID:     reqID,
-			KeyExpr:       keyExpr.String(),
-			ParsedKeyExpr: keyExpr.internalKeyExpr(),
-			Target:        req.Target(),
-			QoS:           qos.QoS,
+			RequestID:      reqID,
+			KeyExpr:        keyExpr.String(),
+			ParsedKeyExpr:  keyExpr.internalKeyExpr(),
+			Target:         req.Target(),
+			QoS:            qos.QoS,
+			TimestampStack: stack,
 		}
 		local.SetBody(req.Body)
 		s.inner.DispatchQuery(local)
@@ -603,7 +619,7 @@ func runCancelWatcher(ctx context.Context, timeout time.Duration, translatorExit
 }
 
 func buildPublicReply(raw session.InboundReply) Reply {
-	r := Reply{keyExpr: KeyExpr{inner: raw.ParsedKeyExpr}}
+	r := Reply{keyExpr: KeyExpr{inner: raw.ParsedKeyExpr}, stack: raw.TimestampStack}
 	var body wire.PushBody
 	switch {
 	case raw.Put != nil:
@@ -615,7 +631,7 @@ func buildPublicReply(raw session.InboundReply) Reply {
 		return r
 	}
 	ps, _ := session.PushSampleFromBody(body)
-	ps.ParsedKeyExpr, ps.QoS = raw.ParsedKeyExpr, raw.QoS
+	ps.ParsedKeyExpr, ps.QoS, ps.TimestampStack = raw.ParsedKeyExpr, raw.QoS, raw.TimestampStack
 	r.sample, r.hasSample = buildSample(ps), true
 	return r
 }

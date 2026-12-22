@@ -86,6 +86,14 @@ type Config struct {
 	// nothing from outside the namespace. This includes queries, replies
 	// and liveliness tokens. "" means none.
 	Namespace string
+
+	// TimestampCallback, if set, provides the timestamps the session adds
+	// to messages with a TimestampInstrumentation, in place of the ones
+	// Session.NewTimestamp returns. Receivers get the bytes from
+	// TimestampStackRecord.Custom; without bytes no record is added. It is
+	// called for each message on the sending or receiving goroutine, also
+	// concurrently, so it must be quick and must not use the session.
+	TimestampCallback func(TimestampContext) []byte `json:"-"`
 }
 
 // SessionMode selects the local role advertised in INIT/OPEN handshakes

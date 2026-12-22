@@ -410,6 +410,21 @@ cfg := zenoh.Config{
 session, _ := zenoh.Open(ctx, cfg)
 ```
 
+Every entry of `Endpoints` gets its own link. For alternative ways to reach
+one node, add the locators as a group with `WithOneOf` (a `oneOf` group of
+`connect/endpoints`), most preferred first. The session keeps one link per
+group, to the first locator that answers, and dials the group again from its
+first locator when that link is lost:
+
+```go
+cfg := zenoh.NewConfig().WithOneOf("tcp/192.0.2.10:7447", "tcp/198.51.100.10:7447")
+cfg.Mode = zenoh.ModePeer
+session, _ := zenoh.Open(ctx, cfg)
+```
+
+A group that mixes `tls/` and `tcp/` falls back to an unencrypted link when
+the TLS one fails.
+
 When `Scouting.MulticastMode == MulticastAuto` (the default) and the
 session is in peer mode, scout is started in the background and
 auto-dials any HELLO whose role matches `AutoconnectMask` (default
@@ -500,6 +515,27 @@ cfg, err := zenoh.NewConfigFromString(`{
 // Incremental edits via the Rust-style '/' path
 cfg.InsertJSON5("connect/endpoints", `["tcp/127.0.0.1:7447"]`)
 cfg.InsertJSON5("scouting/multicast/ttl", `4`)
+```
+
+An entry of `connect/endpoints` is a locator or a group
+`{ strategy: "oneOf", locators: [...] }`; the locators of an `allOf` group are
+the same as separate entries. A client has one link in any case and tries all
+locators in order.
+
+These keys also take a value per role, of which the one for `mode` is used:
+`connect/endpoints`, `connect/retry/*`, `listen/endpoints`,
+`scouting/multicast/listen` and `scouting/multicast/autoconnect`. A role that
+is left out gets the default. With `InsertJSON5`, insert `mode` first.
+
+```json5
+{
+  mode: "peer",
+  connect: { endpoints: {
+    peer: [{ strategy: "oneOf", locators: ["tcp/192.0.2.10:7447", "tcp/198.51.100.10:7447"] }],
+    client: ["tcp/192.0.2.10:7447"],
+  } },
+  listen: { endpoints: { router: ["tcp/[::]:7447"], peer: ["tcp/[::]:0"] } },
+}
 ```
 
 `ZID` (JSON5 `id`) is the hexadecimal number zenoh-rust prints for a

@@ -27,6 +27,11 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("connect endpoint: %w", err)
 	}
+	for _, group := range o.cfg.OneOfEndpoints {
+		if err := validateEndpointsParse(group); err != nil {
+			return fmt.Errorf("connect endpoint: %w", err)
+		}
+	}
 	if err := validateEndpointsParse(o.cfg.ListenEndpoints); err != nil {
 		return fmt.Errorf("listen endpoint: %w", err)
 	}
@@ -43,7 +48,12 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 		o.peerWG.Go(func() { o.runAcceptLoop(ln) })
 	}
 	for _, ep := range tcpEndpoints {
-		o.peerWG.Go(func() { o.runOutboundLoop(ep) })
+		o.peerWG.Go(func() { o.runOutboundLoop([]string{ep}) })
+	}
+	for _, group := range o.cfg.OneOfEndpoints {
+		if len(group) > 0 {
+			o.peerWG.Go(func() { o.runOutboundLoop(group) })
+		}
 	}
 	for _, ep := range udpEndpoints {
 		if err := o.startMulticastEndpoint(ep); err != nil {
@@ -76,8 +86,8 @@ func splitMulticastEndpoints(eps []string) (udp, other []string, err error) {
 }
 
 // validateEndpointsParse checks every entry parses as a locator. Used for
-// listen endpoints, where the dial-side equivalents are already covered
-// by splitMulticastEndpoints.
+// listen endpoints and oneOf groups; the other connect endpoints are
+// covered by splitMulticastEndpoints.
 func validateEndpointsParse(eps []string) error {
 	for _, ep := range eps {
 		if _, err := locator.Parse(ep); err != nil {
@@ -296,11 +306,12 @@ func (o *Orchestrator) handleAccepted(lnk link.Link) {
 	}
 }
 
-// runOutboundLoop continuously dials endpoint, runs the initiator
-// handshake, and installs the resulting Runtime. On link drop or any
-// transient error it backs off and retries until the user closes the
-// session.
-func (o *Orchestrator) runOutboundLoop(endpoint string) {
+// runOutboundLoop keeps one link to the first of endpoints that answers,
+// until the user closes the session. It backs off only once all of them
+// have failed. After a link drop it starts again from the first endpoint,
+// so that one stays preferred; a link that is up is never replaced by one
+// to a more preferred endpoint.
+func (o *Orchestrator) runOutboundLoop(endpoints []string) {
 	closeCtx := o.userCloseCtx()
 	b := session.NewBackoff(o.cfg.Reconnect)
 	for {
@@ -309,11 +320,8 @@ func (o *Orchestrator) runOutboundLoop(endpoint string) {
 			return
 		default:
 		}
-		attemptCtx, cancel := o.dialContext(o.dialWindow())
-		rt, err := o.dialOneAndRun(attemptCtx, endpoint, wire.ZenohID{})
-		cancel()
-		if err != nil {
-			o.inner.Logger().Debug("outbound dial failed", "endpoint", endpoint, "err", err)
+		rt := o.dialFirstAndRun(endpoints)
+		if rt == nil {
 			wait := b.Next()
 			select {
 			case <-time.After(wait):
@@ -327,13 +335,52 @@ func (o *Orchestrator) runOutboundLoop(endpoint string) {
 		// teardown watcher spawned in startRuntimeForPeer owns the actual
 		// uninstallRuntime call; this loop only observes Done() to know
 		// when to retry the dial.
-		<-rt.Done()
+		//
+		// A link replaced by another one to the same peer is not lost.
+		// Dialling again would replace that one in turn, and two loops
+		// that reach the same peer would never settle.
+		for rt != nil {
+			<-rt.Done()
+			rt = o.successorOf(rt)
+		}
 		select {
 		case <-closeCtx.Done():
 			return
 		default:
 		}
 	}
+}
+
+// successorOf returns the Runtime that replaced rt, which is done, on the
+// link to the same peer, or nil if rt's link was lost. Another loop may
+// have linked to the peer again after a loss; that is no reason for this
+// one not to start from its first endpoint.
+func (o *Orchestrator) successorOf(rt *session.Runtime) *session.Runtime {
+	// startRuntimeForPeer holds the lock from shutting the old Runtime down
+	// until it has recorded the new one.
+	o.peerInstallMu.Lock()
+	defer o.peerInstallMu.Unlock()
+	return rt.Successor
+}
+
+// dialFirstAndRun tries endpoints in order, each with its own dial window
+// and handshake budget, and returns the Runtime of the first that
+// completes the handshake, or nil if none does.
+func (o *Orchestrator) dialFirstAndRun(endpoints []string) *session.Runtime {
+	closeCtx := o.userCloseCtx()
+	for _, ep := range endpoints {
+		if closeCtx.Err() != nil {
+			return nil
+		}
+		ctx, cancel := o.dialContext(o.dialWindow())
+		rt, err := o.dialOneAndRun(ctx, ep, wire.ZenohID{})
+		cancel()
+		if err == nil {
+			return rt
+		}
+		o.inner.Logger().Debug("outbound dial failed", "endpoint", ep, "err", err)
+	}
+	return nil
 }
 
 // dialOneAndRun dials a single endpoint, runs the initiator handshake,
@@ -377,7 +424,14 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 	o.peerInstallMu.Lock()
 	defer o.peerInstallMu.Unlock()
 
+	newCanonical := isCanonicalLink(myZID, peerZID, isInitiator)
 	existing := o.inner.RuntimeFor(peerZID)
+	var replaced *session.Runtime
+	if newCanonical {
+		// Also when its link is closed already: the peer applies the same
+		// rule and may have closed it in favour of this one.
+		replaced = existing
+	}
 	if existing != nil {
 		select {
 		case <-existing.LinkClosed:
@@ -391,7 +445,6 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 		}
 	}
 	if existing != nil {
-		newCanonical := isCanonicalLink(myZID, peerZID, isInitiator)
 		if !newCanonical {
 			// Existing wins. Close our link without ever spinning up a
 			// runtime — that way the remote side, which kept this link's
@@ -417,6 +470,14 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 	}
 
 	o.installRuntime(rt)
+	if replaced != nil {
+		replaced.Successor = rt
+	}
+	if o.inner.IsClosed() {
+		// Close may have shut the registered runtimes down before this one
+		// was among them, and it waits for all of them.
+		rt.Shutdown()
+	}
 	if err := o.inner.ReplayTo(rt); err != nil {
 		o.inner.Logger().Warn("peer-mode replay failed", "err", err)
 	}

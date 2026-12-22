@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,17 @@ type Config struct {
 	// Endpoints is the ordered list of locator strings (e.g.
 	// "tcp/127.0.0.1:7447") to try when opening the session.
 	Endpoints []string
+
+	// OneOfEndpoints are groups of alternative locators, most preferred
+	// first (a "oneOf" entry of connect/endpoints). In peer mode each group
+	// gets a single link, to its first locator that answers; when that
+	// link is lost the group is dialled again from its first locator. A
+	// client has one link in any case and tries the groups' locators in
+	// order after Endpoints. A udp/ locator joins no multicast group here
+	// and is passed over like any locator that cannot be dialled. Mixing
+	// tls/ and tcp/ in a group lets the link fall back to an unencrypted
+	// one.
+	OneOfEndpoints []EndpointGroup
 
 	// ListenEndpoints, set in peer/router mode, is the ordered list of
 	// locator strings the session binds for incoming connections (e.g.
@@ -95,6 +107,10 @@ type Config struct {
 	// concurrently, so it must be quick and must not use the session.
 	TimestampCallback func(TimestampContext) []byte `json:"-"`
 }
+
+// EndpointGroup lists alternative locators for one link, most preferred
+// first. See Config.OneOfEndpoints.
+type EndpointGroup []string
 
 // SessionMode selects the local role advertised in INIT/OPEN handshakes
 // and JOIN messages.
@@ -192,6 +208,24 @@ func (c Config) WithEndpoint(endpoint string) Config {
 	return out
 }
 
+// WithOneOf returns a copy of c with a group of alternative locators, most
+// preferred first, appended to OneOfEndpoints.
+func (c Config) WithOneOf(locators ...string) Config {
+	out := c
+	out.OneOfEndpoints = append(slices.Clone(c.OneOfEndpoints), slices.Clone(locators))
+	return out
+}
+
+// connectLocators returns every locator the session may dial, in the order
+// a client tries them.
+func (c Config) connectLocators() []string {
+	out := slices.Clone(c.Endpoints)
+	for _, group := range c.OneOfEndpoints {
+		out = append(out, group...)
+	}
+	return out
+}
+
 // Rust-compatible config key paths. These mirror the names in
 // zenoh-rust's `DEFAULT_CONFIG.json5`; kept here so the walker tree below
 // reads like a schema map rather than a string pile.
@@ -202,6 +236,8 @@ const (
 	keyConnect              = "connect"
 	keyScouting             = "scouting"
 	keyEndpoints            = "endpoints"
+	keyStrategy             = "strategy"
+	keyLocators             = "locators"
 	keyRetry                = "retry"
 	keyPeriodInitMs         = "period_init_ms"
 	keyPeriodMaxMs          = "period_max_ms"
@@ -248,19 +284,21 @@ const (
 //
 // Currently recognised keys:
 //
-//	mode                                    // validated; only "client" is runnable
+//	mode                                    // "client" or "peer"; Open rejects "router"
 //	namespace                               // string, or null for none
 //	id                                      // ZenohID as lowercase hex
-//	connect/endpoints                       // []string
-//	connect/retry/period_init_ms            // number, ms
-//	connect/retry/period_max_ms             // number, ms
-//	connect/retry/period_increase_factor    // number
+//	connect/endpoints                       // [](string or group), per role
+//	connect/retry/period_init_ms            // number, ms, per role
+//	connect/retry/period_max_ms             // number, ms, per role
+//	connect/retry/period_increase_factor    // number, per role
+//	listen/endpoints                        // []string, per role
 //	scouting/timeout                        // number, ms
 //	scouting/multicast/enabled              // bool
 //	scouting/multicast/address              // string
 //	scouting/multicast/interface            // string ("auto" is treated as unset)
 //	scouting/multicast/ttl                  // number
-//	scouting/multicast/listen               // bool  (rust per-role object form is not yet supported)
+//	scouting/multicast/listen               // bool, per role
+//	scouting/multicast/autoconnect          // []string of roles, per role
 //	transport/unicast/compression/enabled             // bool
 //	transport/multicast/qos/enabled                   // bool
 //	transport/link/tls/root_ca_certificate[_base64]   // string
@@ -274,6 +312,14 @@ const (
 //	transport/auth/usrpwd/user                        // string
 //	transport/auth/usrpwd/password                    // string
 //	transport/auth/usrpwd/dictionary_file             // string
+//
+// A key marked "per role" takes either one value or an object with a value
+// for each of router, peer and client, of which the one for mode is used.
+// A role the object leaves out gets the default.
+//
+// A group in connect/endpoints is {strategy: "oneOf" or "allOf", locators:
+// []string}. See Config.OneOfEndpoints for "oneOf"; the locators of an
+// "allOf" group are the same as separate entries.
 func NewConfigFromString(s string) (Config, error) {
 	v, err := json5.Parse(s)
 	if err != nil {
@@ -305,6 +351,9 @@ func NewConfigFromFile(path string) (Config, error) {
 // nested structure of the Rust config schema (e.g.
 // "scouting/multicast/enabled" or "connect/endpoints"). An unknown top-level
 // or nested segment returns an error so typos are caught eagerly.
+//
+// A value given per role is resolved with the Mode c has at the time, so
+// insert "mode" first.
 func (c *Config) InsertJSON5(keyPath, jsonValue string) error {
 	v, err := json5.Parse(jsonValue)
 	if err != nil {
@@ -326,8 +375,7 @@ func (c *Config) InsertJSON5(keyPath, jsonValue string) error {
 // callers addressing a specific path almost always mean to type a key we
 // know about; silently dropping their write would mask typos.
 //
-// `mode` is processed first so downstream handlers (currently autoconnect,
-// which selects a per-role array) can read the resolved local role.
+// `mode` is processed first so that perRole can read the local role.
 func applyConfig(c *Config, root map[string]any) error {
 	if v, ok := root[keyMode]; ok {
 		if err := applyKey(c, []string{keyMode}, v); err != nil {
@@ -419,51 +467,94 @@ func asSubtree(n any) (tree subtree, strict, ok bool) {
 	return nil, false, false
 }
 
+// perRole lets l's value also be given as {router: ..., peer: ...,
+// client: ...}. The value for c.Mode is applied; without one the setting
+// goes back to its default, so reset must clear every field l sets. The
+// values of the other roles are only checked.
+func perRole(l leaf, reset func(*Config)) leaf {
+	return func(c *Config, v any, p string) error {
+		roles, ok := v.(map[string]any)
+		if !ok {
+			return l(c, v, p)
+		}
+		for k := range roles {
+			if k != "router" && k != "peer" && k != "client" {
+				return fmt.Errorf("zenoh: %s/%s: unknown role key (want router/peer/client)", p, k)
+			}
+		}
+		out := *c
+		reset(&out)
+		for _, mode := range []SessionMode{ModeRouter, ModePeer, ModeClient} {
+			role := mode.String()
+			// null stands for a role that is left out, as in zenoh-rust.
+			if roles[role] == nil {
+				continue
+			}
+			var other Config
+			dst := &other
+			if mode == c.Mode {
+				dst = &out
+			}
+			err := l(dst, roles[role], p+"/"+role)
+			if _, ok := errors.AsType[unsupportedValueError](err); ok && mode != c.Mode {
+				continue // valid for zenoh-rust, and not used here
+			}
+			if err != nil {
+				return err
+			}
+		}
+		*c = out
+		return nil
+	}
+}
+
 var listenHandlers = subtree{
-	keyEndpoints: leaf(func(c *Config, v any, p string) error {
+	keyEndpoints: perRole(func(c *Config, v any, p string) error {
 		eps, err := asStringSlice(v, p)
 		if err != nil {
 			return err
 		}
 		c.ListenEndpoints = eps
 		return nil
-	}),
+	}, func(c *Config) { c.ListenEndpoints = nil }),
 }
 
 var connectHandlers = subtree{
-	keyEndpoints: leaf(func(c *Config, v any, p string) error {
-		eps, err := asStringSlice(v, p)
+	keyEndpoints: perRole(func(c *Config, v any, p string) error {
+		// A client has one link in any case, so it needs no groups. In one
+		// list the locators keep the order the document gives them.
+		eps, groups, err := parseConnectEndpoints(v, p, c.Mode != ModeClient)
 		if err != nil {
 			return err
 		}
-		c.Endpoints = eps
+		c.Endpoints, c.OneOfEndpoints = eps, groups
 		return nil
-	}),
+	}, func(c *Config) { c.Endpoints, c.OneOfEndpoints = nil, nil }),
 	keyRetry: subtree{
-		keyPeriodInitMs: leaf(func(c *Config, v any, p string) error {
-			ms, err := asUint(v, p)
+		keyPeriodInitMs: perRole(func(c *Config, v any, p string) error {
+			ms, err := asRetryMillis(v, p)
 			if err != nil {
 				return err
 			}
 			c.ReconnectInitial = time.Duration(ms) * time.Millisecond
 			return nil
-		}),
-		keyPeriodMaxMs: leaf(func(c *Config, v any, p string) error {
-			ms, err := asUint(v, p)
+		}, func(c *Config) { c.ReconnectInitial = 0 }),
+		keyPeriodMaxMs: perRole(func(c *Config, v any, p string) error {
+			ms, err := asRetryMillis(v, p)
 			if err != nil {
 				return err
 			}
 			c.ReconnectMax = time.Duration(ms) * time.Millisecond
 			return nil
-		}),
-		keyPeriodIncreaseFactor: leaf(func(c *Config, v any, p string) error {
+		}, func(c *Config) { c.ReconnectMax = 0 }),
+		keyPeriodIncreaseFactor: perRole(func(c *Config, v any, p string) error {
 			f, err := asFloat(v, p)
 			if err != nil {
 				return err
 			}
 			c.ReconnectFactor = f
 			return nil
-		}),
+		}, func(c *Config) { c.ReconnectFactor = 0 }),
 	},
 }
 
@@ -516,27 +607,22 @@ var scoutingHandlers = subtree{
 			c.Scouting.MulticastTTL = int(n)
 			return nil
 		}),
-		keyListen: leaf(func(c *Config, v any, p string) error {
-			// rust configs also encode listen as
-			//   { router: true, peer: true, client: true }
-			// keyed by local role. We only run in client mode today, so
-			// silently ignore the object form — picking the right sub-key
-			// lands with mode-aware handling.
-			b, ok := v.(bool)
-			if !ok {
-				return nil
+		keyListen: perRole(func(c *Config, v any, p string) error {
+			b, err := asBool(v, p)
+			if err != nil {
+				return err
 			}
 			c.Scouting.MulticastListen = b
 			return nil
-		}),
-		keyAutoconnect: leaf(func(c *Config, v any, p string) error {
-			mask, err := parseAutoconnect(c.Mode, v, p)
+		}, func(c *Config) { c.Scouting.MulticastListen = false }),
+		keyAutoconnect: perRole(func(c *Config, v any, p string) error {
+			mask, err := parseAutoconnect(v, p)
 			if err != nil {
 				return err
 			}
 			c.AutoconnectMask = mask
 			return nil
-		}),
+		}, func(c *Config) { c.AutoconnectMask = 0 }),
 	},
 }
 
@@ -643,43 +729,52 @@ func tlsBool(set func(*TLSConfig, bool)) leaf {
 	}
 }
 
-// parseAutoconnect coerces the autoconnect value into a What bitmask. Two
-// shapes are accepted:
-//
-//   - []string of role names ("router", "peer", "client") — applies to
-//     every local role.
-//   - {router: [...], peer: [...], client: [...]} — Rust per-role form;
-//     the entry keyed by the local SessionMode is selected.
-//
-// An empty array is a valid "match nothing" mask. Unknown keys in the
-// per-role object (e.g. typos) surface as errors so config mistakes are
-// not silently dropped.
-func parseAutoconnect(localMode SessionMode, v any, p string) (What, error) {
-	switch t := v.(type) {
-	case []any:
-		return autoconnectFromArray(t, p)
-	case map[string]any:
-		for k := range t {
-			if k != "router" && k != "peer" && k != "client" {
-				return 0, fmt.Errorf("zenoh: %s/%s: unknown role key (want router/peer/client)", p, k)
-			}
-		}
-		key := localMode.String()
-		entry, ok := t[key]
-		if !ok {
-			return 0, nil
-		}
-		arr, ok := entry.([]any)
-		if !ok {
-			return 0, fmt.Errorf("zenoh: %s/%s: expected array, got %T", p, key, entry)
-		}
-		return autoconnectFromArray(arr, p+"/"+key)
-	default:
-		return 0, fmt.Errorf("zenoh: %s: expected array or object, got %T", p, v)
+// parseConnectEndpoints splits the connect/endpoints array into the
+// locators that each get a link and the "oneOf" groups. With keepGroups
+// false the locators of every group go into eps. A group without locators
+// connects to nothing and is dropped.
+func parseConnectEndpoints(v any, p string, keepGroups bool) (eps []string, groups []EndpointGroup, err error) {
+	arr, err := asArray(v, p)
+	if err != nil {
+		return nil, nil, err
 	}
+	eps = make([]string, 0, len(arr))
+	for i, e := range arr {
+		p := fmt.Sprintf("%s[%d]", p, i)
+		switch t := e.(type) {
+		case string:
+			eps = append(eps, t)
+		case map[string]any:
+			strategy, err := asString(t[keyStrategy], p+"/"+keyStrategy)
+			if err != nil {
+				return nil, nil, err
+			}
+			locators, err := asStringSlice(t[keyLocators], p+"/"+keyLocators)
+			if err != nil {
+				return nil, nil, err
+			}
+			switch {
+			case strategy != "allOf" && strategy != "oneOf":
+				return nil, nil, fmt.Errorf("zenoh: %s/%s: unknown strategy %q (want oneOf/allOf)", p, keyStrategy, strategy)
+			case strategy == "allOf" || !keepGroups:
+				eps = append(eps, locators...)
+			case len(locators) > 0:
+				groups = append(groups, locators)
+			}
+		default:
+			return nil, nil, fmt.Errorf("zenoh: %s: expected string or object, got %T", p, e)
+		}
+	}
+	return eps, groups, nil
 }
 
-func autoconnectFromArray(arr []any, p string) (What, error) {
+// parseAutoconnect coerces an array of role names ("router", "peer",
+// "client") into a What bitmask.
+func parseAutoconnect(v any, p string) (What, error) {
+	arr, err := asArray(v, p)
+	if err != nil {
+		return 0, err
+	}
 	var mask What
 	for i, e := range arr {
 		s, ok := e.(string)
@@ -786,6 +881,21 @@ func asUint(v any, path string) (uint64, error) {
 	return 0, fmt.Errorf("zenoh: %s: expected number, got %T", path, v)
 }
 
+// unsupportedValueError reports a value that zenoh-rust accepts and this
+// client does not implement.
+type unsupportedValueError struct{ msg string }
+
+func (e unsupportedValueError) Error() string { return e.msg }
+
+// asRetryMillis is asUint for a retry period, which zenoh-rust also lets
+// be negative ("never" or "no limit").
+func asRetryMillis(v any, path string) (uint64, error) {
+	if n, ok := v.(int64); ok && n < 0 {
+		return 0, unsupportedValueError{fmt.Sprintf("zenoh: %s: negative period %d is not supported", path, n)}
+	}
+	return asUint(v, path)
+}
+
 func asFloat(v any, path string) (float64, error) {
 	switch n := v.(type) {
 	case int64:
@@ -796,10 +906,18 @@ func asFloat(v any, path string) (float64, error) {
 	return 0, fmt.Errorf("zenoh: %s: expected number, got %T", path, v)
 }
 
-func asStringSlice(v any, path string) ([]string, error) {
+func asArray(v any, path string) ([]any, error) {
 	arr, ok := v.([]any)
 	if !ok {
 		return nil, fmt.Errorf("zenoh: %s: expected array, got %T", path, v)
+	}
+	return arr, nil
+}
+
+func asStringSlice(v any, path string) ([]string, error) {
+	arr, err := asArray(v, path)
+	if err != nil {
+		return nil, err
 	}
 	out := make([]string, len(arr))
 	for i, e := range arr {

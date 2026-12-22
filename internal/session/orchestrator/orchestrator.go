@@ -2,8 +2,8 @@
 // and handshakes them, starts a session.Runtime on each, replays local
 // declarations onto fresh links, and redials when a link drops. In client
 // mode it keeps one link to the first reachable endpoint; in peer mode it
-// binds listeners, keeps a dial loop per connect endpoint, joins UDP
-// multicast groups, and dials peers found by scouting.
+// binds listeners, keeps a dial loop per connect endpoint or oneOf group,
+// joins UDP multicast groups, and dials peers found by scouting.
 package orchestrator
 
 import (
@@ -32,6 +32,10 @@ type Config struct {
 	// reachable one is used; in peer mode each gets its own dial loop,
 	// and udp/ endpoints join a multicast group.
 	Endpoints []string
+	// OneOfEndpoints are groups of alternative endpoints, most preferred
+	// first. In peer mode each group gets one dial loop, which keeps one
+	// link. Unused in client mode.
+	OneOfEndpoints [][]string
 	// ListenEndpoints are bound in peer mode.
 	ListenEndpoints []string
 	// Link is handed to every dial and listen (TLS material already
@@ -89,8 +93,9 @@ type Orchestrator struct {
 	userCtxOnce sync.Once
 	userCtx     context.Context
 
-	// peerWG tracks per-endpoint dial loops + accept loops + per-runtime
-	// watcher goroutines spawned in peer mode. Close awaits them.
+	// peerWG tracks dial loops (per endpoint or oneOf group) + accept
+	// loops + per-runtime watcher goroutines spawned in peer mode. Close
+	// awaits them.
 	peerWG sync.WaitGroup
 	// peerInstallMu serialises startRuntimeForPeer's "check existing →
 	// register" sequence so the canonical-link tiebreak observes a stable

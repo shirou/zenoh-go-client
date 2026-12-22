@@ -48,26 +48,28 @@ type Session struct {
 	lastTimestamp atomic.Uint64
 }
 
-// Open dials the first reachable endpoint in cfg.Endpoints, completes the
-// INIT/OPEN handshake, and starts the session's goroutines. The returned
-// Session remains usable across subsequent link failures — the reconnect
-// orchestrator restores declared entities automatically.
+// Open dials the first reachable endpoint in cfg.Endpoints, then
+// cfg.OneOfEndpoints, completes the INIT/OPEN handshake, and starts the
+// session's goroutines. The returned Session remains usable across
+// subsequent link failures — the reconnect orchestrator restores declared
+// entities automatically.
 //
 // ctx bounds both the dial and the handshake, so a router that accepts the
 // TCP connection but never answers makes Open fail once ctx is done.
 //
 // In peer mode (cfg.Mode == ModePeer) Open additionally binds every
-// listen endpoint and starts an outbound dial loop per connect endpoint,
-// returning once the listeners are bound. Outbound dials retry in the
-// background.
+// listen endpoint and starts an outbound dial loop per connect endpoint
+// and per group of cfg.OneOfEndpoints, returning once the listeners are
+// bound. Outbound dials retry in the background.
 func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Mode == ModeRouter {
 		return nil, fmt.Errorf("zenoh.Open: router mode is not yet implemented")
 	}
-	if cfg.Mode == ModeClient && len(cfg.Endpoints) == 0 {
-		return nil, fmt.Errorf("zenoh.Open: Config.Endpoints is empty")
+	hasConnect := len(cfg.connectLocators()) > 0
+	if cfg.Mode == ModeClient && !hasConnect {
+		return nil, fmt.Errorf("zenoh.Open: no connect endpoints (set Config.Endpoints or Config.OneOfEndpoints)")
 	}
-	if cfg.Mode == ModePeer && len(cfg.Endpoints) == 0 && len(cfg.ListenEndpoints) == 0 {
+	if cfg.Mode == ModePeer && !hasConnect && len(cfg.ListenEndpoints) == 0 {
 		return nil, fmt.Errorf("zenoh.Open: peer mode requires connect or listen endpoints")
 	}
 
@@ -103,7 +105,6 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		Peer:            cfg.Mode == ModePeer,
 		ZID:             zid.ToWireID(),
 		WhatAmI:         sessionModeToWire(cfg.Mode),
-		Endpoints:       cfg.Endpoints,
 		ListenEndpoints: cfg.ListenEndpoints,
 		Link:            linkCfg,
 		UsrPwd:          usrpwd,
@@ -111,6 +112,15 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		Reconnect:       reconnectConfigFromUser(cfg),
 		MulticastTTL:    cfg.Scouting.MulticastTTL,
 		MulticastQoS:    cfg.MulticastQoS,
+	}
+	if cfg.Mode == ModePeer {
+		ocfg.Endpoints = cfg.Endpoints
+		for _, group := range cfg.OneOfEndpoints {
+			ocfg.OneOfEndpoints = append(ocfg.OneOfEndpoints, group)
+		}
+	} else {
+		// A client has one link in any case, so groups make no difference.
+		ocfg.Endpoints = cfg.connectLocators()
 	}
 	if cfg.Mode == ModePeer && cfg.Scouting.MulticastMode != MulticastOff {
 		ocfg.Scout, ocfg.AutoconnectMask = peerScoutConfig(cfg, zid, inner.Logger())

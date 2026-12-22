@@ -66,9 +66,8 @@ func fixtureCases() []fixtureCase {
 					// "auto" collapses to the empty string
 					MulticastInterface: "",
 					MulticastTTL:       1,
-					// listen is an object form we don't parse yet: ignored
-					MulticastListen: false,
-					Timeout:         3 * time.Second,
+					MulticastListen:    true, // the "client" entry
+					Timeout:            3 * time.Second,
 				},
 				// mode=client, autoconnect has no "client" key → 0
 			},
@@ -209,6 +208,15 @@ func TestNewConfigFromStringRejectsBadTypes(t *testing.T) {
 	cases := map[string]string{
 		"endpoints-as-string":         `{ connect: { endpoints: "not-an-array" } }`,
 		"endpoint-element-non-string": `{ connect: { endpoints: [1, 2] } }`,
+		"group-without-strategy":      `{ connect: { endpoints: [{ locators: ["tcp/a:1"] }] } }`,
+		"group-unknown-strategy":      `{ connect: { endpoints: [{ strategy: "anyOf", locators: ["tcp/a:1"] }] } }`,
+		"group-without-locators":      `{ connect: { endpoints: [{ strategy: "oneOf" }] } }`,
+		"group-in-listen":             `{ listen: { endpoints: [{ strategy: "oneOf", locators: ["tcp/a:1"] }] } }`,
+		"negative-period-own-role":    `{ connect: { retry: { period_init_ms: { client: -1 } } } }`,
+		"unknown-role":                `{ connect: { endpoints: { peers: ["tcp/a:1"] } } }`,
+		"bad-value-for-own-role":      `{ listen: { endpoints: { client: 1 } } }`,
+		"bad-value-for-other-role":    `{ mode: "client", listen: { endpoints: { peer: 1 } } }`,
+		"multicast-listen-as-string":  `{ scouting: { multicast: { listen: "yes" } } }`,
 		"ttl-as-string":               `{ scouting: { multicast: { ttl: "nope" } } }`,
 		"ttl-negative":                `{ scouting: { multicast: { ttl: -1 } } }`,
 		"ttl-non-integer-float":       `{ scouting: { multicast: { ttl: 1.5 } } }`,
@@ -355,5 +363,116 @@ func TestBoolConfigKeys(t *testing.T) {
 		if *tc.field(&c) {
 			t.Errorf("%s=false did not turn it off", tc.path)
 		}
+	}
+}
+
+// TestPerRoleValues checks that each role gets its own values, and the
+// defaults where the document has none for it.
+func TestPerRoleValues(t *testing.T) {
+	const doc = `
+		connect: {
+			endpoints: { peer: [{ strategy: "oneOf", locators: ["tcp/p:1", "tcp/p:3"] }], client: ["tcp/c:1"] },
+			retry: {
+				period_init_ms: { peer: 100, client: 200, router: -1 },
+				period_max_ms: { peer: 1000, client: 2000 },
+				period_increase_factor: { peer: 1.5, client: 3 },
+			},
+		},
+		listen: { endpoints: { peer: ["tcp/p:2"], client: null } },
+		scouting: { multicast: {
+			listen: { peer: true, client: false },
+			autoconnect: { peer: ["router"], client: ["peer"] },
+		} },
+	}`
+	for mode, want := range map[string]Config{
+		"peer": {
+			Mode:             ModePeer,
+			Endpoints:        []string{},
+			OneOfEndpoints:   []EndpointGroup{{"tcp/p:1", "tcp/p:3"}},
+			ListenEndpoints:  []string{"tcp/p:2"},
+			ReconnectInitial: 100 * time.Millisecond,
+			ReconnectMax:     time.Second,
+			ReconnectFactor:  1.5,
+			Scouting:         ScoutingConfig{MulticastListen: true},
+			AutoconnectMask:  WhatRouter,
+		},
+		"client": {
+			Endpoints:        []string{"tcp/c:1"},
+			ReconnectInitial: 200 * time.Millisecond,
+			ReconnectMax:     2 * time.Second,
+			ReconnectFactor:  3,
+			AutoconnectMask:  WhatPeer,
+		},
+	} {
+		t.Run(mode, func(t *testing.T) {
+			got, err := NewConfigFromString(`{ mode: "` + mode + `",` + doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("\n got: %#v\nwant: %#v", got, want)
+			}
+		})
+	}
+}
+
+// TestPerRoleInsertReplaces checks that an object without the local role
+// resets what an earlier write set, and that a rejected one changes nothing.
+func TestPerRoleInsertReplaces(t *testing.T) {
+	var c Config
+	mustInsert(t, &c, "mode", `"peer"`)
+	mustInsert(t, &c, "connect/endpoints", `[{ strategy: "oneOf", locators: ["tcp/a:1"] }, "tcp/b:1"]`)
+	before := c
+	if err := c.InsertJSON5("connect/endpoints", `{ peer: ["tcp/c:1"], client: 1 }`); err == nil {
+		t.Error("expected an error for the client entry")
+	}
+	if !reflect.DeepEqual(c, before) {
+		t.Errorf("a rejected write changed the config to %#v", c)
+	}
+	mustInsert(t, &c, "connect/endpoints", `{ client: ["tcp/c:1"] }`)
+	for _, kv := range []struct{ path, own, other string }{
+		{"connect/retry/period_init_ms", `100`, `{ client: 200 }`},
+		{"connect/retry/period_max_ms", `100`, `{ client: 200 }`},
+		{"connect/retry/period_increase_factor", `3`, `{ client: 4 }`},
+		{"listen/endpoints", `["tcp/a:1"]`, `{ client: ["tcp/c:1"] }`},
+		{"scouting/multicast/listen", `true`, `{ client: true }`},
+		{"scouting/multicast/autoconnect", `["router"]`, `{ client: ["peer"] }`},
+	} {
+		mustInsert(t, &c, kv.path, kv.own)
+		mustInsert(t, &c, kv.path, kv.other)
+	}
+	if want := (Config{Mode: ModePeer}); !reflect.DeepEqual(c, want) {
+		t.Errorf("got %#v, want %#v", c, want)
+	}
+}
+
+// TestEndpointGroups checks how groups end up in the Config of each mode.
+func TestEndpointGroups(t *testing.T) {
+	const doc = `connect: { endpoints: [
+		{ strategy: "oneOf", locators: ["quic/a:1", "tls/a:1"] },
+		"tcp/b:1",
+		{ strategy: "allOf", locators: ["tcp/c:1", "tcp/c:2"] },
+		{ strategy: "oneOf", locators: [] },
+		{ strategy: "oneOf", locators: ["tcp/d:1", "tcp/d:2"] },
+	] } }`
+	for mode, want := range map[string]Config{
+		"peer": {
+			Mode:           ModePeer,
+			Endpoints:      []string{"tcp/b:1", "tcp/c:1", "tcp/c:2"},
+			OneOfEndpoints: []EndpointGroup{{"quic/a:1", "tls/a:1"}, {"tcp/d:1", "tcp/d:2"}},
+		},
+		"client": {
+			Endpoints: []string{"quic/a:1", "tls/a:1", "tcp/b:1", "tcp/c:1", "tcp/c:2", "tcp/d:1", "tcp/d:2"},
+		},
+	} {
+		t.Run(mode, func(t *testing.T) {
+			got, err := NewConfigFromString(`{ mode: "` + mode + `",` + doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("\n got: %#v\nwant: %#v", got, want)
+			}
+		})
 	}
 }

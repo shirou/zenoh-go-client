@@ -33,56 +33,6 @@ func requireChainInfra(t *testing.T) {
 	}
 }
 
-// TestChainPubSub publishes on router 1 and subscribes on router 2:
-// the sample must cross the router-to-router link to be delivered.
-func TestChainPubSub(t *testing.T) {
-	requireChainInfra(t)
-
-	pubSess := zenohtest.MustOpen(t, chainEndpoint1)
-	defer pubSess.Close()
-	subSess := zenohtest.MustOpen(t, chainEndpoint2)
-	defer subSess.Close()
-
-	const key = "interop/chain/pubsub"
-	ke, err := zenoh.NewKeyExpr(key)
-	if err != nil {
-		t.Fatalf("NewKeyExpr: %v", err)
-	}
-
-	var samples zenohtest.SampleLog
-	sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{Call: samples.Add})
-	if err != nil {
-		t.Fatalf("DeclareSubscriber: %v", err)
-	}
-	defer sub.Drop()
-
-	// Chain propagation needs longer than the single-router case because
-	// the D_SUBSCRIBER INTEREST must traverse both router hops before
-	// zenohd1 will forward the first PUSH back to the publisher side.
-	time.Sleep(zenohtest.SubPropagationDelay * 3)
-
-	pub, err := pubSess.DeclarePublisher(ke, nil)
-	if err != nil {
-		t.Fatalf("DeclarePublisher: %v", err)
-	}
-	defer pub.Drop()
-
-	for i := range 5 {
-		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("chain-%d", i)), nil); err != nil {
-			t.Fatalf("pub.Put[%d]: %v", i, err)
-		}
-	}
-
-	samples.WaitCount(t, 5, 5*time.Second)
-	got := samples.Snapshot()
-	for i, s := range got {
-		want := fmt.Sprintf("chain-%d", i)
-		if s != want {
-			t.Errorf("samples[%d] = %q, want %q", i, s, want)
-		}
-	}
-}
-
 // TestChainGet issues Get on router 1 and answers it from a queryable
 // declared on router 2: the query and reply must traverse the chain
 // in both directions.
@@ -122,14 +72,10 @@ func TestChainGet(t *testing.T) {
 	}
 }
 
-// TestChainKeyExprAliasResolution exercises the D_KEYEXPR alias path:
-// the publisher declares a publisher on a fairly deep key, and the
-// receiving subscriber must reconstruct the full key string after the
-// chain has rewritten the sample using an alias ID.
-//
-// A prefix-heavy key is chosen so the router is more likely to fold it
-// into an alias rather than shipping it verbatim.
-func TestChainKeyExprAliasResolution(t *testing.T) {
+// TestChainPubSub publishes on router 1 and subscribes on router 2: the
+// sample must cross the router-to-router link, and arrive with its full key
+// although the routers may shorten it to an alias on the way.
+func TestChainPubSub(t *testing.T) {
 	requireChainInfra(t)
 
 	pubSess := zenohtest.MustOpen(t, chainEndpoint1)
@@ -137,7 +83,7 @@ func TestChainKeyExprAliasResolution(t *testing.T) {
 	subSess := zenohtest.MustOpen(t, chainEndpoint2)
 	defer subSess.Close()
 
-	const key = "interop/chain/alias/deeply/nested/resource"
+	const key = "interop/chain/pubsub/deeply/nested/resource"
 	ke, _ := zenoh.NewKeyExpr(key)
 
 	type received struct {
@@ -163,28 +109,26 @@ func TestChainKeyExprAliasResolution(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	// Publish twice so the second emission — which in the normal router
-	// rewriting path uses the previously-established alias ID — round-
-	// trips through the chain alias-resolved.
-	for i := range 2 {
-		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("alias-%d", i)), nil); err != nil {
+	const count = 5
+	for i := range count {
+		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("chain-%d", i)), nil); err != nil {
 			t.Fatalf("pub.Put[%d]: %v", i, err)
 		}
 	}
 
 	deadline := time.After(5 * time.Second)
-	for i := range 2 {
+	for i := range count {
 		select {
 		case r := <-ch:
 			if r.key != key {
 				t.Errorf("sample[%d] key = %q, want %q", i, r.key, key)
 			}
-			want := fmt.Sprintf("alias-%d", i)
+			want := fmt.Sprintf("chain-%d", i)
 			if r.payload != want {
 				t.Errorf("sample[%d] payload = %q, want %q", i, r.payload, want)
 			}
 		case <-deadline:
-			t.Fatalf("only %d/2 samples received before deadline", i)
+			t.Fatalf("only %d/%d samples received before deadline", i, count)
 		}
 	}
 }

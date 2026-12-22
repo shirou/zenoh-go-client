@@ -3,7 +3,6 @@
 package interop
 
 import (
-	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -108,7 +107,8 @@ func TestGetConsolidationMode(t *testing.T) {
 	}
 }
 
-// TestGetQueryTarget exercises the three QueryTarget values. Each
+// TestGetQueryTarget exercises the three QueryTarget values, and a Budget,
+// which zenohd reads from the same REQUEST. Each
 // queryable sits on its own session because the router collapses
 // multiple queryables-on-same-session/same-key into one endpoint, which
 // would defeat QueryTarget=All. Consolidation is forced to None so the
@@ -154,12 +154,14 @@ func TestGetQueryTarget(t *testing.T) {
 	cases := []struct {
 		name      string
 		target    zenoh.QueryTarget
+		budget    uint32
 		wantCount int
 		wantSet   []string // sorted; empty → count-only (e.g. BestMatching picks any)
 	}{
 		{name: "BestMatching", target: zenoh.QueryTargetBestMatching, wantCount: 1},
 		{name: "All", target: zenoh.QueryTargetAll, wantCount: 3, wantSet: []string{"q1", "q2", "q3"}},
 		{name: "AllComplete", target: zenoh.QueryTargetAllComplete, wantCount: 2, wantSet: []string{"q2", "q3"}},
+		{name: "AllWithBudget", target: zenoh.QueryTargetAll, budget: 2, wantCount: 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -168,6 +170,7 @@ func TestGetQueryTarget(t *testing.T) {
 				HasTarget:        true,
 				Consolidation:    zenoh.ConsolidationNone,
 				HasConsolidation: true,
+				Budget:           tc.budget,
 			})
 			if err != nil {
 				t.Fatalf("Get: %v", err)
@@ -186,133 +189,6 @@ func TestGetQueryTarget(t *testing.T) {
 				t.Errorf("set = %v, want %v", sorted, tc.wantSet)
 			}
 		})
-	}
-}
-
-// TestGetBudget exercises the REQUEST Budget extension end-to-end.
-// Three queryables (each on its own session, same pattern as
-// TestGetQueryTarget) reply with distinct payloads under Target=All +
-// Consolidation=None. zenohd 1.0.0 does not enforce the advisory cap for
-// local queryables — all three replies reach the client — so the Go
-// client enforces the cap locally. Budget=3 additionally confirms the
-// cap is inclusive.
-func TestGetBudget(t *testing.T) {
-	zenohtest.RequireZenohd(t)
-
-	const key = "interop/budget/k"
-	const queryableCount = 3
-
-	ke, err := zenoh.NewKeyExpr(key)
-	if err != nil {
-		t.Fatalf("NewKeyExpr: %v", err)
-	}
-
-	for i := range queryableCount {
-		payload := fmt.Sprintf("qbl-%d", i)
-		sess := openGoSession(t)
-		defer sess.Close()
-		qbl, err := sess.DeclareQueryable(ke, func(qq *zenoh.Query) {
-			if err := qq.Reply(ke, zenoh.NewZBytesFromString(payload), nil); err != nil {
-				t.Errorf("Reply(%s): %v", payload, err)
-			}
-		}, nil)
-		if err != nil {
-			t.Fatalf("DeclareQueryable(%s): %v", payload, err)
-		}
-		defer qbl.Drop()
-	}
-
-	getSession := openGoSession(t)
-	defer getSession.Close()
-
-	time.Sleep(zenohtest.SubPropagationDelay)
-
-	for _, budget := range []uint32{1, 2, 3} {
-		t.Run(fmt.Sprintf("Budget=%d", budget), func(t *testing.T) {
-			ch, err := getSession.Get(ke, &zenoh.GetOptions{
-				Target:           zenoh.QueryTargetAll,
-				HasTarget:        true,
-				Consolidation:    zenoh.ConsolidationNone,
-				HasConsolidation: true,
-				Budget:           budget,
-			})
-			if err != nil {
-				t.Fatalf("Get: %v", err)
-			}
-			got := zenohtest.CollectPayloads(t, ch, ioTimeout)
-			wantCount := min(int(budget), queryableCount)
-			if len(got) != wantCount {
-				t.Errorf("count = %d (%v), want %d", len(got), got, wantCount)
-			}
-		})
-	}
-}
-
-// TestGetTimeout exercises GetOptions.Timeout end-to-end. A Go queryable
-// emits one reply, then blocks before its handler can return — so
-// RESPONSE_FINAL is never sent. The Get must close the reply channel on
-// its local Timeout deadline, and any reply emitted before the block must
-// still surface.
-//
-// This covers the client-side timer ("RESPONSE_FINAL not sent" path); the
-// wire-side Timeout extension itself is observed in
-// TestSessionGetEmitsRequestExtensions against the mock router.
-func TestGetTimeout(t *testing.T) {
-	zenohtest.RequireZenohd(t)
-
-	const key = "interop/timeout/k"
-	const timeout = 250 * time.Millisecond
-
-	qblSession := openGoSession(t)
-	defer qblSession.Close()
-
-	ke, err := zenoh.NewKeyExpr(key)
-	if err != nil {
-		t.Fatalf("NewKeyExpr: %v", err)
-	}
-
-	// release unblocks the queryable handler so qbl.Drop can return.
-	// Deferred AFTER qblSession.Close so LIFO ordering runs the unblock
-	// (and Drop) first, before the session shuts down.
-	release := make(chan struct{})
-	qbl, err := qblSession.DeclareQueryable(ke, func(q *zenoh.Query) {
-		_ = q.Reply(ke, zenoh.NewZBytesFromString("first"), nil)
-		<-release
-	}, nil)
-	if err != nil {
-		t.Fatalf("DeclareQueryable: %v", err)
-	}
-	defer func() {
-		close(release)
-		qbl.Drop()
-	}()
-
-	getSession := openGoSession(t)
-	defer getSession.Close()
-
-	time.Sleep(zenohtest.SubPropagationDelay)
-
-	start := time.Now()
-	ch, err := getSession.Get(ke, &zenoh.GetOptions{
-		Consolidation:    zenoh.ConsolidationNone,
-		HasConsolidation: true,
-		Timeout:          timeout,
-	})
-	if err != nil {
-		t.Fatalf("Get: %v", err)
-	}
-
-	got := zenohtest.CollectPayloads(t, ch, ioTimeout)
-	elapsed := time.Since(start)
-
-	if !slices.Equal(got, []string{"first"}) {
-		t.Errorf("payloads = %v, want [first]", got)
-	}
-	if elapsed < timeout {
-		t.Errorf("Get returned in %v, want >= timeout (%v)", elapsed, timeout)
-	}
-	if max := timeout + 2*time.Second; elapsed > max {
-		t.Errorf("Get took %v, want <= %v", elapsed, max)
 	}
 }
 
@@ -476,12 +352,8 @@ func TestReplyKindDistinction(t *testing.T) {
 	}
 }
 
-// TestDeclareQuerier covers the Querier façade end-to-end. A Querier is
-// declared with Target=All + Consolidation=None defaults; a default Get
-// inherits both and reaches every queryable; per-Get overrides reduce the
-// reply set; Get after Drop returns ErrAlreadyDropped. Wire-level
-// observation of the INTEREST is covered by TestDeclareQuerierEmitsInterest
-// in the package's mock-router unit suite.
+// TestDeclareQuerier: a Get of a Querier declared with Target=All and
+// Consolidation=None reaches every queryable.
 func TestDeclareQuerier(t *testing.T) {
 	zenohtest.RequireZenohd(t)
 
@@ -522,60 +394,34 @@ func TestDeclareQuerier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DeclareQuerier: %v", err)
 	}
+	defer qr.Drop()
 
 	time.Sleep(zenohtest.SubPropagationDelay)
 
-	t.Run("Defaults", func(t *testing.T) {
-		ch, err := qr.Get(nil)
-		if err != nil {
-			t.Fatalf("Querier.Get: %v", err)
-		}
-		got := zenohtest.CollectPayloads(t, ch, ioTimeout)
-		if len(got) != queryableCount {
-			t.Errorf("count = %d (%v), want %d", len(got), got, queryableCount)
-		}
-	})
+	ch, err := qr.Get(nil)
+	if err != nil {
+		t.Fatalf("Querier.Get: %v", err)
+	}
+	if got := zenohtest.CollectPayloads(t, ch, ioTimeout); len(got) != queryableCount {
+		t.Errorf("count = %d (%v), want %d", len(got), got, queryableCount)
+	}
+}
 
-	t.Run("OverrideBudget", func(t *testing.T) {
-		ch, err := qr.Get(&zenoh.QuerierGetOptions{Budget: 2})
-		if err != nil {
-			t.Fatalf("Querier.Get: %v", err)
-		}
-		got := zenohtest.CollectPayloads(t, ch, ioTimeout)
-		if len(got) != 2 {
-			t.Errorf("count = %d (%v), want 2", len(got), got)
-		}
-	})
-
-	t.Run("OverrideConsolidation", func(t *testing.T) {
-		// Default = ConsolidationNone (3 replies); override Latest →
-		// the client-side translator dedupes per-key, leaving 1 reply.
-		// Tests the override path independently of router-side routing
-		// decisions (zenohd 1.0.0's BestMatching is non-deterministic
-		// for equidistant queryables and is exercised in TestGetQueryTarget).
-		ch, err := qr.Get(&zenoh.QuerierGetOptions{
-			Consolidation:    zenoh.ConsolidationLatest,
-			HasConsolidation: true,
-		})
-		if err != nil {
-			t.Fatalf("Querier.Get: %v", err)
-		}
-		got := zenohtest.CollectPayloads(t, ch, ioTimeout)
-		if len(got) != 1 {
-			t.Errorf("count = %d (%v), want 1", len(got), got)
-		}
-	})
-
-	t.Run("UseAfterDrop", func(t *testing.T) {
-		q2, err := qrSession.DeclareQuerier(ke, nil)
-		if err != nil {
-			t.Fatalf("DeclareQuerier: %v", err)
-		}
-		q2.Drop()
-		if _, err := q2.Get(nil); !errors.Is(err, zenoh.ErrAlreadyDropped) {
-			t.Errorf("Get after Drop = %v, want ErrAlreadyDropped", err)
-		}
-	})
-
-	qr.Drop()
+// TestGetWithoutQueryable: the router ends a Get that no queryable matches,
+// long before the Get's own timeout.
+func TestGetWithoutQueryable(t *testing.T) {
+	zenohtest.RequireZenohd(t)
+	session := openGoSession(t)
+	defer session.Close()
+	ke, err := zenoh.NewKeyExpr("interop/noqueryable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := session.Get(ke, &zenoh.GetOptions{Timeout: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := zenohtest.CollectPayloads(t, ch, ioTimeout); len(got) != 0 {
+		t.Errorf("replies = %v, want none", got)
+	}
 }

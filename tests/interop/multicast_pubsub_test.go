@@ -47,80 +47,12 @@ func awaitMulticastPeer(t *testing.T, session *zenoh.Session) {
 	})
 }
 
-// TestMulticastPubGoSubPython: Go peer publishes on the multicast
-// group; a Python peer in the same group subscribes and reports each
-// sample.
-//
-// Skipped pending follow-up: the rust multicast transport (used by
-// eclipse-zenoh Python) accepts our JOIN, decodes our FRAME + 3
-// PUSHes, and traces "recv Push ... payload: g2p-N" three times at
-// zenoh::api::session level — but the user-side subscriber callback
-// never fires. The reverse direction (Python publishes, Go receives,
-// see TestMulticastPubPythonSubGo below) works, which is the test
-// that proves our wire format is rust-readable both ways. The
-// not-firing path appears to be inside the Python binding's
-// callback-dispatch layer; revisit when zenoh-python ships an updated
-// p2p_peer multicast routing path.
-func TestMulticastPubGoSubPython(t *testing.T) {
-	t.Skip("zenoh-python p2p_peer multicast: Push reaches session callback but not user-side subscriber; follow-up")
-	requireMulticastZenohd(t)
-
-	const (
-		key   = "interop/mcast/g2p"
-		count = 3
-	)
-
-	session := openMulticastPeer(t)
-	defer session.Close()
-
-	sub := startPythonIn(t, multicastComposeFile, "python_multicast_peer_sub.py",
-		"--key", key, "--count", fmt.Sprint(count))
-	defer sub.close(t)
-	sub.waitFor(t, readyMarker, readyTimeout)
-
-	// Wait for the Python peer to appear in our multicast peer table —
-	// JOIN convergence is what triggers our DECLARE re-flood.
-	awaitMulticastPeer(t, session)
-
-	ke, err := zenoh.NewKeyExpr(key)
-	if err != nil {
-		t.Fatalf("NewKeyExpr: %v", err)
-	}
-	pub, err := session.DeclarePublisher(ke, nil)
-	if err != nil {
-		t.Fatalf("DeclarePublisher: %v", err)
-	}
-	defer pub.Drop()
-	// Give D_SUBSCRIBER from Python and D_PUBLISHER-INTEREST from us
-	// a moment to propagate through the multicast group.
-	time.Sleep(300 * time.Millisecond)
-
-	for i := range count {
-		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("g2p-%d", i)), nil); err != nil {
-			t.Fatalf("Put %d: %v", i, err)
-		}
-	}
-
-	for i := range count {
-		line := sub.readLine(t, ioTimeout)
-		if line == doneMarker {
-			t.Fatalf("done before %d samples (got %d)", count, i)
-		}
-		rec, payload := decodeRecord(t, line)
-		if rec.Key != key {
-			t.Errorf("sample[%d] key = %q, want %q", i, rec.Key, key)
-		}
-		want := fmt.Sprintf("g2p-%d", i)
-		if string(payload) != want {
-			t.Errorf("sample[%d] payload = %q, want %q", i, payload, want)
-		}
-	}
-	sub.waitFor(t, doneMarker, ioTimeout)
-}
-
 // TestMulticastPubPythonSubGo: a Python peer publishes on the
 // multicast group; the Go peer subscribes and counts deliveries.
 // Verifies our inbound dispatch is wire-compatible with rust output.
+//
+// The other direction is not covered: zenoh-python decodes the PUSH of the
+// Go peer, but does not hand it to its subscriber's callback.
 func TestMulticastPubPythonSubGo(t *testing.T) {
 	requireMulticastZenohd(t)
 

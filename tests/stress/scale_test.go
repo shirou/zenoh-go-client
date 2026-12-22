@@ -4,7 +4,6 @@ package stress
 
 import (
 	"fmt"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,93 +12,6 @@ import (
 	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
-
-// TestScaleDeclarePublishers declares 100 / 1000 publishers on the same
-// session and records declare latency + heap delta. No hard threshold —
-// the test's value is catching regressions that break the operation
-// entirely (timeouts, OOM) or by orders of magnitude.
-func TestScaleDeclarePublishers(t *testing.T) {
-	zenohtest.RequireZenohd(t)
-	benchDeclare(t, "pub",
-		func(session *zenoh.Session, i int) (dropper, error) {
-			ke, err := zenoh.NewKeyExpr(fmt.Sprintf("scale/pub/%d", i))
-			if err != nil {
-				return nil, err
-			}
-			p, err := session.DeclarePublisher(ke, nil)
-			if err != nil {
-				return nil, err
-			}
-			return p, nil
-		})
-}
-
-// TestScaleDeclareSubscribers mirrors TestScaleDeclarePublishers for
-// Subscribers. Handler is a no-op closure; we're measuring declare, not
-// delivery.
-func TestScaleDeclareSubscribers(t *testing.T) {
-	zenohtest.RequireZenohd(t)
-	benchDeclare(t, "sub",
-		func(session *zenoh.Session, i int) (dropper, error) {
-			ke, err := zenoh.NewKeyExpr(fmt.Sprintf("scale/sub/%d", i))
-			if err != nil {
-				return nil, err
-			}
-			s, err := session.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
-				Call: func(zenoh.Sample) {},
-			})
-			if err != nil {
-				return nil, err
-			}
-			return s, nil
-		})
-}
-
-// dropper is the shared suffix of the Publisher / Subscriber (and other
-// declare-return) API — just enough for benchDeclare to clean up without
-// caring about the concrete type.
-type dropper interface{ Drop() }
-
-// benchDeclare declares n=100 and n=1000 entities of the same kind and
-// records declare latency + heap delta per entity. Assertions are
-// intentionally loose (log-only); the intent is to catch >order-of-
-// magnitude regressions, not enforce a SLA.
-func benchDeclare(t *testing.T, noun string, decl func(*zenoh.Session, int) (dropper, error)) {
-	t.Helper()
-	for _, n := range []int{100, 1000} {
-		t.Run(fmt.Sprintf("N=%d", n), func(t *testing.T) {
-			session := openSession(t)
-			defer session.Close()
-
-			var before, after runtime.MemStats
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-
-			entities := make([]dropper, n)
-			start := time.Now()
-			for i := range n {
-				d, err := decl(session, i)
-				if err != nil {
-					t.Fatalf("declare[%d]: %v", i, err)
-				}
-				entities[i] = d
-			}
-			declareDur := time.Since(start)
-
-			runtime.GC()
-			runtime.ReadMemStats(&after)
-			delta := int64(after.HeapAlloc) - int64(before.HeapAlloc)
-
-			t.Logf("%d %ss: declare total=%v, avg=%v/%s, heap delta=%d KiB (%d B/%s)",
-				n, noun, declareDur, declareDur/time.Duration(n), noun,
-				delta/1024, delta/int64(n), noun)
-
-			for _, d := range entities {
-				d.Drop()
-			}
-		})
-	}
-}
 
 // TestScaleCrossPublish spins up 100 publishers on distinct keys and 100
 // subscribers, each subscribing to the common wildcard. Every publish

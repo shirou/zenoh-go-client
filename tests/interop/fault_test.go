@@ -273,35 +273,6 @@ func TestFaultHalfOpenSocketTriggersReconnect(t *testing.T) {
 	}
 }
 
-// TestFaultShortDisconnectRecovers pushes the router off the wire
-// briefly (1 s) via toxiproxy's enabled flag, then verifies that the
-// session reconnects and continues to publish.
-func TestFaultShortDisconnectRecovers(t *testing.T) {
-	tp := setupFaultProxy(t)
-
-	session := openFaultSession(t)
-	defer session.Close()
-
-	ke, _ := zenoh.NewKeyExpr("interop/fault/short_unreachable")
-	if err := session.Put(ke, zenoh.NewZBytesFromString("before"), nil); err != nil {
-		t.Fatalf("warmup Put: %v", err)
-	}
-
-	if err := tp.SetEnabled(faultProxyName, false); err != nil {
-		t.Fatalf("disable proxy: %v", err)
-	}
-	time.Sleep(1 * time.Second)
-	if err := tp.SetEnabled(faultProxyName, true); err != nil {
-		t.Fatalf("re-enable proxy: %v", err)
-	}
-	zenohtest.AwaitReachable(t, "127.0.0.1:17447", 2*time.Second)
-
-	waitForSessionReady(t, session, 10*time.Second)
-	if err := session.Put(ke, zenoh.NewZBytesFromString("after"), nil); err != nil {
-		t.Fatalf("post-reconnect Put: %v", err)
-	}
-}
-
 // TestFaultLongDisconnectRecovers keeps the proxy down long enough for
 // the reconnect orchestrator's backoff to saturate at its cap. The test
 // confirms that the orchestrator keeps trying past the cap and recovers

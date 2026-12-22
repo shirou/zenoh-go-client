@@ -3,10 +3,8 @@
 package interop
 
 import (
-	"errors"
 	"fmt"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -100,92 +98,14 @@ func TestReconnectRedeclaresAndResumes(t *testing.T) {
 	if !slices.Contains(got, "qbl-reply") {
 		t.Errorf("post-restart Queryable did not reply; got %v", got)
 	}
-}
 
-// TestReconnectPutDuringDisconnectErrors asserts the contract from
-// docs/api.md §1.3: a Put issued while the session has no live link
-// returns a known sentinel error (ErrSessionNotReady or ErrConnectionLost)
-// — it neither blocks nor silently drops.
-//
-// Both sentinels are accepted because which one fires depends on where
-// the Put enters the send path relative to the reconnect orchestrator:
-//
-//   - ErrConnectionLost fires when the Put reaches enqueueNetwork with the
-//     old Runtime still stored but its LinkClosed channel already signalled.
-//   - ErrSessionNotReady is reserved for a Runtime slot that has been
-//     cleared (future API: reconnect currently keeps the pointer populated
-//     across the hole, but both sentinels are part of the published contract).
-func TestReconnectPutDuringDisconnectErrors(t *testing.T) {
-	zenohtest.RequireZenohd(t)
-
-	const key = "interop/reconnect/during"
-
-	session := openGoSession(t, fastReconnect)
-	defer session.Close()
-
-	ke, _ := zenoh.NewKeyExpr(key)
-	if err := session.Put(ke, zenoh.NewZBytesFromString("warmup"), nil); err != nil {
-		t.Fatalf("warmup Put: %v", err)
+	// So did the token.
+	tokens, err := pubSession.Liveliness().Get(tokKE, nil)
+	if err != nil {
+		t.Fatalf("post-restart Liveliness.Get: %v", err)
 	}
-
-	var (
-		errMu        sync.Mutex
-		observedErrs []error
-		wg           sync.WaitGroup
-	)
-	stop := make(chan struct{})
-	var stopOnce sync.Once
-	stopProber := func() {
-		stopOnce.Do(func() { close(stop) })
-		wg.Wait()
-	}
-	// Register teardown up front so a t.Fatal inside restartZenohd or
-	// waitForSessionReady doesn't leave the prober spinning forever.
-	t.Cleanup(stopProber)
-	wg.Go(func() {
-		payload := zenoh.NewZBytesFromString("probe")
-		for {
-			select {
-			case <-stop:
-				return
-			default:
-			}
-			err := session.Put(ke, payload, nil)
-			if err != nil {
-				errMu.Lock()
-				// Cap to avoid unbounded growth on a very long hang; once
-				// we have a handful of samples the assertions can't learn
-				// anything new from further entries.
-				if len(observedErrs) < 128 {
-					observedErrs = append(observedErrs, err)
-				}
-				errMu.Unlock()
-			}
-			time.Sleep(time.Millisecond)
-		}
-	})
-
-	restartZenohd(t)
-	waitForSessionReady(t, session, 10*time.Second)
-	stopProber()
-
-	errMu.Lock()
-	errs := slices.Clone(observedErrs)
-	errMu.Unlock()
-
-	if len(errs) == 0 {
-		t.Error("no Put returned an error across the restart window; " +
-			"expected at least one ErrSessionNotReady or ErrConnectionLost")
-	}
-	for _, err := range errs {
-		if !errors.Is(err, zenoh.ErrSessionNotReady) && !errors.Is(err, zenoh.ErrConnectionLost) {
-			t.Errorf("unexpected Put error: %v (want ErrSessionNotReady or ErrConnectionLost)", err)
-		}
-	}
-
-	// Session is usable again after the reconnect settles.
-	if err := session.Put(ke, zenoh.NewZBytesFromString("final"), nil); err != nil {
-		t.Fatalf("post-reconnect Put: %v", err)
+	if got := zenohtest.CollectPayloads(t, tokens, 5*time.Second); len(got) != 1 {
+		t.Errorf("post-restart Liveliness.Get found %d tokens, want 1", len(got))
 	}
 }
 

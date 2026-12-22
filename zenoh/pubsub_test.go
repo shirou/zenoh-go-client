@@ -68,18 +68,29 @@ func TestGetWithContextCancelClosesReplies(t *testing.T) {
 	expectRepliesClosed(t, replies)
 }
 
+// TestGetTimeoutClosesReplies: a Get whose queryable never finishes ends at
+// its timeout, not before, and delivers what arrived until then.
 func TestGetTimeoutClosesReplies(t *testing.T) {
+	const timeout = 150 * time.Millisecond
 	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/test/**")
-	replies, err := sess.Get(ke, &GetOptions{Timeout: 150 * time.Millisecond})
+	start := time.Now()
+	replies, err := sess.Get(ke, &GetOptions{
+		Timeout: timeout, Consolidation: ConsolidationNone, HasConsolidation: true,
+	})
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
 
-	receive(t, router.requests, "REQUEST")
-
-	expectRepliesClosed(t, replies)
+	req := receive(t, router.requests, "REQUEST")
+	router.injectReplyWithTS(t, req.requestID, "demo/test/a", "first", 0)
+	if got := collectPayloads(t, replies, 3*time.Second); !slices.Equal(got, []string{"first"}) {
+		t.Errorf("replies = %q, want [first]", got)
+	}
+	if elapsed := time.Since(start); elapsed < timeout {
+		t.Errorf("replies closed after %v, before the timeout of %v", elapsed, timeout)
+	}
 }
 
 func TestDeclareLivelinessTokenEmitsDAndU(t *testing.T) {

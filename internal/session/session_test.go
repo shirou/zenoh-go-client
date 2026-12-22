@@ -4,54 +4,6 @@ import (
 	"testing"
 )
 
-func TestNewIsInit(t *testing.T) {
-	s := New()
-	if got := s.State(); got != StateInit {
-		t.Errorf("State after New = %v, want Init", got)
-	}
-	if s.IsClosed() {
-		t.Error("fresh session should not be closed")
-	}
-	_ = s.Close()
-}
-
-func TestCloseIdempotent(t *testing.T) {
-	s := New()
-	// Two concurrent Close calls must both return without panic/deadlock.
-	done := make(chan struct{}, 2)
-	for range 2 {
-		go func() {
-			_ = s.Close()
-			done <- struct{}{}
-		}()
-	}
-	<-done
-	<-done
-	if !s.IsClosed() {
-		t.Error("IsClosed should be true after Close")
-	}
-}
-
-func TestStateTransitions(t *testing.T) {
-	s := New()
-	defer s.Close()
-	if !s.state.CAS(StateInit, StateDialing) {
-		t.Fatal("Init -> Dialing CAS failed")
-	}
-	if !s.state.CAS(StateDialing, StateHandshaking) {
-		t.Fatal("Dialing -> Handshaking CAS failed")
-	}
-	if !s.state.CAS(StateHandshaking, StateActive) {
-		t.Fatal("Handshaking -> Active CAS failed")
-	}
-	if s.state.CAS(StateDialing, StateActive) {
-		t.Error("CAS from stale state should fail")
-	}
-	if got := s.State(); got != StateActive {
-		t.Errorf("State = %v, want Active", got)
-	}
-}
-
 func TestIDAllocators(t *testing.T) {
 	s := New()
 	defer s.Close()

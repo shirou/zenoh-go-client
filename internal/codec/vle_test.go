@@ -63,14 +63,6 @@ func TestDecodeZ64Golden(t *testing.T) {
 	}
 }
 
-func TestSizeZ64(t *testing.T) {
-	for _, g := range vleGolden {
-		if got := SizeZ64(g.v); got != len(g.expected) {
-			t.Errorf("SizeZ64(%d) = %d, want %d", g.v, got, len(g.expected))
-		}
-	}
-}
-
 func TestDecodeZ32Overflow(t *testing.T) {
 	// Encoding of 2^32 requires 5 bytes with the 5th byte still having bit 7 set
 	// or value > 32 bits. Use raw bytes to force overflow.

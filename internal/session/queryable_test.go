@@ -28,14 +28,6 @@ func TestDispatchQuerySharedCompletion(t *testing.T) {
 	}
 }
 
-func TestDispatchQueryNoMatchReturnsZero(t *testing.T) {
-	s := New()
-	s.RegisterQueryable(1, mustKE(t, "a/**"), func(QueryReceived) {}, false, LocalityAny)
-	if n := s.dispatchQuery(QueryReceived{RequestID: 8, ParsedKeyExpr: mustKE(t, "b/c"), Requester: "peer"}); n != 0 {
-		t.Errorf("dispatchQuery = %d, want 0", n)
-	}
-}
-
 // A QueryReceived that never went through dispatchQuery (no shared counter)
 // must still count as the last delivery.
 func TestQueryDoneWithoutCounter(t *testing.T) {

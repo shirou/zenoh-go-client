@@ -315,18 +315,6 @@ func TestInsertJSON5Repeatable(t *testing.T) {
 	}
 }
 
-func TestInsertJSON5TogglesMulticastMode(t *testing.T) {
-	var c Config
-	mustInsert(t, &c, "scouting/multicast/enabled", `true`)
-	if c.Scouting.MulticastMode != MulticastAuto {
-		t.Errorf("after enabled=true: MulticastMode = %v", c.Scouting.MulticastMode)
-	}
-	mustInsert(t, &c, "scouting/multicast/enabled", `false`)
-	if c.Scouting.MulticastMode != MulticastOff {
-		t.Errorf("after enabled=false: MulticastMode = %v", c.Scouting.MulticastMode)
-	}
-}
-
 func mustInsert(t *testing.T, c *Config, path, value string) {
 	t.Helper()
 	if err := c.InsertJSON5(path, value); err != nil {

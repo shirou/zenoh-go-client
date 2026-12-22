@@ -288,11 +288,10 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 	}
 }
 
-// TestMulticastPeerCloseLeaks asserts every goroutine Runtime
-// owns is joined by Close.
-func TestMulticastPeerCloseLeaks(t *testing.T) {
+// TestMulticastCloseIdempotent: concurrent Close calls all return. That no
+// goroutine is left behind is checked for the whole package by TestMain.
+func TestMulticastCloseIdempotent(t *testing.T) {
 	_, rt := startMulticast(t, "224.0.0.233:19501", wire.ZenohID{Bytes: []byte{0x77}})
-	// Two Close calls must be idempotent.
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() { _ = rt.Close() })

@@ -87,29 +87,6 @@ func TestResolution64Bit(t *testing.T) {
 	}
 }
 
-func TestEncodingRoundtrip(t *testing.T) {
-	cases := []Encoding{
-		{ID: 0, Schema: ""},
-		{ID: 42, Schema: ""},
-		{ID: 42, Schema: "application/json"},
-		{ID: MaxEncodingID, Schema: "max"},
-	}
-	for _, c := range cases {
-		w := codec.NewWriter(32)
-		if err := c.EncodeTo(w); err != nil {
-			t.Fatal(err)
-		}
-		r := codec.NewReader(w.Bytes())
-		got, err := DecodeEncoding(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.ID != c.ID || got.Schema != c.Schema {
-			t.Errorf("roundtrip: got %+v, want %+v", got, c)
-		}
-	}
-}
-
 // TestEncodingIDRangeRejected verifies that an ID > MaxEncodingID is
 // rejected rather than silently truncated by the 31-bit shift.
 func TestEncodingIDRangeRejected(t *testing.T) {

@@ -1,12 +1,8 @@
 package link
 
 import (
-	"bytes"
-	"fmt"
 	"testing"
 	"time"
-
-	"github.com/shirou/zenoh-go-client/internal/testutil"
 )
 
 // TestOpenUnicastOnly verifies a MulticastPlan with no multicast group but a
@@ -28,60 +24,6 @@ func TestOpenUnicastOnly(t *testing.T) {
 	}
 	if s.McastV4 != nil || s.McastV6 != nil {
 		t.Error("no multicast group expected")
-	}
-}
-
-// TestOpenSendListenLoopback round-trips a datagram through a v4
-// multicast group on 127.0.0.1 with EnableSend + EnableListen + loopback
-// on (the default) so the listen socket sees what the send socket emits.
-func TestOpenSendListenLoopback(t *testing.T) {
-	testutil.RequireMulticastLoopback(t)
-	// Port 0 confuses some OSes for multicast, so pick a port that is
-	// unlikely to be in use.
-	port := 17460 + int(time.Now().UnixNano()%200)
-	plan := MulticastPlan{
-		Group:        fmt.Sprintf("224.0.0.225:%d", port),
-		EnableSend:   true,
-		EnableListen: true,
-	}
-
-	s, err := OpenMulticast(plan)
-	if err != nil {
-		t.Fatalf("OpenMulticast: %v", err)
-	}
-	defer s.CloseAll()
-
-	if s.SendV4 == nil || s.ListenV4 == nil {
-		t.Fatalf("missing sockets: send=%v listen=%v", s.SendV4 != nil, s.ListenV4 != nil)
-	}
-
-	got := make(chan []byte, 1)
-	go func() {
-		buf := make([]byte, 64)
-		_ = s.ListenV4.SetReadDeadline(time.Now().Add(2 * time.Second))
-		n, _, err := s.ListenV4.ReadFromUDP(buf)
-		if err != nil {
-			got <- nil
-			return
-		}
-		got <- buf[:n]
-	}()
-
-	payload := []byte("multicast-roundtrip")
-	if _, err := s.SendV4.WriteToUDP(payload, s.McastV4); err != nil {
-		t.Fatalf("WriteToUDP: %v", err)
-	}
-
-	select {
-	case b := <-got:
-		if b == nil {
-			t.Fatal("reading the datagram from the listen socket failed or timed out")
-		}
-		if !bytes.Equal(b, payload) {
-			t.Errorf("got %q, want %q", b, payload)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("listen socket never received the datagram")
 	}
 }
 

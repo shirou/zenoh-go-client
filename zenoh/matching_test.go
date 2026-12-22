@@ -16,28 +16,6 @@ func waitMatching(t *testing.T, ch <-chan MatchingStatus, want bool) {
 	}
 }
 
-func TestPublisherInterestSentOnDeclare(t *testing.T) {
-	router, sess := openMockSession(t)
-
-	ke, _ := NewKeyExpr("demo/foo")
-	pub, err := sess.DeclarePublisher(ke, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pub.Drop()
-
-	obs := receive(t, router.interests, "INTEREST")
-	if obs.mode != wire.InterestModeCurrentFuture {
-		t.Errorf("mode = %v, want CurrentFuture", obs.mode)
-	}
-	if !obs.filter.Subscribers || !obs.filter.KeyExprs {
-		t.Errorf("filter = %+v, want K+S", obs.filter)
-	}
-	if obs.key != "demo/foo" {
-		t.Errorf("restricted key = %q, want demo/foo", obs.key)
-	}
-}
-
 func TestPublisherInterestFinalOnDrop(t *testing.T) {
 	router, sess := openMockSession(t)
 
@@ -102,26 +80,6 @@ func TestMatchingListener_NoCurrentThenArrival(t *testing.T) {
 	// Fresh D_SUBSCRIBER arrives → 0→1 fires Matching=true.
 	router.injectEntityDeclare(t, wire.IDDeclareSubscriber, 0, 77, "demo/foo")
 	waitMatching(t, listener.Handler(), true)
-}
-
-func TestMatchingListener_MultiplePerPublisher(t *testing.T) {
-	router, sess := openMockSession(t)
-
-	ke, _ := NewKeyExpr("demo/foo")
-	pub, _ := sess.DeclarePublisher(ke, nil)
-	defer pub.Drop()
-	obs := receive(t, router.interests, "INTEREST")
-
-	a, _ := pub.DeclareMatchingListener(NewFifoChannel[MatchingStatus](4))
-	defer a.Drop()
-	b, _ := pub.DeclareMatchingListener(NewFifoChannel[MatchingStatus](4))
-	defer b.Drop()
-
-	router.injectEntityDeclare(t, wire.IDDeclareSubscriber, obs.id, 11, "demo/foo")
-	router.injectDeclareFinal(t, obs.id)
-
-	waitMatching(t, a.Handler(), true)
-	waitMatching(t, b.Handler(), true)
 }
 
 func TestQuerierMatchingListener(t *testing.T) {

@@ -117,6 +117,9 @@ func TestSubscriberReceivesAttachment(t *testing.T) {
 	for len(got) < 3 {
 		got = append(got, receive(t, ch, "sample"))
 	}
+	if s := got[0]; s.KeyExpr().String() != "demo/a" || s.Payload().String() != "x" || s.Kind() != SampleKindPut {
+		t.Errorf("first sample = %v %q %v, want demo/a, x, Put", s.KeyExpr(), s.Payload(), s.Kind())
+	}
 	if att, ok := got[0].Attachment(); !ok || att.String() != "remote-att" {
 		t.Errorf("first sample attachment = %q, %v; want remote-att, true", att.String(), ok)
 	}
@@ -153,10 +156,16 @@ func TestLocalSelfDeliveryCarriesAttachment(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"local-att", "local-del-att"} {
+	for _, want := range []struct {
+		att, payload string
+		kind         SampleKind
+	}{{"local-att", "v", SampleKindPut}, {"local-del-att", "", SampleKindDelete}} {
 		s := receive(t, sub.Handler().(<-chan Sample), "sample")
-		if att, ok := s.Attachment(); !ok || att.String() != want {
-			t.Errorf("attachment = %q, %v; want %s, true", att.String(), ok, want)
+		if att, ok := s.Attachment(); !ok || att.String() != want.att {
+			t.Errorf("attachment = %q, %v; want %s, true", att.String(), ok, want.att)
+		}
+		if s.KeyExpr().String() != "demo/self/x" || s.Payload().String() != want.payload || s.Kind() != want.kind {
+			t.Errorf("sample = %v %q %v, want demo/self/x, %q, %v", s.KeyExpr(), s.Payload(), s.Kind(), want.payload, want.kind)
 		}
 	}
 }

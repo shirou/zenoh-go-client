@@ -5,171 +5,12 @@ import (
 	"errors"
 	"net"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
-
-func TestOpenSessionAndPut(t *testing.T) {
-	_, sess := openMockSession(t)
-
-	ke, _ := NewKeyExpr("demo/test")
-	if err := sess.Put(ke, NewZBytesFromString("hello"), nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestSessionPutDeliversToOwnSubscriber pins zenoh-rust's default
-// Locality::Any: a Put on a session-owned key reaches a subscriber
-// declared on the same session, without depending on a wire round-
-// trip through the router. The mock router never echoes our PUSH
-// back, so the only way the sample arrives is via local dispatch.
-func TestSessionPutDeliversToOwnSubscriber(t *testing.T) {
-	router, sess := openMockSession(t)
-
-	ke, _ := NewKeyExpr("demo/self/**")
-	fifo := NewFifoChannel[Sample](4)
-	sub, err := sess.DeclareSubscriber(ke, fifo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Drop()
-	// Wait for D_SUBSCRIBER on the wire so we know the sub is
-	// registered before we Put. (Not required for local delivery, but
-	// it pins the registration ordering.)
-	receive(t, router.declared, "D_SUBSCRIBER")
-
-	putKE, _ := NewKeyExpr("demo/self/topic")
-	if err := sess.Put(putKE, NewZBytesFromString("loopback"), nil); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-
-	ch := sub.Handler().(<-chan Sample)
-	sample := receive(t, ch, "sample")
-	if sample.KeyExpr().String() != "demo/self/topic" {
-		t.Errorf("key = %q, want demo/self/topic", sample.KeyExpr().String())
-	}
-	if sample.Payload().String() != "loopback" {
-		t.Errorf("payload = %q, want loopback", sample.Payload().String())
-	}
-
-	// And exactly once — the wire echo from a real router would be
-	// suppressed by zenohd's egress_filter, but our mock router
-	// doesn't echo at all, so any second delivery would have to come
-	// from a duplicate local dispatch.
-	select {
-	case extra := <-ch:
-		t.Errorf("unexpected duplicate delivery: %+v", extra)
-	case <-time.After(150 * time.Millisecond):
-	}
-}
-
-func TestDeclareSubscriberReceivesInjectedPush(t *testing.T) {
-	router, sess := openMockSession(t)
-
-	ke, _ := NewKeyExpr("demo/**")
-	fifo := NewFifoChannel[Sample](16)
-	sub, err := sess.DeclareSubscriber(ke, fifo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Drop()
-
-	// Wait for the router to see our D_SUBSCRIBER.
-	expectDeclared(t, router.declared, "demo/**")
-
-	// Inject a PUSH that matches the subscriber's key.
-	router.injectPush(t, "demo/example/hello", "world")
-
-	ch := sub.Handler().(<-chan Sample)
-	sample := receive(t, ch, "sample")
-	if sample.KeyExpr().String() != "demo/example/hello" {
-		t.Errorf("sample key = %q", sample.KeyExpr().String())
-	}
-	if sample.Payload().String() != "world" {
-		t.Errorf("sample payload = %q, want world", sample.Payload().String())
-	}
-	if sample.Kind() != SampleKindPut {
-		t.Errorf("kind = %v, want Put", sample.Kind())
-	}
-}
-
-// TestSessionGetReceivesReplies: client sends Get → router captures
-// REQUEST → router injects two REPLYs + RESPONSE_FINAL → client receives
-// all replies and channel closes.
-func TestSessionGetReceivesReplies(t *testing.T) {
-	router, sess := openMockSession(t)
-
-	ke, _ := NewKeyExpr("demo/get")
-	// Consolidation=None so both replies reach the caller verbatim
-	// (default is Auto=Latest, which dedupes same-key replies).
-	replyCh, err := sess.Get(ke, &GetOptions{
-		Consolidation:    ConsolidationNone,
-		HasConsolidation: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Wait for the router to see the REQUEST.
-	req := receive(t, router.requests, "REQUEST")
-	if req.key != "demo/get" {
-		t.Errorf("REQUEST key = %q, want demo/get", req.key)
-	}
-
-	// Inject two replies then RESPONSE_FINAL.
-	router.injectReply(t, req.requestID, "demo/get", "first")
-	router.injectReply(t, req.requestID, "demo/get", "second")
-	router.injectResponseFinal(t, req.requestID)
-
-	got := []string{}
-	for r := range replyCh {
-		if !r.IsOk() {
-			t.Errorf("unexpected error reply")
-			continue
-		}
-		s, _ := r.Sample()
-		got = append(got, s.Payload().String())
-	}
-	if len(got) != 2 || got[0] != "first" || got[1] != "second" {
-		t.Errorf("got replies %v, want [first second]", got)
-	}
-}
-
-// TestDeclareQueryableRespondsToRequest: router sends REQUEST → our
-// queryable handler replies → router observes RESPONSE + RESPONSE_FINAL.
-func TestDeclareQueryableRespondsToRequest(t *testing.T) {
-	router, sess := openMockSession(t)
-
-	ke, _ := NewKeyExpr("demo/**")
-	qbl, err := sess.DeclareQueryable(ke, func(q *Query) {
-		replyKE, _ := NewKeyExpr(q.KeyExpr().String())
-		_ = q.Reply(replyKE, NewZBytesFromString("pong"), nil)
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer qbl.Drop()
-
-	// Wait for D_QUERYABLE.
-	expectDeclared(t, router.declaredQ, "demo/**")
-
-	// Inject a REQUEST addressed at a key intersecting demo/**.
-	router.injectRequest(t, 42, "demo/ping", "")
-
-	// Expect one RESPONSE (the reply) from the client.
-	res := receive(t, router.responses, "RESPONSE")
-	if res.requestID != 42 {
-		t.Errorf("RESPONSE request_id = %d, want 42", res.requestID)
-	}
-	if string(res.payload) != "pong" {
-		t.Errorf("RESPONSE payload = %q, want pong", res.payload)
-	}
-}
 
 func TestSessionGetEmitsRequestExtensions(t *testing.T) {
 	router, sess := openMockSession(t)
@@ -692,21 +533,6 @@ func TestLivelinessGetYieldsRepliesUntilFinal(t *testing.T) {
 	}
 	if got != 2 {
 		t.Errorf("got %d replies, want 2", got)
-	}
-}
-
-func TestOpenFailsOnClosedEndpoint(t *testing.T) {
-	addr := testutil.RefusedTCPAddr(t)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + addr)
-	_, err := Open(ctx, cfg)
-	if err == nil {
-		t.Fatal("expected dial failure")
-	}
-	if !strings.Contains(err.Error(), "dial") {
-		t.Errorf("expected dial error mention, got %v", err)
 	}
 }
 

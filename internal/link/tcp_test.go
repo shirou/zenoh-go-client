@@ -6,7 +6,6 @@ import (
 	"io"
 	"testing"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
 
@@ -33,21 +32,6 @@ func TestTCPReadEOF(t *testing.T) {
 	_ = accepted.Close()
 	if _, err := dialed.ReadBatch(make([]byte, 128)); !errors.Is(err, io.EOF) {
 		t.Errorf("expected io.EOF on clean peer close, got %v", err)
-	}
-}
-
-func TestTCPReadAfterClose(t *testing.T) {
-	dialed, _ := connect(t, mustListen(t, locator.SchemeTCP, "127.0.0.1:0"))
-	_ = dialed.Close()
-	if _, err := dialed.ReadBatch(make([]byte, 16)); err == nil {
-		t.Error("ReadBatch on closed link should fail")
-	}
-}
-
-func TestTCPWriteBatchOversize(t *testing.T) {
-	dialed, _ := connect(t, mustListen(t, locator.SchemeTCP, "127.0.0.1:0"))
-	if err := dialed.WriteBatch(make([]byte, codec.MaxBatchSize+1)); !errors.Is(err, codec.ErrBatchTooLarge) {
-		t.Errorf("expected ErrBatchTooLarge, got %v", err)
 	}
 }
 

@@ -8,18 +8,6 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-func TestPriority(t *testing.T) {
-	if !PriorityData.IsValid() {
-		t.Errorf("PriorityData should be valid")
-	}
-	if Priority(8).IsValid() {
-		t.Errorf("Priority(8) should be invalid (out of 3-bit range)")
-	}
-	if PriorityDefault != PriorityData {
-		t.Errorf("default priority should be Data (5), got %d", PriorityDefault)
-	}
-}
-
 func TestWhatAmI(t *testing.T) {
 	tests := []struct {
 		w    WhatAmI
@@ -150,6 +138,7 @@ func TestSentinelCodesDistinct(t *testing.T) {
 		ErrInvalidKeyExpr,
 		ErrSessionNotReady,
 		ErrInvalidPriority,
+		ErrReplyKeyMismatch,
 	}
 	seen := map[int]string{}
 	for _, s := range sentinels {

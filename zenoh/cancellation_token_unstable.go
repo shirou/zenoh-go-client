@@ -41,7 +41,7 @@ func (t *CancellationToken) Context(parent context.Context) context.Context {
 // Cancel signals cancellation. Idempotent; safe to call on a zero-value
 // token (initialises it first).
 func (t *CancellationToken) Cancel() {
-	t.Context(nil)
+	t.Context(context.Background())
 	t.cancel()
 }
 
@@ -49,7 +49,7 @@ func (t *CancellationToken) Cancel() {
 // token (returns false).
 func (t *CancellationToken) IsCancelled() bool {
 	select {
-	case <-t.Context(nil).Done():
+	case <-t.Context(context.Background()).Done():
 		return true
 	default:
 		return false
@@ -70,6 +70,6 @@ func (t *CancellationToken) IsCancelled() bool {
 // this feature as `zenoh::ext::CancellationToken` and has the same
 // stability disclaimer.
 func (o *GetOptions) WithCancellation(t *CancellationToken) *GetOptions {
-	o.cancelCtx = t.Context(nil)
+	o.cancelCtx = t.Context(context.Background())
 	return o
 }

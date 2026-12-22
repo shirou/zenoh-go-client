@@ -81,9 +81,7 @@ func startPythonIn(t *testing.T, composeFile, script string, args ...string) *py
 		done:   make(chan struct{}),
 		cancel: cancel,
 	}
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
+	p.wg.Go(func() {
 		defer close(p.lines)
 		for {
 			line, err := p.stdout.ReadString('\n')
@@ -101,7 +99,7 @@ func startPythonIn(t *testing.T, composeFile, script string, args ...string) *py
 				return
 			}
 		}
-	}()
+	})
 	return p
 }
 
@@ -173,8 +171,7 @@ func (p *pyProc) close(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		p.cancel()
-		t.Logf("python did not exit in time; killed")
-		<-waitErr
+		t.Logf("python did not exit in time; killed: %v", <-waitErr)
 	}
 	p.wg.Wait()
 }

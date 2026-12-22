@@ -269,7 +269,7 @@ func (w *writer) key(k string) {
 // the narrower of the JSON5 rule and the one Parse implements.
 func isIdentifier(k string) bool {
 	for i, r := range k {
-		if !(unicode.IsLetter(r) || r == '_' || r == '$' || (i > 0 && unicode.IsDigit(r))) {
+		if !unicode.IsLetter(r) && r != '_' && r != '$' && (i == 0 || !unicode.IsDigit(r)) {
 			return false
 		}
 	}

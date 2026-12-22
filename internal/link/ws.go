@@ -106,7 +106,7 @@ func (l *wsLink) ReadBatch(buf []byte) (int, error) {
 	// io.ErrUnexpectedEOF. A connection lost mid-message comes back wrapped
 	// (and wrapping io.ErrUnexpectedEOF), and must not pass for a short batch.
 	switch {
-	case err == io.ErrUnexpectedEOF, err == io.EOF:
+	case err == io.ErrUnexpectedEOF, err == io.EOF: //nolint:errorlint // see above
 		return n, nil // the message was shorter than buf
 	case err != nil:
 		return 0, l.readErr(err)
@@ -117,7 +117,7 @@ func (l *wsLink) ReadBatch(buf []byte) (int, error) {
 	switch {
 	case m > 0:
 		return 0, fmt.Errorf("ws: batch larger than the %d-byte buffer", len(buf))
-	case err != nil && err != io.EOF:
+	case err != nil && err != io.EOF: //nolint:errorlint // as for ReadFull above
 		return 0, l.readErr(err)
 	}
 	return n, nil

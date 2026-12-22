@@ -77,7 +77,7 @@ func benchDeclare(t *testing.T, noun string, decl func(*zenoh.Session, int) (dro
 
 			entities := make([]dropper, n)
 			start := time.Now()
-			for i := 0; i < n; i++ {
+			for i := range n {
 				d, err := decl(session, i)
 				if err != nil {
 					t.Fatalf("declare[%d]: %v", i, err)
@@ -128,14 +128,14 @@ func TestScaleCrossPublish(t *testing.T) {
 	}
 
 	expected := int64(nPublishers * nSubscribers * nMessagesPerPub)
-	var received int64
+	var received atomic.Int64
 	done := make(chan struct{})
 	var doneOnce sync.Once
 	subs := make([]*zenoh.Subscriber, nSubscribers)
-	for i := 0; i < nSubscribers; i++ {
+	for i := range nSubscribers {
 		sub, err := subSession.DeclareSubscriber(wildKE, zenoh.Closure[zenoh.Sample]{
 			Call: func(zenoh.Sample) {
-				if atomic.AddInt64(&received, 1) == expected {
+				if received.Add(1) == expected {
 					doneOnce.Do(func() { close(done) })
 				}
 			},
@@ -155,7 +155,7 @@ func TestScaleCrossPublish(t *testing.T) {
 	time.Sleep(zenohtest.SubPropagationDelay * 5)
 
 	pubs := make([]*zenoh.Publisher, nPublishers)
-	for i := 0; i < nPublishers; i++ {
+	for i := range nPublishers {
 		ke, err := zenoh.NewKeyExpr(fmt.Sprintf("scale/cross/%d", i))
 		if err != nil {
 			t.Fatalf("NewKeyExpr[%d]: %v", i, err)
@@ -187,7 +187,7 @@ func TestScaleCrossPublish(t *testing.T) {
 	for _, p := range pubs {
 		go func(p *zenoh.Publisher) {
 			defer wg.Done()
-			for m := 0; m < nMessagesPerPub; m++ {
+			for range nMessagesPerPub {
 				if err := p.Put(payload, block); err != nil {
 					putErrs.Add(1)
 					return
@@ -205,7 +205,7 @@ func TestScaleCrossPublish(t *testing.T) {
 	case <-done:
 	case <-time.After(60 * time.Second):
 	}
-	got := atomic.LoadInt64(&received)
+	got := received.Load()
 	loss := float64(expected-got) / float64(expected)
 	t.Logf("cross publish: sent %d msgs in %v, received %d/%d deliveries, loss=%.4f",
 		nPublishers*nMessagesPerPub, sendDur, got, expected, loss)
@@ -248,13 +248,13 @@ func TestScaleSparseSubscription(t *testing.T) {
 		t.Fatalf("NewKeyExpr target: %v", err)
 	}
 
-	var targetHits, noiseHits int64
+	var targetHits, noiseHits atomic.Int64
 	sub, err := subSession.DeclareSubscriber(targetKE, zenoh.Closure[zenoh.Sample]{
 		Call: func(s zenoh.Sample) {
 			if s.KeyExpr().String() == targetKey {
-				atomic.AddInt64(&targetHits, 1)
+				targetHits.Add(1)
 			} else {
-				atomic.AddInt64(&noiseHits, 1)
+				noiseHits.Add(1)
 			}
 		},
 	})
@@ -271,7 +271,7 @@ func TestScaleSparseSubscription(t *testing.T) {
 	}
 	payload := zenoh.NewZBytesFromString("x")
 
-	for m := 0; m < nTargetPuts; m++ {
+	for m := range nTargetPuts {
 		if err := pubSession.Put(targetKE, payload, block); err != nil {
 			t.Fatalf("target Put[%d] on healthy link: %v", m, err)
 		}
@@ -279,25 +279,25 @@ func TestScaleSparseSubscription(t *testing.T) {
 
 	deadline := time.Now().Add(targetWindow)
 	for time.Now().Before(deadline) {
-		if atomic.LoadInt64(&targetHits) >= nTargetPuts {
+		if targetHits.Load() >= nTargetPuts {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
 
-	var noiseSent int64
+	var noiseSent atomic.Int64
 	var wg sync.WaitGroup
 	wg.Add(nNoisePubs)
-	for i := 0; i < nNoisePubs; i++ {
+	for i := range nNoisePubs {
 		go func(i int) {
 			defer wg.Done()
 			ke, err := zenoh.NewKeyExpr(fmt.Sprintf(noiseKeyFmt, i))
 			if err != nil {
 				return
 			}
-			for m := 0; m < nNoisePerPub; m++ {
+			for range nNoisePerPub {
 				if err := pubSession.Put(ke, payload, block); err == nil {
-					atomic.AddInt64(&noiseSent, 1)
+					noiseSent.Add(1)
 				}
 			}
 		}(i)
@@ -308,9 +308,9 @@ func TestScaleSparseSubscription(t *testing.T) {
 	// we freeze noiseHits.
 	time.Sleep(noiseSettle)
 
-	tHits := atomic.LoadInt64(&targetHits)
-	nHits := atomic.LoadInt64(&noiseHits)
-	sent := atomic.LoadInt64(&noiseSent)
+	tHits := targetHits.Load()
+	nHits := noiseHits.Load()
+	sent := noiseSent.Load()
 	t.Logf("sparse: target hits=%d (expected %d), noise leaks=%d (noise accepted=%d of %d)",
 		tHits, nTargetPuts, nHits, sent, nNoisePubs*nNoisePerPub)
 	if nHits != 0 {
@@ -343,12 +343,12 @@ func TestScaleHighFrequencyThroughput(t *testing.T) {
 		t.Fatalf("NewKeyExpr: %v", err)
 	}
 
-	var received int64
+	var received atomic.Int64
 	done := make(chan struct{})
 	var once sync.Once
 	sub, err := subSession.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
 		Call: func(zenoh.Sample) {
-			if atomic.AddInt64(&received, 1) == nMessages {
+			if received.Add(1) == nMessages {
 				once.Do(func() { close(done) })
 			}
 		},
@@ -373,7 +373,7 @@ func TestScaleHighFrequencyThroughput(t *testing.T) {
 	payload := zenoh.NewZBytesFromString("msg")
 
 	start := time.Now()
-	for i := 0; i < nMessages; i++ {
+	for i := range nMessages {
 		if err := pub.Put(payload, block); err != nil {
 			t.Fatalf("Put[%d]: %v", i, err)
 		}
@@ -383,7 +383,7 @@ func TestScaleHighFrequencyThroughput(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("received %d/%d within 30s", atomic.LoadInt64(&received), nMessages)
+		t.Fatalf("received %d/%d within 30s", received.Load(), nMessages)
 	}
 	e2eDur := time.Since(start)
 

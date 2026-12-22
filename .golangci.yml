@@ -1,0 +1,48 @@
+version: "2"
+
+run:
+  # Lint the docker-backed suites and the unstable API too.
+  build-tags: [interop, interop_multicast, stress, fault, chain, zenoh_unstable]
+
+linters:
+  # In addition to the standard set: errcheck, govet, ineffassign,
+  # staticcheck, unused.
+  enable:
+    - bidichk
+    - copyloopvar
+    - durationcheck
+    - errorlint
+    - fatcontext
+    - makezero
+    - misspell
+    - modernize
+    - nilerr
+    - nilnesserr
+    - nolintlint
+    - unconvert
+    - unparam
+    - usestdlibvars
+    - wastedassign
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+  exclusions:
+    rules:
+      # What this module closes (links, sessions, sockets, lock files) has
+      # nothing left to flush. Narrow this rule before closing something
+      # that does, such as a buffered writer.
+      - linters: [errcheck]
+        text: 'Error return value of `.+\.Close` is not checked'
+      # A test failure message prints an error, which may be nil, and
+      # nothing unwraps it.
+      - linters: [errorlint]
+        path: _test\.go
+        text: non-wrapping format verb
+      # Test helpers may take a parameter that every caller sets alike.
+      - linters: [unparam]
+        path: _test\.go
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

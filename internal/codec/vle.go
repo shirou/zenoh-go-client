@@ -131,9 +131,5 @@ func SizeZ64(v uint64) int {
 	if b == 0 {
 		return 1
 	}
-	n := (b + 6) / 7
-	if n > maxZ64Bytes {
-		n = maxZ64Bytes
-	}
-	return n
+	return min((b+6)/7, maxZ64Bytes)
 }

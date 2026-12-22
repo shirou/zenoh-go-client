@@ -51,7 +51,7 @@ func TestGoEncodingCatalogPySub(t *testing.T) {
 	}
 
 	got := make(map[string]string, len(catalog))
-	for i := 0; i < len(catalog); i++ {
+	for i := range catalog {
 		line := sub.readLine(t, ioTimeout)
 		if line == doneMarker {
 			t.Fatalf("DONE before %d samples (got %d)", len(catalog), i)
@@ -131,7 +131,7 @@ func TestGoEncodingSchemaAndCustom(t *testing.T) {
 	}
 
 	got := map[string]string{}
-	for i := 0; i < len(cases); i++ {
+	for i := range cases {
 		line := sub.readLine(t, ioTimeout)
 		if line == doneMarker {
 			t.Fatalf("DONE before %d samples (got %d)", len(cases), i)

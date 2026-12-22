@@ -66,7 +66,7 @@ func TestGoPriorityMetadata(t *testing.T) {
 		priority int
 	}
 	got := make(map[pair]bool, len(priorities))
-	for i := 0; i < len(priorities); i++ {
+	for i := range priorities {
 		line := sub.readLine(t, ioTimeout)
 		if line == doneMarker {
 			t.Fatalf("DONE before %d samples (got %d)", len(priorities), i)
@@ -141,7 +141,7 @@ func TestGoCongestionExpressMetadata(t *testing.T) {
 		express bool
 	}
 	got := map[string]obs{}
-	for i := 0; i < len(emissions); i++ {
+	for i := range emissions {
 		line := sub.readLine(t, ioTimeout)
 		if line == doneMarker {
 			t.Fatalf("DONE before %d samples (got %d)", len(emissions), i)

@@ -142,9 +142,7 @@ func TestReconnectPutDuringDisconnectErrors(t *testing.T) {
 	// Register teardown up front so a t.Fatal inside restartZenohd or
 	// waitForSessionReady doesn't leave the prober spinning forever.
 	t.Cleanup(stopProber)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		payload := zenoh.NewZBytesFromString("probe")
 		for {
 			select {
@@ -165,7 +163,7 @@ func TestReconnectPutDuringDisconnectErrors(t *testing.T) {
 			}
 			time.Sleep(time.Millisecond)
 		}
-	}()
+	})
 
 	restartZenohd(t)
 	waitForSessionReady(t, session, 10*time.Second)

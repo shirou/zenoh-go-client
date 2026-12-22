@@ -11,10 +11,7 @@ func TestWireExprExtensionBodyLayout(t *testing.T) {
 	// The suffix inside the WireExpr extension is raw bytes delimited by
 	// the extension ZBuf — no length prefix (zenoh-codec declare.rs,
 	// WireExprType codec).
-	ext, err := encodeWireExprExtension(WireExpr{Scope: 0, Suffix: "demo/**"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	ext := encodeWireExprExtension(WireExpr{Scope: 0, Suffix: "demo/**"})
 	want := append([]byte{0x01, 0x00}, []byte("demo/**")...) // flags(N=1), scope, raw suffix
 	if !bytes.Equal(ext.ZBuf, want) {
 		t.Errorf("ext body = % x, want % x", ext.ZBuf, want)

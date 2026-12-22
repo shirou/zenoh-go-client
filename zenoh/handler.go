@@ -29,10 +29,7 @@ type Closure[T any] struct {
 func (c Closure[T]) Attach() (func(T), func(), any) {
 	ch := make(chan T, 1024) // bounded intermediate queue; drops on overflow.
 	done := make(chan struct{})
-	var wg sync.WaitGroup
-	wg.Add(1)
 	go func() {
-		defer wg.Done()
 		defer close(done)
 		for v := range ch {
 			callSafe(c.Call, v)

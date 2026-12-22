@@ -21,10 +21,14 @@ vet:
 fmt:
 	gofmt -w .
 
+# golangci-lint covers go vet and staticcheck. gofmt runs on its own because
+# golangci-lint skips files that are not built for the host, such as ws_js.go.
+# golangci-lint has its own mod file so that its dependencies stay out of
+# go.mod. Update it with:
+#   go get -tool -modfile=golangci-lint.mod github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
 lint:
-	go vet ./...
 	@test -z "$$(gofmt -l .)" || ( echo "Code is not formatted. Run 'make fmt'"; exit 1 )
-	go tool staticcheck ./...
+	go tool -modfile=golangci-lint.mod golangci-lint run ./...
 
 clean:
 	go clean ./...

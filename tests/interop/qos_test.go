@@ -204,7 +204,7 @@ func TestGoPriorityOrderingTendency(t *testing.T) {
 	}
 	hiPayload := zenoh.NewZBytesFromString(hiTag)
 	loPayload := zenoh.NewZBytesFromString(loTag)
-	for i := 0; i < perPriority; i++ {
+	for i := range perPriority {
 		if err := pubSession.Put(ke, hiPayload, hi); err != nil {
 			t.Fatalf("Put hi[%d]: %v", i, err)
 		}

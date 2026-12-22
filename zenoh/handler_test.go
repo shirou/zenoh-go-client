@@ -40,7 +40,7 @@ func TestClosureHandlerOrderAndDrop(t *testing.T) {
 		t.Errorf("Closure.Attach handle = %v, want nil", handle)
 	}
 
-	for i := 0; i < n; i++ {
+	for i := range n {
 		deliver(i)
 	}
 	drop()
@@ -94,7 +94,7 @@ func TestChannelHandlerBackpressure(t *testing.T) {
 			if !ok {
 				t.Fatalf("handle type = %T, want <-chan int", handle)
 			}
-			for i := 0; i < 2*size; i++ {
+			for i := range 2 * size {
 				deliver(i)
 			}
 			drop()
@@ -139,7 +139,7 @@ func TestFifoChannelZeroCapacityDefaults(t *testing.T) {
 	h := FifoChannel[int]{}
 	deliver, drop, handle := h.Attach()
 	ch := handle.(<-chan int)
-	for i := 0; i < defaultHandlerCap; i++ {
+	for i := range defaultHandlerCap {
 		deliver(i)
 	}
 	drop()

@@ -50,7 +50,7 @@ func TestGoPublisherDeletePySub(t *testing.T) {
 	}
 
 	kinds := make([]zenoh.SampleKind, 0, count)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		line := sub.readLine(t, ioTimeout)
 		if line == doneMarker {
 			t.Fatalf("%s before %d samples; got %d", doneMarker, count, i)

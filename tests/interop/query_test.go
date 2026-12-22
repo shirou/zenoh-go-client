@@ -207,7 +207,7 @@ func TestGetBudget(t *testing.T) {
 		t.Fatalf("NewKeyExpr: %v", err)
 	}
 
-	for i := 0; i < queryableCount; i++ {
+	for i := range queryableCount {
 		payload := fmt.Sprintf("qbl-%d", i)
 		sess := openGoSession(t)
 		defer sess.Close()
@@ -240,10 +240,7 @@ func TestGetBudget(t *testing.T) {
 				t.Fatalf("Get: %v", err)
 			}
 			got := zenohtest.CollectPayloads(t, ch, ioTimeout)
-			wantCount := int(budget)
-			if wantCount > queryableCount {
-				wantCount = queryableCount
-			}
+			wantCount := min(int(budget), queryableCount)
 			if len(got) != wantCount {
 				t.Errorf("count = %d (%v), want %d", len(got), got, wantCount)
 			}
@@ -498,7 +495,7 @@ func TestDeclareQuerier(t *testing.T) {
 		t.Fatalf("NewKeyExpr: %v", err)
 	}
 
-	for i := 0; i < queryableCount; i++ {
+	for i := range queryableCount {
 		payload := fmt.Sprintf("q%d", i)
 		sess := openGoSession(t)
 		defer sess.Close()

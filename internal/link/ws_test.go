@@ -99,7 +99,7 @@ func TestWSCloseEndsReads(t *testing.T) {
 	}()
 	select {
 	case err := <-peer:
-		if err != io.EOF {
+		if !errors.Is(err, io.EOF) {
 			t.Errorf("peer ReadBatch after close = %v, want io.EOF", err)
 		}
 	case <-time.After(2 * time.Second):
@@ -144,7 +144,7 @@ func TestWSTruncatedMessageIsAnError(t *testing.T) {
 		t.Fatalf("Dial: %v", err)
 	}
 	defer link.Close()
-	if n, err := link.ReadBatch(make([]byte, 200)); err == nil || err == io.EOF {
+	if n, err := link.ReadBatch(make([]byte, 200)); err == nil || errors.Is(err, io.EOF) {
 		t.Errorf("ReadBatch of a truncated message = %d, %v; want a read error", n, err)
 	}
 }
@@ -164,7 +164,7 @@ func TestWSErrorCloseIsNotEOF(t *testing.T) {
 		// Close waits for the reply, which ReadBatch sends.
 		go func() { _ = raw.Close(tc.status, "") }()
 		_, err := link.ReadBatch(make([]byte, 16))
-		if gotEOF := err == io.EOF; gotEOF != tc.wantEOF || err == nil {
+		if gotEOF := errors.Is(err, io.EOF); gotEOF != tc.wantEOF || err == nil {
 			t.Errorf("status %d: ReadBatch = %v, want EOF %v", tc.status, err, tc.wantEOF)
 		}
 		cancel()

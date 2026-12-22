@@ -1,6 +1,7 @@
 package zenoh
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -176,7 +177,7 @@ func TestPublisherDroppedDuringOwnPut(t *testing.T) {
 	}
 	expectKeyLog(t, router, fmt.Sprintf("PUSH %d/1/", id))
 	expectKeyLog(t, router, fmt.Sprintf("U_KEYEXPR %d", id))
-	if err := pub.Put(NewZBytesFromString("v"), nil); err != ErrAlreadyDropped {
+	if err := pub.Put(NewZBytesFromString("v"), nil); !errors.Is(err, ErrAlreadyDropped) {
 		t.Errorf("Put after Drop = %v, want ErrAlreadyDropped", err)
 	}
 }

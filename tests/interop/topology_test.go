@@ -67,7 +67,7 @@ func TestChainPubSub(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	for i := 0; i < 5; i++ {
+	for i := range 5 {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("chain-%d", i)), nil); err != nil {
 			t.Fatalf("pub.Put[%d]: %v", i, err)
 		}
@@ -166,14 +166,14 @@ func TestChainKeyExprAliasResolution(t *testing.T) {
 	// Publish twice so the second emission — which in the normal router
 	// rewriting path uses the previously-established alias ID — round-
 	// trips through the chain alias-resolved.
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("alias-%d", i)), nil); err != nil {
 			t.Fatalf("pub.Put[%d]: %v", i, err)
 		}
 	}
 
 	deadline := time.After(5 * time.Second)
-	for i := 0; i < 2; i++ {
+	for i := range 2 {
 		select {
 		case r := <-ch:
 			if r.key != key {
@@ -221,14 +221,14 @@ func TestChainMultiPublishers(t *testing.T) {
 			s.Close()
 		}
 	}()
-	for p := 0; p < numPubs; p++ {
+	for p := range numPubs {
 		s := zenohtest.MustOpen(t, chainEndpoint1)
 		pubSessions = append(pubSessions, s)
 		pub, err := s.DeclarePublisher(ke, nil)
 		if err != nil {
 			t.Fatalf("DeclarePublisher[%d]: %v", p, err)
 		}
-		for i := 0; i < perPub; i++ {
+		for i := range perPub {
 			if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("p%d-%d", p, i)), nil); err != nil {
 				t.Fatalf("pub[%d].Put[%d]: %v", p, i, err)
 			}
@@ -242,8 +242,8 @@ func TestChainMultiPublishers(t *testing.T) {
 	got := samples.Snapshot()
 	sort.Strings(got)
 	var expected []string
-	for p := 0; p < numPubs; p++ {
-		for i := 0; i < perPub; i++ {
+	for p := range numPubs {
+		for i := range perPub {
 			expected = append(expected, fmt.Sprintf("p%d-%d", p, i))
 		}
 	}
@@ -303,7 +303,7 @@ func TestChainMultiSubscribers(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("fan-%d", i)), nil); err != nil {
 			t.Fatalf("pub.Put[%d]: %v", i, err)
 		}
@@ -314,7 +314,7 @@ func TestChainMultiSubscribers(t *testing.T) {
 		got := sl.samples.Snapshot()
 		sort.Strings(got)
 		var want []string
-		for j := 0; j < count; j++ {
+		for j := range count {
 			want = append(want, fmt.Sprintf("fan-%d", j))
 		}
 		sort.Strings(want)

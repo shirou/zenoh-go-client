@@ -282,7 +282,10 @@ func (o *Orchestrator) handleAccepted(lnk link.Link) {
 		_ = lnk.Close()
 		return
 	}
-	o.startRuntimeForPeer(lnk, result, false)
+	if _, err := o.startRuntimeForPeer(lnk, result, false); err != nil {
+		// Only a session closed in the meantime gets here.
+		o.inner.Logger().Debug("failed to start an accepted session", "err", err)
+	}
 }
 
 // runOutboundLoop continuously dials endpoint, runs the initiator

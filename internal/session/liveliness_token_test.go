@@ -72,8 +72,6 @@ func (h *tokenHarness) want(id uint32, want ...string) {
 	}
 }
 
-func ptr(v uint32) *uint32 { return &v }
-
 // A reply to a liveliness Get goes to that Get only: no subscriber sees
 // it, and it does not enter the token table (the router gives these
 // replies entity id 0).
@@ -83,7 +81,7 @@ func TestLivelinessGetReplyNotFannedOut(t *testing.T) {
 	h.sub(2, "g/**", true)
 	replies := h.s.RegisterLivelinessQuery(50, 4)
 
-	h.declare(ptr(50), 0, "g/a")
+	h.declare(new(uint32(50)), 0, "g/a")
 	h.s.finaliseLivelinessQuery(50)
 	var got []string
 	for ev := range replies {
@@ -102,7 +100,7 @@ func TestLivelinessGetReplyNotFannedOut(t *testing.T) {
 	h.want(2, "-g/b")
 
 	// A late reply to the finished Get is dropped, not cached under id 0.
-	h.declare(ptr(50), 0, "g/c")
+	h.declare(new(uint32(50)), 0, "g/c")
 	h.undeclare(nil, 0, "g/d")
 	h.want(1, "-g/b", "-g/d")
 	h.want(2, "-g/b", "-g/d")
@@ -122,8 +120,8 @@ func TestLivelinessHistoricalAndDedup(t *testing.T) {
 	// subscribers only.
 	h.sub(2, "g/**", true)
 	h.want(2, "+g/a")
-	h.declare(ptr(2), 7, "g/a")
-	h.declare(ptr(2), 8, "g/b")
+	h.declare(new(uint32(2)), 7, "g/a")
+	h.declare(new(uint32(2)), 8, "g/b")
 	h.want(1, "+g/a")
 	h.want(2, "+g/a", "+g/b")
 
@@ -154,7 +152,7 @@ func TestLivelinessHistoryFilters(t *testing.T) {
 	h.want(1)
 	h.want(2, "+g/a")
 
-	h.undeclare(ptr(2), 9, "")
+	h.undeclare(new(uint32(2)), 9, "")
 	h.want(1)
 	h.want(2, "+g/a", "-g/a")
 }
@@ -165,7 +163,7 @@ func TestLivelinessHistoryFilters(t *testing.T) {
 func TestLivelinessReplyToDroppedSubscriber(t *testing.T) {
 	h := newTokenHarness(t)
 	h.sub(1, "g/**", false)
-	h.declare(ptr(2), 7, "g/a") // subscriber 2 was dropped already
+	h.declare(new(uint32(2)), 7, "g/a") // subscriber 2 was dropped already
 	h.undeclare(nil, 7, "")
 	h.want(1, "-g/a")
 }

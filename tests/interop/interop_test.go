@@ -4,6 +4,7 @@ package interop
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -77,7 +78,7 @@ func checkPyPubGoSub(t *testing.T, session *zenoh.Session, key string, count int
 	pub.signalGo(t)
 
 	deadline := time.After(ioTimeout)
-	for i := 0; i < count; i++ {
+	for i := range count {
 		select {
 		case s := <-ch:
 			got := string(s.Payload().Bytes())
@@ -121,13 +122,13 @@ func TestGoPubPySub(t *testing.T) {
 	// Give the router a breath to propagate the D_SUBSCRIBER before PUSH.
 	time.Sleep(zenohtest.SubPropagationDelay)
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("hello-%d", i)), nil); err != nil {
 			t.Fatalf("pub.Put[%d]: %v", i, err)
 		}
 	}
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		line := sub.readLine(t, ioTimeout)
 		if line == doneMarker {
 			t.Fatalf("%s before %d samples; got %d", doneMarker, count, i)
@@ -218,14 +219,7 @@ func TestGoLivelinessPyGet(t *testing.T) {
 		rec, _ := decodeRecord(t, line)
 		keys = append(keys, rec.Key)
 	}
-	found := false
-	for _, k := range keys {
-		if k == tokenKey {
-			found = true
-			break
-		}
-	}
-	if !found {
+	if !slices.Contains(keys, tokenKey) {
 		t.Errorf("liveliness get returned %v, want one entry %q", keys, tokenKey)
 	}
 }

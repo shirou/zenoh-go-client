@@ -277,10 +277,7 @@ func (d *UndeclareEntity) EncodeSubTo(w *codec.Writer) error {
 	// Emit the mandatory WireExpr extension (ID 0x0F), followed by any
 	// additional extensions. We manage the More flag manually to avoid
 	// allocating an intermediate slice.
-	wireExprExt, err := encodeWireExprExtension(d.WireExpr)
-	if err != nil {
-		return err
-	}
+	wireExprExt := encodeWireExprExtension(d.WireExpr)
 	wireExprExt.Header.More = len(d.Extensions) > 0
 	if err := w.EncodeExtension(wireExprExt); err != nil {
 		return err
@@ -332,7 +329,7 @@ func decodeUndeclareEntity(r *codec.Reader, h codec.Header, kind byte) (*Undecla
 //
 // Unlike the inline WireExpr encoding used elsewhere, the suffix has no
 // length prefix — it is delimited by the enclosing extension ZBuf.
-func encodeWireExprExtension(ke WireExpr) (codec.Extension, error) {
+func encodeWireExprExtension(ke WireExpr) codec.Extension {
 	body := codec.NewWriter(16)
 	var flags byte
 	if ke.Named() {
@@ -353,7 +350,7 @@ func encodeWireExprExtension(ke WireExpr) (codec.Extension, error) {
 			Mandatory: true,
 		},
 		ZBuf: body.Bytes(),
-	}, nil
+	}
 }
 
 func decodeWireExprExtensionBody(b []byte) (WireExpr, error) {

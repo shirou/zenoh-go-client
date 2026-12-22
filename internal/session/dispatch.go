@@ -230,9 +230,9 @@ func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID, aliase
 // onMatchingEntityDeclare resolves the incoming key expression (honouring
 // receive-side aliases) and feeds it into the matching registry.
 func (s *Session) onMatchingEntityDeclare(kind MatchingKind, srcZID wire.ZenohID, body *wire.DeclareEntity, aliases *remoteAliases) error {
-	ke, err := s.resolveMatchingKey(body.KeyExpr, aliases, kind, "declare")
-	if err != nil || ke.IsZero() {
-		return err
+	ke := s.resolveMatchingKey(body.KeyExpr, aliases, kind, "declare")
+	if ke.IsZero() {
+		return nil
 	}
 	s.onMatchingDeclare(kind, srcZID, body.EntityID, ke)
 	return nil
@@ -245,19 +245,21 @@ func (s *Session) onMatchingEntityUndeclare(kind MatchingKind, srcZID wire.Zenoh
 	// by id. Don't bail when the WireExpr fails to resolve — pass a
 	// zero KeyExpr through so the dedup-set walk in applyMatchingDelta
 	// can still remove the right entries.
-	ke, _ := s.resolveMatchingKey(body.WireExpr, aliases, kind, "undeclare")
+	ke := s.resolveMatchingKey(body.WireExpr, aliases, kind, "undeclare")
 	s.onMatchingUndeclare(kind, srcZID, body.EntityID, ke)
 	return nil
 }
 
-func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, kind MatchingKind, op string) (keyexpr.KeyExpr, error) {
+// resolveMatchingKey returns the zero KeyExpr, after logging why, when w
+// does not resolve to a key we support.
+func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, kind MatchingKind, op string) keyexpr.KeyExpr {
 	full, ok := s.resolveKey(w, aliases)
 	if !ok || full == "" {
 		// Router sent an unresolvable alias. Log once and ignore; the next
 		// D_KEYEXPR should repair the table.
 		s.logger.Warn("dispatch: matching entity with unknown alias",
 			"kind", kind, "op", op, "scope", w.Scope)
-		return keyexpr.KeyExpr{}, nil
+		return keyexpr.KeyExpr{}
 	}
 	ke, err := keyexpr.New(full)
 	if err != nil {
@@ -265,9 +267,9 @@ func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, ki
 		// link-fatal; skip the declaration like the rust client does.
 		s.logger.Warn("dispatch: matching entity with unsupported key; skipping",
 			"kind", kind, "op", op, "key", full, "err", err)
-		return keyexpr.KeyExpr{}, nil
+		return keyexpr.KeyExpr{}
 	}
-	return ke, nil
+	return ke
 }
 
 // onTokenDeclare follows zenoh-rust's DeclareToken handling

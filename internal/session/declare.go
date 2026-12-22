@@ -58,7 +58,7 @@ func declareQueryableMsg(id uint32, ke keyexpr.KeyExpr, complete bool) *wire.Dec
 // M=false). Z64 payload layout: flags in the low byte (bit 0 = Complete),
 // distance in bits 8 and above (zenoh-codec declare.rs, QueryableInfoType).
 func queryableInfoExt(complete bool, distance uint16) codec.Extension {
-	var v uint64 = uint64(distance) << 8
+	v := uint64(distance) << 8
 	if complete {
 		v |= 1
 	}

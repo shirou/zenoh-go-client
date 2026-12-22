@@ -24,7 +24,7 @@ func TestEncodeBytesZ8Roundtrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("DecodeBytesZ8: %v", err)
 		}
-		if !bytes.Equal(got, c) && !(len(got) == 0 && len(c) == 0) {
+		if !bytes.Equal(got, c) {
 			t.Errorf("roundtrip mismatch: got % x, want % x", got, c)
 		}
 	}

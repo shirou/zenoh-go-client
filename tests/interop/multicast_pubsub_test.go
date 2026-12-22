@@ -95,13 +95,13 @@ func TestMulticastPubGoSubPython(t *testing.T) {
 	// a moment to propagate through the multicast group.
 	time.Sleep(300 * time.Millisecond)
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("g2p-%d", i)), nil); err != nil {
 			t.Fatalf("Put %d: %v", i, err)
 		}
 	}
 
-	for i := 0; i < count; i++ {
+	for i := range count {
 		line := sub.readLine(t, ioTimeout)
 		if line == doneMarker {
 			t.Fatalf("done before %d samples (got %d)", count, i)

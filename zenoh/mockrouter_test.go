@@ -209,7 +209,7 @@ func (m *mockRouter) serveConn(conn net.Conn) {
 		_ = conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond))
 		n, err := codec.ReadStreamBatch(conn, buf)
 		if err != nil {
-			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+			if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
 				continue
 			}
 			return

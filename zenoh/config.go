@@ -1,6 +1,7 @@
 package zenoh
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -336,7 +337,7 @@ func (e unknownKeyError) Error() string {
 	return fmt.Sprintf("zenoh: unknown config key %q", e.path)
 }
 
-func isUnknownKey(err error) bool { _, ok := err.(unknownKeyError); return ok }
+func isUnknownKey(err error) bool { _, ok := errors.AsType[unknownKeyError](err); return ok }
 
 // applyKey dispatches one path (e.g. ["scouting", "multicast", "enabled"])
 // into the appropriate setter. The path form lets the same walker service

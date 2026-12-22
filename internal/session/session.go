@@ -6,6 +6,7 @@ import (
 
 	"github.com/shirou/zenoh-go-client/internal/session/mcast"
 	"github.com/shirou/zenoh-go-client/internal/transport"
+	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // Session is the internal state container for a zenoh client session. It
@@ -136,8 +137,8 @@ func (s *Session) RegisterRuntime(peerZID []byte, rt *Runtime) {
 // UnregisterRuntime removes the entry for peerZID if rt matches. The
 // matched-rt check protects against unregistering a freshly-installed
 // successor when an old Runtime's teardown observer fires after the
-// replacement has already been registered. Gets that wait for the peer stop
-// waiting for it.
+// replacement has already been registered. In peer mode, what a peer that
+// is gone declared is forgotten. Gets stop waiting for rt in any case.
 func (s *Session) UnregisterRuntime(peerZID []byte, rt *Runtime) {
 	s.connections.mu.Lock()
 	s.runtimesMu.Lock()
@@ -152,8 +153,29 @@ func (s *Session) UnregisterRuntime(peerZID []byte, rt *Runtime) {
 	}
 	s.connections.mu.Unlock()
 	if removed {
-		s.responderGone(string(peerZID))
+		s.forgetPeerIfGone(peerZID)
 	}
+	if rt == nil {
+		rt = cur
+	}
+	s.responderGone(rt)
+}
+
+// forgetPeerIfGone treats everything the node declared as undeclared, if no
+// link and no multicast group connects it any more. A client keeps what the
+// router declared until it has reconnected, and a session that closes does
+// not report its peers' tokens as gone.
+func (s *Session) forgetPeerIfGone(peerZID []byte) {
+	if !s.multiRuntime || s.IsClosed() || s.RuntimeFor(peerZID) != nil {
+		return
+	}
+	for _, mrt := range s.SnapshotMulticastRuntimes() {
+		if mrt.Table().LookupByZID(wire.ZenohID{Bytes: peerZID}) != nil {
+			return
+		}
+	}
+	s.forgetPeerTokens(string(peerZID))
+	s.forgetPeerMatching(string(peerZID))
 }
 
 // RuntimeFor returns the Runtime registered for the given peer ZenohID,

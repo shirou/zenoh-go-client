@@ -52,8 +52,8 @@ func expectKeys(t *testing.T, got <-chan string, want ...string) {
 func TestRemoteAliasesArePerLink(t *testing.T) {
 	s := New()
 	got := subscribeAll(t, s)
-	a := s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{1}})
-	b := s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{2}})
+	a := s.networkDispatcher(wire.ZenohID{Bytes: []byte{1}}, nil)
+	b := s.networkDispatcher(wire.ZenohID{Bytes: []byte{2}}, nil)
 	feed(t, a, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 1, Suffix: "from/a"}})
 	feed(t, b, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 1, Suffix: "from/b"}})
 
@@ -88,7 +88,7 @@ func TestMulticastAliasesArePerPeer(t *testing.T) {
 func TestRemoteAliasScopedDeclare(t *testing.T) {
 	s := New()
 	got := subscribeAll(t, s)
-	d := s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{1}})
+	d := s.networkDispatcher(wire.ZenohID{Bytes: []byte{1}}, nil)
 	own, _ := s.AcquireLocalAlias("ours")
 	feed(t, d, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: own.ID, Suffix: "theirs"}})
 	feed(t, d, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 9, Scope: own.ID, Suffix: "/leaf"}})
@@ -108,7 +108,7 @@ func TestRequestResolvesRemoteAlias(t *testing.T) {
 	s := New()
 	got := make(chan QueryReceived, 1)
 	s.RegisterQueryable(1, mustKE(t, "**"), func(q QueryReceived) { got <- q }, false, LocalityAny)
-	d := s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{1}})
+	d := s.networkDispatcher(wire.ZenohID{Bytes: []byte{1}}, nil)
 	feed(t, d, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 7, Suffix: "demo/q"}})
 	feed(t, d, &wire.Request{RequestID: 3, KeyExpr: wire.WireExpr{Scope: 7, Mapping: true}, Body: &wire.QueryBody{}})
 	select {
@@ -126,7 +126,7 @@ func TestRequestResolvesRemoteAlias(t *testing.T) {
 func TestReceiverMappingUsesOwnAliases(t *testing.T) {
 	s := New()
 	got := subscribeAll(t, s)
-	d := s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{1}})
+	d := s.networkDispatcher(wire.ZenohID{Bytes: []byte{1}}, nil)
 	own, _ := s.AcquireLocalAlias("ours/key")
 	feed(t, d, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: own.ID, Suffix: "theirs/key"}})
 

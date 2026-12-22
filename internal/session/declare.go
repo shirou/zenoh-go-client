@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -28,14 +29,36 @@ func (s *Session) WireExpr(ke keyexpr.KeyExpr) wire.WireExpr {
 // so this map is their only local state.
 type tokens struct {
 	mu   sync.Mutex
-	byID map[uint32]keyexpr.KeyExpr
+	byID map[uint32]localToken
+}
+
+type localToken struct {
+	ke        keyexpr.KeyExpr
+	announced bool // its D_TOKEN was sent to every peer
 }
 
 func (s *Session) regTokens() *tokens {
 	s.tokensOnce.Do(func() {
-		s.tokens = &tokens{byID: map[uint32]keyexpr.KeyExpr{}}
+		s.tokens = &tokens{byID: map[uint32]localToken{}}
 	})
 	return s.tokens
+}
+
+func (s *Session) forEachToken(fn func(id uint32, tok localToken)) {
+	reg := s.regTokens()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	for id, tok := range reg.byID {
+		fn(id, tok)
+	}
+}
+
+func (s *Session) hasToken(id uint32) bool {
+	reg := s.regTokens()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	_, ok := reg.byID[id]
+	return ok
 }
 
 // ----------------------------------------------------------------------------
@@ -153,14 +176,16 @@ func (s *Session) SendUndeclareQueryable(id uint32, ke keyexpr.KeyExpr) error {
 func (s *Session) DeclareToken(id uint32, ke keyexpr.KeyExpr) error {
 	reg := s.regTokens()
 	reg.mu.Lock()
-	reg.byID[id] = ke
+	reg.byID[id] = localToken{ke: ke}
 	reg.mu.Unlock()
-	if err := s.SendControl(s.declareTokenMsg(id, ke)); err != nil {
-		reg.mu.Lock()
+	err := s.SendControl(s.declareTokenMsg(id, ke))
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if err != nil {
 		delete(reg.byID, id)
-		reg.mu.Unlock()
 		return err
 	}
+	reg.byID[id] = localToken{ke: ke, announced: true}
 	return nil
 }
 
@@ -174,15 +199,43 @@ func (s *Session) UndeclareToken(id uint32, ke keyexpr.KeyExpr) error {
 }
 
 // SendPublisherInterest sends the INTEREST a publisher uses to learn
-// about matching subscribers.
+// about matching subscribers. The first notification of its listeners
+// waits, without a timeout, until each node it reached has answered or left.
 func (s *Session) SendPublisherInterest(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(s.publisherInterestMsg(id, ke))
+	return s.sendMatchingInterest(id, s.publisherInterestMsg(id, ke))
 }
 
 // SendQuerierInterest sends the INTEREST a querier uses to learn about
-// matching queryables.
+// matching queryables, like SendPublisherInterest.
 func (s *Session) SendQuerierInterest(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(s.querierInterestMsg(id, ke))
+	return s.sendMatchingInterest(id, s.querierInterestMsg(id, ke))
+}
+
+func (s *Session) sendMatchingInterest(id uint32, msg *wire.Interest) error {
+	reached, err := s.broadcast(context.Background(), msg, nil, nil, controlQoS)
+	if err != nil {
+		return err
+	}
+	s.armMatching(id, reached)
+	return nil
+}
+
+// SendLivelinessQuery asks for the tokens alive on ke. The Get registered
+// under id completes when every node it reached has answered. On error
+// nothing was reached and the caller must cancel the Get.
+func (s *Session) SendLivelinessQuery(id uint32, ke keyexpr.KeyExpr) error {
+	w := s.WireExpr(ke)
+	reached, err := s.broadcast(context.Background(), &wire.Interest{
+		InterestID: id,
+		Mode:       wire.InterestModeCurrent,
+		Filter:     wire.InterestFilter{KeyExprs: true, Tokens: true},
+		KeyExpr:    &w,
+	}, nil, nil, controlQoS)
+	if err != nil {
+		return err
+	}
+	s.armLivelinessQuery(id, reached)
+	return nil
 }
 
 // SendLivelinessSubscriberInterest sends the INTEREST of a liveliness
@@ -279,6 +332,42 @@ type replayEntry struct {
 	send  func() error
 }
 
+// localDeclaration is the declaration of a local entity for one target. It
+// is sent without a lock on the entity's registry.
+type localDeclaration struct {
+	msg *wire.Declare
+
+	// undeclare is the message kind that takes the declaration of id back,
+	// needed when declared reports that the entity is gone.
+	undeclare byte
+	id        uint32
+	declared  func() bool
+}
+
+func (s *Session) subscriberDeclaration(id uint32, ke keyexpr.KeyExpr) localDeclaration {
+	return localDeclaration{s.declareSubscriberMsg(id, ke), wire.IDUndeclareSubscriber, id, func() bool { return s.hasSubscriber(id) }}
+}
+
+func (s *Session) queryableDeclaration(id uint32, ke keyexpr.KeyExpr, complete bool) localDeclaration {
+	return localDeclaration{s.declareQueryableMsg(id, ke, complete), wire.IDUndeclareQueryable, id, func() bool { return s.hasQueryable(id) }}
+}
+
+func (s *Session) tokenDeclaration(id uint32, ke keyexpr.KeyExpr) localDeclaration {
+	return localDeclaration{s.declareTokenMsg(id, ke), wire.IDUndeclareToken, id, func() bool { return s.hasToken(id) }}
+}
+
+// sendDeclaration sends d to target. If the entity was undeclared
+// meanwhile, its undeclaration may have been sent before d, so it is
+// repeated. The repeated one names no key: a node that has handled the
+// first one after d ignores it, but would report a token it knows the key
+// of as gone twice.
+func (s *Session) sendDeclaration(target EntityReplayTarget, d localDeclaration) error {
+	if err := s.SendControlTo(target, d.msg); err != nil || d.declared() {
+		return err
+	}
+	return s.SendControlTo(target, &wire.Declare{Body: &wire.UndeclareEntity{Kind: d.undeclare, EntityID: d.id}})
+}
+
 // ReplayTo emits the catch-up declarations for every live local entity
 // to target. Each registry is snapshotted with its own lock released
 // before any send fires — holding a registry lock across a blocking
@@ -301,6 +390,12 @@ func (s *Session) ReplayTo(target EntityReplayTarget) error {
 		}})
 	}
 
+	addDeclaration := func(label string, d localDeclaration) {
+		plan = append(plan, replayEntry{d.id, label, func() error {
+			return s.sendDeclaration(target, d)
+		}})
+	}
+
 	if rt, ok := target.(*Runtime); ok {
 		s.forEachLocalAlias(func(a *LocalAlias) {
 			plan = append(plan, replayEntry{uint32(a.ID), "D_KEYEXPR", func() error {
@@ -309,17 +404,17 @@ func (s *Session) ReplayTo(target EntityReplayTarget) error {
 		})
 	}
 	s.forEachSubscriber(func(id uint32, ke keyexpr.KeyExpr) {
-		add(id, "D_SUBSCRIBER", s.declareSubscriberMsg(id, ke))
+		addDeclaration("D_SUBSCRIBER", s.subscriberDeclaration(id, ke))
 	})
 	s.forEachQueryable(func(id uint32, ke keyexpr.KeyExpr, complete bool) {
-		add(id, "D_QUERYABLE", s.declareQueryableMsg(id, ke, complete))
+		addDeclaration("D_QUERYABLE", s.queryableDeclaration(id, ke, complete))
 	})
-	toks := s.regTokens()
-	toks.mu.Lock()
-	for id, ke := range toks.byID {
-		add(id, "D_TOKEN", s.declareTokenMsg(id, ke))
+	s.forEachToken(func(id uint32, tok localToken) {
+		addDeclaration("D_TOKEN", s.tokenDeclaration(id, tok.ke))
+	})
+	if rt, ok := target.(*Runtime); ok && s.multiRuntime && rt.Result.PeerWhatAmI == wire.WhatAmIPeer {
+		add(initialInterestID, "DeclareFinal", declareFinalMsg(initialInterestID))
 	}
-	toks.mu.Unlock()
 	s.forEachMatching(func(id uint32, ke keyexpr.KeyExpr, kind MatchingKind) {
 		switch kind {
 		case MatchingQueryables:

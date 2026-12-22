@@ -3,6 +3,7 @@
 package interop
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"testing"
@@ -95,4 +96,65 @@ func TestGoPeerPySubscribe(t *testing.T) {
 		}
 	}
 	sub.waitFor(t, doneMarker, ioTimeout)
+}
+
+// TestPeerLiveliness checks both directions between a Go peer that declares
+// its token before anyone is connected and a Python peer that later exits
+// without undeclaring its own.
+func TestPeerLiveliness(t *testing.T) {
+	if !peerInteropEnabled() {
+		t.Skip("peer interop disabled (set ZENOH_PEER_INTEROP=1 with the matching compose override)")
+	}
+	const goToken, pyToken = "interop/peer/alive/go", "interop/peer/alive/py"
+	session, err := zenohtest.Open(zenoh.Config{
+		Mode:            zenoh.ModePeer,
+		ListenEndpoints: []string{"tcp/" + peerInteropBindAddr},
+		Scouting:        zenoh.ScoutingConfig{MulticastMode: zenoh.MulticastOff},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	ke, err := zenoh.NewKeyExpr(goToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Liveliness().DeclareToken(ke, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ke, err = zenoh.NewKeyExpr(pyToken); err != nil {
+		t.Fatal(err)
+	}
+	changes := make(chan zenoh.SampleKind, 4)
+	if _, err := session.Liveliness().DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
+		Call: func(s zenoh.Sample) { changes <- s.Kind() },
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(want zenoh.SampleKind) {
+		t.Helper()
+		select {
+		case got := <-changes:
+			if got != want {
+				t.Errorf("token change = %v, want %v", got, want)
+			}
+		case <-time.After(ioTimeout):
+			t.Fatalf("no %v for the Python token", want)
+		}
+	}
+
+	py := startPython(t, "python_peer_liveliness.py", "--key", goToken, "--token", pyToken)
+	defer py.close(t)
+	var token struct{ Key string }
+	if err := json.Unmarshal([]byte(py.readLine(t, readyTimeout)), &token); err != nil || token.Key != goToken {
+		t.Errorf("Python found token %q (%v), want %q", token.Key, err, goToken)
+	}
+	var took struct{ Seconds float64 }
+	if err := json.Unmarshal([]byte(py.readLine(t, readyTimeout)), &took); err != nil || took.Seconds > 5 {
+		t.Errorf("Python's liveliness get took %v s (%v); it waited for its timeout", took.Seconds, err)
+	}
+	py.waitFor(t, readyMarker, ioTimeout)
+	expect(zenoh.SampleKindPut)
+	py.signalGo(t)
+	expect(zenoh.SampleKindDelete)
 }

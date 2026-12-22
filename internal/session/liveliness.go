@@ -1,6 +1,8 @@
 package session
 
 import (
+	"maps"
+	"slices"
 	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/keyexpr"
@@ -181,10 +183,8 @@ type inboundToken struct {
 // the entity id, and seeds new history subscribers. Replies to a
 // liveliness Get never enter it.
 //
-// Entries leave only on U_TOKEN or ResetInboundTokens (client reconnect).
-// A peer that drops without undeclaring leaves its tokens here, as the
-// matching registry leaves its entities; forgetting them by peer ZID
-// belongs with that registry's equivalent.
+// Entries leave on U_TOKEN, when the peer goes away (forgetPeerTokens) and
+// on ResetInboundTokens (client reconnect).
 type inboundTokens struct {
 	mu    sync.RWMutex
 	byKey map[inboundTokenKey]*inboundToken
@@ -227,6 +227,20 @@ func (s *Session) forgetInboundToken(k inboundTokenKey) (string, bool) {
 	return tok.key, true
 }
 
+// forgetPeerTokens removes every token of a peer that went away and
+// delivers their Deletes.
+func (s *Session) forgetPeerTokens(peer string) {
+	reg := s.regInboundTokens()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	for k, tok := range reg.byKey {
+		if k.peer == peer {
+			delete(reg.byKey, k)
+			s.dispatchLiveliness(tok.ke, LivelinessEvent{KeyExpr: tok.key, ParsedKeyExpr: tok.ke}, false)
+		}
+	}
+}
+
 // ResetInboundTokens drops every inbound-token mapping. Called on
 // reconnect: the router's new session reassigns entity_ids from scratch,
 // so stale entries would either leak memory or (on collision) resolve a
@@ -241,8 +255,9 @@ func (s *Session) ResetInboundTokens() {
 // ---- Liveliness Get (INTEREST[Current, T=1]) registry ----
 
 type livelinessQueryEntry struct {
-	replies   chan LivelinessEvent
-	closeOnce sync.Once
+	replies    chan LivelinessEvent
+	closeOnce  sync.Once
+	responders responderSet
 }
 
 type livelinessQueries struct {
@@ -259,7 +274,8 @@ func (s *Session) regLivelinessQueries() *livelinessQueries {
 
 // RegisterLivelinessQuery starts tracking an in-flight liveliness Get
 // keyed on the INTEREST's id. The returned channel yields every matching
-// live-token, then closes on D_FINAL / explicit cancel.
+// live-token, then closes once SendLivelinessQuery was called and every
+// node it reached has sent its D_FINAL, or on explicit cancel.
 func (s *Session) RegisterLivelinessQuery(interestID uint32, bufferSize int) <-chan LivelinessEvent {
 	if bufferSize <= 0 {
 		bufferSize = 16
@@ -296,8 +312,40 @@ func (s *Session) deliverLivelinessReply(interestID uint32, ev LivelinessEvent) 
 	return true
 }
 
+// armLivelinessQuery tells the Get which nodes its INTEREST reached.
+func (s *Session) armLivelinessQuery(interestID uint32, responders []*Runtime) {
+	s.updateLivelinessQuery(interestID, func(r *responderSet) bool { return r.arm(responders) })
+}
+
+// livelinessResponderDone records that a node has sent all its tokens.
+func (s *Session) livelinessResponderDone(interestID uint32, responder *Runtime) {
+	s.updateLivelinessQuery(interestID, func(r *responderSet) bool { return r.finish(responder) })
+}
+
+// livelinessResponderGone is livelinessResponderDone for every Get.
+func (s *Session) livelinessResponderGone(responder *Runtime) {
+	reg := s.regLivelinessQueries()
+	reg.mu.RLock()
+	ids := slices.Collect(maps.Keys(reg.byID))
+	reg.mu.RUnlock()
+	for _, id := range ids {
+		s.livelinessResponderDone(id, responder)
+	}
+}
+
+func (s *Session) updateLivelinessQuery(interestID uint32, update func(*responderSet) (done bool)) {
+	reg := s.regLivelinessQueries()
+	reg.mu.Lock()
+	e, ok := reg.byID[interestID]
+	done := ok && update(&e.responders)
+	reg.mu.Unlock()
+	if done {
+		s.finaliseLivelinessQuery(interestID)
+	}
+}
+
 // finaliseLivelinessQuery closes the query's channel and removes it.
-// Called on D_FINAL and on CancelLivelinessQuery.
+// Called once every node has answered and on CancelLivelinessQuery.
 //
 // close(replies) runs while the write lock is held, mutually exclusive
 // with any in-flight deliverLivelinessReply. closeOnce guards against

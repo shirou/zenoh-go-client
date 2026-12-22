@@ -148,6 +148,9 @@ func (o *Orchestrator) Close() {
 	o.closeAllListeners()
 	o.inner.CloseMulticastRuntimes()
 	<-o.done
+	// Losing a link ends the Gets that wait for that peer. One that waits
+	// only for this session's own queryables would otherwise stay open.
+	o.inner.CancelQueries()
 }
 
 // CurrentRuntime returns the currently-live Runtime, or nil if there is
@@ -228,7 +231,7 @@ func (o *Orchestrator) dialAndRun(ctx context.Context, ownHandshakeBudget bool) 
 	rt, err := o.inner.Run(session.RunConfig{
 		Link:     lnk,
 		Result:   result,
-		Dispatch: o.inner.NetworkDispatcherForPeer(result.PeerZID),
+		Dispatch: o.inner.NetworkDispatcherForPeer,
 	})
 	if err != nil {
 		lnk.Close()
@@ -285,16 +288,15 @@ func (o *Orchestrator) runReconnectLoop() {
 // INTEREST for every entity that was live when the link dropped, on the
 // freshly installed client runtime.
 func (o *Orchestrator) replayEntities() error {
-	o.inner.ResetInboundTokens()
-	// Matching counts/flags are tied to the old router's INTEREST snapshot;
-	// clear them so the fresh link's snapshot-complete re-delivers the
-	// correct state. Listeners survive the reset.
-	o.inner.ResetMatching()
-
 	rt := o.CurrentRuntime()
 	if rt == nil {
 		return session.ErrNoTransport
 	}
+	o.inner.ResetInboundTokens()
+	// Matching counts/flags are tied to the old router's INTEREST snapshot;
+	// clear them so the fresh link's snapshot-complete re-delivers the
+	// correct state. Listeners survive the reset.
+	o.inner.ResetMatching(rt)
 	return o.inner.ReplayTo(rt)
 }
 

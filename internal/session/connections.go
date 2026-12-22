@@ -100,14 +100,16 @@ func (s *Session) MulticastPeerUp(rt *mcast.Runtime, e *mcast.PeerEntry) {
 
 // MulticastPeerDown records that a peer left the group of rt. That e
 // expired may be reported only after the peer joined again, which must not
-// remove the new membership.
+// remove the new membership. What the peer declared is forgotten unless
+// something else still connects it.
 func (s *Session) MulticastPeerDown(rt *mcast.Runtime, e *mcast.PeerEntry) {
 	s.connections.mu.Lock()
-	defer s.connections.mu.Unlock()
 	key := connectionKey{rt, string(e.ZID.Bytes)}
 	if s.connections.live[key].member == e {
 		s.connections.down(key)
 	}
+	s.connections.mu.Unlock()
+	s.forgetPeerIfGone(e.ZID.Bytes)
 }
 
 // Connections returns the live connections.

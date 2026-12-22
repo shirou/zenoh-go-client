@@ -196,3 +196,13 @@ func TestLivelinessPendingReplay(t *testing.T) {
 	replay()
 	h.want(4, "+g/c")
 }
+
+// The undeclaration of a token may be repeated without its key.
+func TestRepeatedTokenUndeclare(t *testing.T) {
+	h := newTokenHarness(t)
+	h.sub(1, "g/*", false)
+	h.declare(nil, 7, "g/a")
+	h.undeclare(nil, 7, "g/a")
+	h.undeclare(nil, 7, "")
+	h.want(1, "+g/a", "-g/a")
+}

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"maps"
 	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/keyexpr"
@@ -48,10 +49,11 @@ type matchingEntry struct {
 	keyExpr keyexpr.KeyExpr
 	kind    MatchingKind
 
-	// initialDone flips to true when DeclareFinal for this interest_id is
-	// observed. Until then we update matchCount but do not deliver, so the
-	// first notification reflects the post-snapshot count.
+	// initialDone flips to true when every node the INTEREST reached has
+	// sent its DeclareFinal. Until then we update matchCount but do not
+	// deliver, so the first notification reflects the post-snapshot count.
 	initialDone bool
+	responders  responderSet
 
 	// matchCount == len(declarations); kept as a field so listeners can
 	// observe transitions without re-counting the map. Why a set and
@@ -94,9 +96,8 @@ type matchingListener struct {
 //
 // The per-(peer, entityID) declarations set on each entry replaces an
 // earlier aggregate counter that inflated on multicast JOIN re-floods.
-// Abrupt peer drops (no U_*) still leak entries until the link drops
-// and ResetMatching runs (unicast) or the peer's lease expires
-// (multicast); GC by peer ZID is a future hook.
+// The entries of a peer that goes away without U_* are removed by
+// forgetPeerMatching, or by ResetMatching when a client reconnects.
 type matchingRegistry struct {
 	mu   sync.Mutex
 	byID map[uint32]*matchingEntry
@@ -219,85 +220,101 @@ func (s *Session) GetMatchingStatus(interestID uint32) (MatchingStatus, bool) {
 // Re-declarations of the same (srcZID, entityID) are noops — required
 // for multicast where OnPeerJoin re-floods on every JOIN.
 func (s *Session) onMatchingDeclare(kind MatchingKind, srcZID wire.ZenohID, entityID uint32, remoteKE keyexpr.KeyExpr) {
-	s.applyMatchingDelta(kind, srcZID, entityID, remoteKE, true)
-}
-
-// onMatchingUndeclare is called for every incoming U_SUBSCRIBER /
-// U_QUERYABLE. Removing a (srcZID, entityID) we never saw is a noop.
-func (s *Session) onMatchingUndeclare(kind MatchingKind, srcZID wire.ZenohID, entityID uint32, remoteKE keyexpr.KeyExpr) {
-	s.applyMatchingDelta(kind, srcZID, entityID, remoteKE, false)
-}
-
-func (s *Session) applyMatchingDelta(kind MatchingKind, srcZID wire.ZenohID, entityID uint32, remoteKE keyexpr.KeyExpr, declare bool) {
-	declKey := matchingDeclKey{peer: string(srcZID.Bytes), entityID: entityID}
 	reg := s.regMatching()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for _, entry := range reg.byID {
-		if entry.kind != kind {
-			continue
-		}
-		// Declare needs the keyExpr to know if this entity matches.
-		// Undeclare uses the (peer, entityID) dedup key as the source
-		// of truth — it was added on declare only if it intersected,
-		// so skipping the intersect check on the undeclare path is
-		// safe and lets us handle U_SUBSCRIBER / U_QUERYABLE with an
-		// empty WireExpr (zenohd's common shape).
-		if declare && !entry.keyExpr.Intersects(remoteKE) {
-			continue
-		}
-		before := entry.matchCount
-		if declare {
-			if _, dup := entry.declarations[declKey]; dup {
-				continue
-			}
-			entry.declarations[declKey] = struct{}{}
-			entry.matchCount = len(entry.declarations)
-		} else {
-			if _, present := entry.declarations[declKey]; !present {
-				continue
-			}
-			delete(entry.declarations, declKey)
-			entry.matchCount = len(entry.declarations)
-		}
-		if !entry.initialDone {
-			continue
-		}
-		transitioned := (before == 0 && entry.matchCount > 0) ||
-			(before > 0 && entry.matchCount == 0)
-		if !transitioned {
-			continue
-		}
-		status := MatchingStatus{Matching: entry.matchCount > 0}
-		for _, l := range entry.listeners {
-			l.deliver(status)
+		if entry.kind == kind && entry.keyExpr.Intersects(remoteKE) {
+			entry.declarations[matchingDeclKey{peer: string(srcZID.Bytes), entityID: entityID}] = struct{}{}
+			entry.recount()
 		}
 	}
 }
 
-// onMatchingSnapshotDone marks the initial snapshot complete for a given
-// INTEREST and emits the first delivery to every attached listener.
-// Returns true if the id corresponded to a matching entry (so the caller
-// knows whether to treat the DeclareFinal as matching-related).
-func (s *Session) onMatchingSnapshotDone(interestID uint32) bool {
+// onMatchingUndeclare is called for every incoming U_SUBSCRIBER /
+// U_QUERYABLE. Only the id counts: zenohd commonly sends these without a
+// key. Removing a (srcZID, entityID) we never saw is a noop.
+func (s *Session) onMatchingUndeclare(kind MatchingKind, srcZID wire.ZenohID, entityID uint32) {
 	reg := s.regMatching()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
-	entry, ok := reg.byID[interestID]
-	if !ok {
-		return false
+	for _, entry := range reg.byID {
+		if entry.kind == kind {
+			delete(entry.declarations, matchingDeclKey{peer: string(srcZID.Bytes), entityID: entityID})
+			entry.recount()
+		}
 	}
-	if entry.initialDone {
-		// Idempotent: router re-delivering DeclareFinal after a transient
-		// state update shouldn't double-notify.
-		return true
+}
+
+// forgetPeerMatching removes every declaration of a peer that went away.
+func (s *Session) forgetPeerMatching(peer string) {
+	reg := s.regMatching()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	for _, entry := range reg.byID {
+		maps.DeleteFunc(entry.declarations, func(k matchingDeclKey, _ struct{}) bool { return k.peer == peer })
+		entry.recount()
 	}
-	entry.initialDone = true
-	status := MatchingStatus{Matching: entry.matchCount > 0}
-	for _, l := range entry.listeners {
+}
+
+// recount updates matchCount after a change of declarations and tells the
+// listeners about a transition. The caller holds the registry lock.
+func (e *matchingEntry) recount() {
+	before := e.matchCount
+	e.matchCount = len(e.declarations)
+	if e.initialDone && (before == 0) != (e.matchCount == 0) {
+		e.notify()
+	}
+}
+
+func (e *matchingEntry) notify() {
+	status := MatchingStatus{Matching: e.matchCount > 0}
+	for _, l := range e.listeners {
 		l.deliver(status)
 	}
-	return true
+}
+
+// snapshotDone emits the first delivery to every attached listener. Later
+// calls do nothing: a peer that connects afterwards answers the replayed
+// INTEREST too.
+func (e *matchingEntry) snapshotDone() {
+	if !e.initialDone {
+		e.initialDone = true
+		e.notify()
+	}
+}
+
+// armMatching tells the entry which nodes its INTEREST reached.
+func (s *Session) armMatching(interestID uint32, responders []*Runtime) {
+	reg := s.regMatching()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if e, ok := reg.byID[interestID]; ok && e.responders.arm(responders) {
+		e.snapshotDone()
+	}
+}
+
+// matchingResponderDone records that a node has sent all its matching
+// declarations.
+func (s *Session) matchingResponderDone(interestID uint32, responder *Runtime) {
+	reg := s.regMatching()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if e, ok := reg.byID[interestID]; ok && e.responders.finish(responder) {
+		e.snapshotDone()
+	}
+}
+
+// matchingResponderGone is matchingResponderDone for every entry.
+func (s *Session) matchingResponderGone(responder *Runtime) {
+	reg := s.regMatching()
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	for _, e := range reg.byID {
+		if e.responders.finish(responder) {
+			e.snapshotDone()
+		}
+	}
 }
 
 // forEachMatching lets the replay re-emit the INTEREST of every
@@ -314,8 +331,8 @@ func (s *Session) forEachMatching(fn func(id uint32, ke keyexpr.KeyExpr, kind Ma
 // ResetMatching clears all counts, dedup sets, and snapshot flags.
 // Called on reconnect before INTEREST replay so the new session's
 // snapshot starts from a clean count. Listeners are preserved and will
-// be re-notified once the fresh DeclareFinal arrives.
-func (s *Session) ResetMatching() {
+// be re-notified once the fresh DeclareFinal of router arrives.
+func (s *Session) ResetMatching(router *Runtime) {
 	reg := s.regMatching()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
@@ -323,5 +340,7 @@ func (s *Session) ResetMatching() {
 		entry.matchCount = 0
 		entry.initialDone = false
 		entry.declarations = map[matchingDeclKey]struct{}{}
+		entry.responders = responderSet{}
+		entry.responders.arm([]*Runtime{router})
 	}
 }

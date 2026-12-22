@@ -20,10 +20,12 @@ import (
 type RunConfig struct {
 	Link      link.Link
 	Result    *handshake.Result
-	OutQSize  int                       // buffered size of the outbound item queue
-	MaxMsgSz  int                       // cap for FRAGMENT reassembly
-	KeepAlive int                       // peer lease divisor (defaults to 4)
-	Dispatch  transport.InboundDispatch // where incoming network messages go; nil = drop
+	OutQSize  int // buffered size of the outbound item queue
+	MaxMsgSz  int // cap for FRAGMENT reassembly
+	KeepAlive int // peer lease divisor (defaults to 4)
+	// Dispatch returns where the link's incoming network messages go; nil
+	// drops them.
+	Dispatch func(*Runtime) transport.InboundDispatch
 }
 
 // Runtime is a per-link bundle: reader, writer, keepalive, watchdog, and
@@ -239,9 +241,6 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 4
 	}
-	if cfg.Dispatch == nil {
-		cfg.Dispatch = noopDispatch
-	}
 
 	outQ := make(chan transport.OutboundItem, cfg.OutQSize)
 	peerClose := make(chan uint8, 1)
@@ -284,6 +283,11 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		link:       cfg.Link,
 	}
 
+	dispatch := noopDispatch
+	if cfg.Dispatch != nil {
+		dispatch = cfg.Dispatch(rt)
+	}
+
 	// wg tracks runtime-scoped goroutines (reader, writer, keepalive,
 	// watchdog). The orchestrator joins them all before closing rt.done.
 	var wg sync.WaitGroup
@@ -293,7 +297,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		readerLoop(ReaderConfig{
 			Link:           cfg.Link,
 			Reassembler:    reasm,
-			Dispatch:       cfg.Dispatch,
+			Dispatch:       dispatch,
 			Logger:         s.logger,
 			Stats:          &s.stats,
 			LastRecvUnixMs: lastRecv,
@@ -352,9 +356,12 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		wg.Wait()
 		// Cancel any in-flight Gets so their public-side translator
 		// goroutines exit. A subsequent Run() on this Session starts
-		// fresh — Gets do not survive across Runtimes.
-		s.cancelAllGets()
-		s.cancelAllLivelinessQueries()
+		// fresh — Gets do not survive across Runtimes. In peer mode other
+		// peers may still answer, so UnregisterRuntime ends the wait for
+		// this one only.
+		if !s.multiRuntime {
+			s.CancelQueries()
+		}
 	}()
 
 	return rt, nil
@@ -362,8 +369,8 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 
 // noopDispatch consumes and discards any network message, so the reader's
 // "did you consume your body?" guard is satisfied even when no higher layer
-// is wired up. Used as the default in RunConfig.
-func noopDispatch(_ codec.Header, r *codec.Reader) error {
+// is wired up. Used when RunConfig.Dispatch is nil.
+var noopDispatch transport.InboundDispatch = func(_ codec.Header, r *codec.Reader) error {
 	_ = r.Skip(r.Len())
 	return nil
 }

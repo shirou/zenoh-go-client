@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/session"
-	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // Liveliness is a namespace for liveliness operations, reached via
@@ -185,8 +184,8 @@ type LivelinessGetOptions struct {
 
 // Get queries currently-alive liveliness tokens matching keyExpr. Returns
 // a channel that yields one Reply per matching token, then closes when
-// the router sends DECLARE Final for this Get's interest_id (or on
-// timeout / session close).
+// the router, or every connected peer in peer mode, has sent all its
+// tokens (or on timeout / session close).
 func (l *Liveliness) Get(keyExpr KeyExpr, opts *LivelinessGetOptions) (<-chan Reply, error) {
 	return l.GetWithContext(context.Background(), keyExpr, opts)
 }
@@ -218,14 +217,8 @@ func (l *Liveliness) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 	id := s.inner.IDs().AllocInterestID()
 	inboundCh := s.inner.RegisterLivelinessQuery(id, bufSize)
 
-	wexpr := s.inner.WireExpr(keyExpr.inner)
-	msg := &wire.Interest{
-		InterestID: id,
-		Mode:       wire.InterestModeCurrent,
-		Filter:     wire.InterestFilter{KeyExprs: true, Tokens: true},
-		KeyExpr:    &wexpr,
-	}
-	if err := s.enqueueControl(msg); err != nil {
+	if err := s.inner.SendLivelinessQuery(id, keyExpr.inner); err != nil {
+		err = mapSendErr(err)
 		s.inner.CancelLivelinessQuery(id)
 		return nil, fmt.Errorf("send liveliness INTEREST: %w", err)
 	}

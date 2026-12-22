@@ -1,0 +1,2 @@
+# The first zenoh-python releases have no advanced publisher and subscriber.
+eclipse-zenoh==1.10.2

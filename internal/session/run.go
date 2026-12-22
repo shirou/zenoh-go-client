@@ -39,6 +39,11 @@ type Runtime struct {
 	PeerClose  <-chan uint8    // fires with reason code on peer CLOSE
 	LastRecvMs *atomic.Int64
 
+	// Successor is the Runtime that replaced this one on a newer link to
+	// the same peer; nil if the link was lost. It belongs to the
+	// orchestrator, which guards it with its own lock.
+	Successor *Runtime
+
 	// Private runtime state: stop/done are closed by the runtime
 	// orchestrator; link is held so Shutdown can poke the reader into exit
 	// via link.Close().

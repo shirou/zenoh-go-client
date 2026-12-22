@@ -125,7 +125,7 @@ func buildLinkConfig(c Config) (link.LinkConfig, error) {
 	if err != nil {
 		return link.LinkConfig{}, fmt.Errorf("zenoh: %w", err)
 	}
-	if hasScheme(c.Endpoints, locator.SchemeTLS) && tc.ClientErr() != nil {
+	if hasScheme(c.connectLocators(), locator.SchemeTLS) && tc.ClientErr() != nil {
 		return link.LinkConfig{}, fmt.Errorf("zenoh: %w", tc.ClientErr())
 	}
 	if listening && tc.ServerErr() != nil {

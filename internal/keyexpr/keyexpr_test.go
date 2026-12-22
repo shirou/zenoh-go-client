@@ -1,6 +1,9 @@
 package keyexpr
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // mustNew is the construct-or-fail helper used throughout table-driven tests.
 func mustNew(t *testing.T, s string) KeyExpr {
@@ -186,9 +189,12 @@ func TestIncludes(t *testing.T) {
 		{"a/**/c", "a/b/c", true},
 		{"a/**/c", "a/b/x/c", true},
 		{"a/**/c", "a/c/c", true},
-		// Double wild on smaller → bigger cannot include unless bigger == smaller
+		// Double wild on smaller → only a double wild on bigger can include it
 		{"a/*", "a/**", false},
 		{"a/b", "a/**", false},
+		{"**", "a/**", true},
+		{"a/**", "a/b/**", true},
+		{"**/a", "**/b/a", true},
 		// Different heads
 		{"*/b", "a/b", true},
 		{"a/b", "*/b", false},
@@ -211,6 +217,28 @@ func TestIncludes(t *testing.T) {
 		small := mustNew(t, c.smaller)
 		if got := big.Includes(small); got != c.want {
 			t.Errorf("%q.Includes(%q) = %v, want %v", c.bigger, c.smaller, got, c.want)
+		}
+	}
+}
+
+// Trying every length for every wildcard would not end within the timeout
+// of the tests.
+func TestMatchManyWildcards(t *testing.T) {
+	const n = 40
+	chunks := strings.Repeat("**/a/", n)
+	partial := strings.Repeat("$*a", n)
+	for _, c := range [][2]string{
+		{chunks + "x", chunks + "y"},
+		{chunks + "x", strings.Repeat("a/", 2*n) + "y"},
+		{partial + "x", partial + "y"},
+		{partial + "x", strings.Repeat("a", 2*n) + "y"},
+	} {
+		a, b := mustNew(t, c[0]), mustNew(t, c[1])
+		if a.Intersects(b) || b.Intersects(a) {
+			t.Errorf("%q and %q intersect", a, b)
+		}
+		if a.Includes(b) || b.Includes(a) {
+			t.Errorf("%q and %q include each other", a, b)
 		}
 	}
 }

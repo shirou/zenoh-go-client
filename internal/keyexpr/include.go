@@ -4,57 +4,49 @@ import "strings"
 
 // Includes reports whether k's key set is a superset of other's — i.e.
 // every concrete key matching other also matches k.
-//
-// Port of zenoh-rust LTRIncluder (io/zenoh-keyexpr/src/key_expr/include.rs):
-// left-to-right scan; a `**` on the left can either end absorption (and
-// match what's left on the right) or keep absorbing (consume one right
-// chunk).
 func (k KeyExpr) Includes(other KeyExpr) bool {
 	if k.s == other.s {
 		return true
 	}
-	return ltrIncludes(k.s, other.s)
+	return matchChunks(k.s, other.s, func(l, r string) bool {
+		// A `**` on the right can match more chunks than any non-`**` on
+		// the left.
+		return r != doubleWild && chunkIncludes(l, r)
+	})
 }
 
-func ltrIncludes(left, right string) bool {
-	for {
-		lchunk, lrest := splitChunk(left)
-		lempty := lrest == ""
-
-		if lchunk == doubleWild {
-			// `**` can stop absorbing: match whatever is left on the
-			// right against the rest of left.
-			// It never absorbs a verbatim chunk.
-			if lempty && !hasVerbatim(right) || !lempty && ltrIncludes(lrest, right) {
-				return true
+// matchChunks reports whether the chunks of pattern match those of s, where
+// a `**` in pattern absorbs any number of chunks but no verbatim one, and
+// match decides about every other pair of chunks. A `**` in s is not
+// special.
+//
+// Only the last `**` seen is ever extended. Extending an earlier one cannot
+// help, as the last one can absorb whatever that would skip; it could not
+// skip a verbatim chunk either. Keys come from the network, and trying every
+// length for every `**` would be exponential.
+func matchChunks(pattern, s string, match func(p, c string) bool) bool {
+	// afterWild is what follows the last `**`. retry is the part of s that
+	// afterWild was last tried on.
+	var afterWild, retry string
+	for s != "" {
+		p, prest := splitChunk(pattern)
+		c, srest := splitChunk(s)
+		switch {
+		case p == doubleWild:
+			if prest == "" {
+				return !hasVerbatim(s)
 			}
-			if isVerbatim(right) {
-				return false
-			}
-			// Otherwise consume one chunk from the right and try again.
-			_, rrest := splitChunk(right)
-			if rrest == "" {
-				return false
-			}
-			right = rrest
-			continue
-		}
-
-		rchunk, rrest := splitChunk(right)
-		if rchunk == "" || rchunk == doubleWild {
-			// A `**` on the right can match more chunks than any non-`**`
-			// on the left — so left cannot include right.
+			pattern, afterWild, retry = prest, prest, s
+		case p != "" && match(p, c):
+			pattern, s = prest, srest
+		case afterWild == "" || isVerbatim(retry):
 			return false
+		default:
+			_, retry = splitChunk(retry)
+			pattern, s = afterWild, retry
 		}
-		if !chunkIncludes(lchunk, rchunk) {
-			return false
-		}
-		rempty := rrest == ""
-		if lempty {
-			return rempty
-		}
-		left, right = lrest, rrest
 	}
+	return pattern == "" || pattern == doubleWild
 }
 
 // chunkIncludes reports whether a non-`**` left chunk includes the
@@ -69,22 +61,19 @@ func chunkIncludes(lchunk, rchunk string) bool {
 		return false
 	case lchunk == singleWild:
 		return true
-	case !strings.Contains(lchunk, subWild):
-		return false
 	}
-	parts := strings.Split(lchunk, subWild)
-	rest, ok := strings.CutPrefix(rchunk, parts[0])
+	start, left, ok := strings.Cut(lchunk, subWild)
 	if !ok {
 		return false
 	}
-	rest, ok = strings.CutSuffix(rest, parts[len(parts)-1])
-	if !ok {
-		return false
-	}
-	for _, part := range parts[1 : len(parts)-1] {
-		if _, rest, ok = strings.Cut(rest, part); !ok {
-			return false
+	rest, ok := strings.CutPrefix(rchunk, start)
+	for ok {
+		part, next, more := strings.Cut(left, subWild)
+		if !more {
+			return strings.HasSuffix(rest, part)
 		}
+		_, rest, ok = strings.Cut(rest, part)
+		left = next
 	}
-	return true
+	return false
 }

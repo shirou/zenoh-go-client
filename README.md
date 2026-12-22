@@ -188,7 +188,7 @@ Runnable variants live under [`examples/`](examples/):
 ### Key expressions
 
 - Canonical form validation and autocanonize (`**/**` collapse, `**/*` → `*/**`)
-- `Intersects` / `Includes` (classical recursive, literal-only fast path)
+- `Intersects` / `Includes` (literal-only fast path)
 - `$*` within a chunk (`room$*/temp`), and verbatim chunks: a chunk that
   starts with `@` is matched only by the same chunk, never by a wildcard
 - `Join` / `Concat`

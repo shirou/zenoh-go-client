@@ -1,4 +1,4 @@
-module github.com/shirou/zenoh-go-client/govulncheck
+module github.com/shirou/zenoh-go-client/tools/govulncheck
 
 go 1.26.0
 

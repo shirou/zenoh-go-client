@@ -1,0 +1,24 @@
+version: 2
+
+# A release must be a week old before an update to it is proposed, so that a
+# broken or compromised one has time to be noticed. Security updates do not
+# wait.
+#
+# The zenoh and toxiproxy versions under tests/ are left out: the suites pin
+# what they test against.
+updates:
+  - package-ecosystem: gomod
+    directories:
+      - /
+      - /tools/*
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7

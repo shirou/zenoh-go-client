@@ -133,5 +133,8 @@ func (p *Publisher) mergeOptions(perCall *PublisherOptions, alias *session.Local
 	if perCall.HasSourceInfo {
 		merged.SourceInfo, merged.HasSourceInfo = perCall.SourceInfo, true
 	}
+	if perCall.TimestampInstrumentation != (TimestampInstrumentation{}) {
+		merged.TimestampInstrumentation = perCall.TimestampInstrumentation
+	}
 	return &merged
 }

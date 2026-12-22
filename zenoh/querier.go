@@ -28,6 +28,8 @@ type QuerierOptions struct {
 	IsExpress          bool
 	AllowedDestination Locality
 	AcceptReplies      ReplyKeyExpr
+
+	TimestampInstrumentation TimestampInstrumentation
 }
 
 // QuerierGetOptions overrides a subset of the Querier's defaults for one
@@ -50,6 +52,9 @@ type QuerierGetOptions struct {
 	HasEncoding      bool
 	SourceInfo       SourceInfo
 	HasSourceInfo    bool
+
+	// The zero value keeps the Querier's.
+	TimestampInstrumentation TimestampInstrumentation
 }
 
 // Querier is a handle that expresses a long-lived interest in a set of
@@ -150,6 +155,8 @@ func (q *Querier) mergeGetOptions(call *QuerierGetOptions, alias *session.LocalA
 		AllowedDestination: q.opts.AllowedDestination,
 		AcceptReplies:      q.opts.AcceptReplies,
 
+		TimestampInstrumentation: q.opts.TimestampInstrumentation,
+
 		alias: alias,
 	}
 	if call == nil {
@@ -174,6 +181,9 @@ func (q *Querier) mergeGetOptions(call *QuerierGetOptions, alias *session.LocalA
 	}
 	if call.Buffer != 0 {
 		out.Buffer = call.Buffer
+	}
+	if call.TimestampInstrumentation != (TimestampInstrumentation{}) {
+		out.TimestampInstrumentation = call.TimestampInstrumentation
 	}
 	return out
 }

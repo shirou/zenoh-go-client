@@ -29,6 +29,8 @@ type QueryReceived struct {
 	Encoding   wire.Encoding
 	HasPayload bool
 	SourceInfo *wire.SourceInfo // nil when absent
+	// TimestampStack is nil when absent. Replies continue it.
+	TimestampStack *wire.TimestampStack
 
 	// Requester is the ZenohID of the node that sent the REQUEST, which is
 	// where the replies go. It is empty for a query of this session.
@@ -126,6 +128,7 @@ func (s *Session) UnregisterQueryable(id uint32) {
 // instead of waiting for its timeout (rust session.rs handle_query drops
 // the Query right away, which sends the final).
 func (s *Session) DispatchQuery(q QueryReceived) {
+	q.TimestampStack = s.Stamp(q.TimestampStack, wire.InterceptionReceive)
 	if s.dispatchQuery(q) == 0 {
 		s.FinishQuery(&q)
 	}
@@ -166,15 +169,19 @@ func (s *Session) dispatchQuery(q QueryReceived) int {
 func (s *Session) SendReply(q *QueryReceived, ke keyexpr.KeyExpr, res *wire.Response, express bool) error {
 	qos := q.QoS
 	qos.Express = qos.Express || express
+	stack := s.Stamp(q.TimestampStack, wire.InterceptionSend)
 	if q.IsLocal() {
-		reply := InboundReply{KeyExpr: ke.String(), ParsedKeyExpr: ke, QoS: qos}
+		reply := InboundReply{KeyExpr: ke.String(), ParsedKeyExpr: ke, QoS: qos, TimestampStack: stack}
 		if err := reply.setBody(res.Body); err != nil {
 			return err
 		}
 		s.deliverReply(q.RequestID, reply)
 		return nil
 	}
-	res.Extensions = qos.AppendExt(res.Extensions)
+	var err error
+	if res.Extensions, err = stack.AppendExt(qos.AppendExt(res.Extensions)); err != nil {
+		return err
+	}
 	return s.sendToPeer(context.Background(), q.Requester, res, SendQoS{QoS: qos})
 }
 

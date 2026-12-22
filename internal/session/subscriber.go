@@ -38,6 +38,8 @@ type PushSample struct {
 	QoS           wire.QoS
 	// SourceInfo is nil when absent. Its ZID aliases the reader buffer.
 	SourceInfo *wire.SourceInfo
+	// TimestampStack is nil when absent. It is an owned copy.
+	TimestampStack *wire.TimestampStack
 }
 
 // PushSampleFromBody fills the body-derived fields of a PushSample (Kind,
@@ -72,6 +74,10 @@ type subscriberEntry struct {
 	keyExpr keyexpr.KeyExpr
 	deliver DeliverFn
 	origin  Locality
+}
+
+func (e *subscriberEntry) matches(pushKE keyexpr.KeyExpr, local bool) bool {
+	return e.origin.Accepts(local) && e.keyExpr.Intersects(pushKE)
 }
 
 // subscribers is the per-session subscriber registry. Access is serialised
@@ -133,6 +139,18 @@ func (s *Session) hasSubscriber(id uint32) bool {
 	return ok
 }
 
+func (s *Session) hasMatchingSubscriber(pushKE keyexpr.KeyExpr, local bool) bool {
+	reg := s.regSubscribers()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	for _, sub := range reg.byID {
+		if sub.matches(pushKE, local) {
+			return true
+		}
+	}
+	return false
+}
+
 // DispatchLocalPush is the public entry the zenoh-layer Put / Delete
 // path calls so a session's own published samples reach its own
 // matching subscribers without a wire round-trip. As in zenoh-rust, the
@@ -150,11 +168,16 @@ func (s *Session) DispatchLocalPush(pushKE keyexpr.KeyExpr, sample PushSample) {
 // intersects the push's key. local says this session published it. The registry is walked linearly;
 // a trie can replace it once the subscriber count justifies the cost.
 func (s *Session) dispatchPush(pushKE keyexpr.KeyExpr, sample PushSample, local bool) {
+	// Stamping can run the application's callback, so it happens outside the
+	// lock, and only for a sample somebody receives.
+	if sample.TimestampStack != nil && s.hasMatchingSubscriber(pushKE, local) {
+		sample.TimestampStack = s.Stamp(sample.TimestampStack, wire.InterceptionReceive)
+	}
 	reg := s.regSubscribers()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {
-		if sub.origin.Accepts(local) && sub.keyExpr.Intersects(pushKE) {
+		if sub.matches(pushKE, local) {
 			sub.deliver(sample)
 		}
 	}

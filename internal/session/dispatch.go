@@ -93,10 +93,11 @@ func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayT
 // matches nothing.
 func (s *Session) onRequest(req *wire.Request, srcZID wire.ZenohID, aliases *remoteAliases) error {
 	qr := QueryReceived{
-		RequestID: req.RequestID,
-		Target:    req.Target(),
-		QoS:       wire.FindQoS(req.Extensions),
-		Requester: string(srcZID.Bytes),
+		RequestID:      req.RequestID,
+		Target:         req.Target(),
+		QoS:            wire.FindQoS(req.Extensions),
+		TimestampStack: wire.FindTimestampStack(req.Extensions),
+		Requester:      string(srcZID.Bytes),
 	}
 	full, resolution := s.resolveKey(req.KeyExpr, aliases)
 	if resolution != keyResolved {
@@ -158,7 +159,12 @@ func (s *Session) onResponse(res *wire.Response, aliases *remoteAliases) error {
 			"key", full, "scope", res.KeyExpr.Scope, "err", err)
 		return nil
 	}
-	reply := InboundReply{KeyExpr: full, ParsedKeyExpr: ke, QoS: wire.FindQoS(res.Extensions)}
+	reply := InboundReply{
+		KeyExpr:        full,
+		ParsedKeyExpr:  ke,
+		QoS:            wire.FindQoS(res.Extensions),
+		TimestampStack: wire.FindTimestampStack(res.Extensions),
+	}
 	if err := reply.setBody(res.Body); err != nil {
 		return fmt.Errorf("dispatch RESPONSE: %w", err)
 	}
@@ -412,6 +418,7 @@ func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID, aliases *rem
 	}
 	sample.KeyExpr, sample.ParsedKeyExpr, sample.SourceZID = full, ke, srcZID
 	sample.QoS = wire.FindQoS(p.Extensions)
+	sample.TimestampStack = wire.FindTimestampStack(p.Extensions)
 	s.dispatchPush(ke, sample, false)
 	return nil
 }

@@ -465,3 +465,33 @@ func TestDropAfterSessionClose(t *testing.T) {
 	}()
 	receive(t, done, "return from Drop")
 }
+
+func TestAdvancedPublisherTimestampInstrumentation(t *testing.T) {
+	s := open(t, zenoh.Config{Mode: zenoh.ModePeer, ListenEndpoints: []string{freeEndpoint(t)}})
+	ke := mustKeyExpr(t, "demo/adv/stack")
+	sub, err := s.DeclareSubscriber(ke, zenoh.NewFifoChannel[zenoh.Sample](4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Drop()
+	send, receiveOnly := zenoh.TimestampInstrumentation{Send: true}, zenoh.TimestampInstrumentation{Receive: true}
+	pub := declarePub(t, s, "demo/adv/stack", &AdvancedPublisherOptions{
+		PublisherOptions: zenoh.PublisherOptions{TimestampInstrumentation: send},
+	})
+	for _, tc := range []struct {
+		opts *AdvancedPublisherPutOptions
+		want zenoh.TimestampInstrumentation
+	}{
+		{nil, send},
+		{&AdvancedPublisherPutOptions{}, send},
+		{&AdvancedPublisherPutOptions{TimestampInstrumentation: receiveOnly}, receiveOnly},
+	} {
+		if err := pub.Put(zenoh.NewZBytesFromString("x"), tc.opts); err != nil {
+			t.Fatal(err)
+		}
+		stack, _ := receive(t, sub.Handler().(<-chan zenoh.Sample), "sample").TimestampStack()
+		if got := stack.Instrumentation(); got != tc.want {
+			t.Errorf("with %+v: instrumentation = %+v, want %+v", tc.opts, got, tc.want)
+		}
+	}
+}

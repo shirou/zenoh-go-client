@@ -42,6 +42,13 @@ func (q *Query) Encoding() (Encoding, bool) {
 // bool indicating presence.
 func (q *Query) SourceInfo() (SourceInfo, bool) { return sourceInfoFromWire(q.raw.SourceInfo) }
 
+// TimestampStack returns the times the query was timestamped on its way and
+// a bool indicating presence; see GetOptions.TimestampInstrumentation. The
+// query's replies continue it.
+func (q *Query) TimestampStack() (TimestampStack, bool) {
+	return timestampStackFromWire(q.raw.TimestampStack)
+}
+
 // Priority returns the query's priority. Its replies use the same one.
 func (q *Query) Priority() Priority { return Priority(q.raw.QoS.Priority) }
 

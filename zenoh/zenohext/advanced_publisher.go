@@ -85,6 +85,8 @@ type AdvancedPublisherPutOptions struct {
 	HasAttachment bool
 	TimeStamp     zenoh.TimeStamp
 	HasTimeStamp  bool
+	// The zero value keeps the publisher's default.
+	TimestampInstrumentation zenoh.TimestampInstrumentation
 }
 
 // AdvancedPublisher is a publisher whose samples advanced subscribers can
@@ -234,6 +236,9 @@ func (p *AdvancedPublisher) publish(isDelete bool, payload zenoh.ZBytes, opts *A
 			o.Attachment, o.HasAttachment = opts.Attachment, true
 		}
 		o.TimeStamp, o.HasTimeStamp = opts.TimeStamp, opts.HasTimeStamp
+		if opts.TimestampInstrumentation != (zenoh.TimestampInstrumentation{}) {
+			o.TimestampInstrumentation = opts.TimestampInstrumentation
+		}
 	}
 	if p.cache != nil && !o.HasTimeStamp {
 		o.TimeStamp, o.HasTimeStamp = p.session.NewTimestamp(), true

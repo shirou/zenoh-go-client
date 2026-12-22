@@ -9,8 +9,10 @@ import (
 const (
 	singleWild     = "*"
 	doubleWild     = "**"
+	subWild        = "$*" // within a chunk
 	delimiter      = "/"
-	forbiddenChars = "#?$"
+	verbatimPrefix = "@"
+	forbiddenChars = "#?"
 )
 
 // KeyExpr is a validated, canonical-form key expression. The zero value is
@@ -30,9 +32,9 @@ func New(s string) (KeyExpr, error) {
 	return KeyExpr{s: s}, nil
 }
 
-// Autocanonize normalises s (collapses `**/**` → `**`, rewrites `**/*` as
-// `*/**`, strips empty chunks / boundary slashes) and returns the canonical
-// KeyExpr.
+// Autocanonize normalises s (collapses `**/**` → `**` and `$*$*` → `$*`,
+// rewrites `**/*` as `*/**` and a `$*` chunk as `*`, strips empty chunks /
+// boundary slashes) and returns the canonical KeyExpr.
 func Autocanonize(s string) (KeyExpr, error) {
 	canon, err := canonize(s)
 	if err != nil {
@@ -70,10 +72,8 @@ func validate(s string) error {
 		if c == "" {
 			return fmt.Errorf("keyexpr: empty chunk in %q", s)
 		}
-		// No `$*`-style partial-chunk wildcards; a chunk containing '*'
-		// must be exactly "*" or "**".
-		if strings.Contains(c, "*") && c != singleWild && c != doubleWild {
-			return fmt.Errorf("keyexpr: invalid chunk %q (only literal, '*', or '**' allowed)", c)
+		if err := validateChunk(c); err != nil {
+			return err
 		}
 		if prev == doubleWild {
 			if c == doubleWild {
@@ -88,13 +88,43 @@ func validate(s string) error {
 	return nil
 }
 
+// validateChunk checks the wildcards of one non-empty chunk: it is `*`,
+// `**`, or text in which `$` and `*` only occur together as `$*`.
+func validateChunk(c string) error {
+	if c == singleWild || c == doubleWild {
+		return nil
+	}
+	if c == subWild {
+		return fmt.Errorf("keyexpr: chunk `$*` is not canonical; use `*`")
+	}
+	if strings.Contains(c, subWild+subWild) {
+		return fmt.Errorf("keyexpr: `$*$*` in chunk %q is not canonical; use `$*`", c)
+	}
+	if strings.ContainsAny(strings.ReplaceAll(c, subWild, ""), "$*") {
+		return fmt.Errorf("keyexpr: invalid chunk %q (`*` must be a whole chunk, `**`, or part of `$*`)", c)
+	}
+	return nil
+}
+
+// canonizeChunk collapses runs of `$*` and turns a chunk that is only
+// `$*` into `*`.
+func canonizeChunk(c string) string {
+	for strings.Contains(c, subWild+subWild) {
+		c = strings.ReplaceAll(c, subWild+subWild, subWild)
+	}
+	if c == subWild {
+		return singleWild
+	}
+	return c
+}
+
 // canonize rewrites s to canonical form using a single pass that normalises
 // each newly-appended chunk against the current tail. This handles
 // arbitrarily interleaved `**,**,*` sequences correctly (two separate
 // passes would miss adjacencies introduced by the `**/*` → `*/**` swap).
 //
-// Forbidden characters (`#?$`) are not checked here; the subsequent
-// validate step catches them.
+// Forbidden characters and misplaced `$` or `*` are not checked here; the
+// subsequent validate step catches them.
 func canonize(s string) (string, error) {
 	if s == "" {
 		return "", fmt.Errorf("keyexpr: empty")
@@ -105,7 +135,7 @@ func canonize(s string) (string, error) {
 		if c == "" {
 			continue // tolerate `//` and leading/trailing `/`
 		}
-		compact = append(compact, c)
+		compact = append(compact, canonizeChunk(c))
 		// After each append, normalise the tail until no rule fires.
 		for len(compact) >= 2 {
 			last := compact[len(compact)-1]

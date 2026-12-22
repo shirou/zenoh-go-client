@@ -189,6 +189,8 @@ Runnable variants live under [`examples/`](examples/):
 
 - Canonical form validation and autocanonize (`**/**` collapse, `**/*` → `*/**`)
 - `Intersects` / `Includes` (classical recursive, literal-only fast path)
+- `$*` within a chunk (`room$*/temp`), and verbatim chunks: a chunk that
+  starts with `@` is matched only by the same chunk, never by a wildcard
 - `Join` / `Concat`
 - **Key aliases (`D_KEYEXPR`)** — a Publisher or Querier declares its key
   once, as zenoh-rust does, and each PUSH or REQUEST then names it by a
@@ -212,7 +214,17 @@ Runnable variants live under [`examples/`](examples/):
   - `FifoChannel[T]` — bounded channel, drop-on-full
   - `RingChannel[T]` — bounded channel, drop-oldest
 - Per-emission options: encoding, priority, congestion control (`Block` / `Drop`), express,
-  attachment (user metadata such as a W3C `traceparent`; read with `Sample.Attachment()`)
+  attachment (user metadata such as a W3C `traceparent`; read with `Sample.Attachment()`),
+  reliability, timestamp (`Session.NewTimestamp`), allowed destination and source info
+- Congestion control and reliability are independent, as in zenoh-rust.
+  `Drop` (the default for a Put) waits about 1 ms for room in the send
+  queue and then drops the message; `Block` waits as long as it takes.
+  `Session.Stats` counts the drops. Reliability (default `Reliable`)
+  selects the channel the message is sent on.
+- `Sample` exposes the priority, congestion control and express flag it was
+  sent with, its timestamp and its source info
+- `SubscriberOptions.AllowedOrigin` / `PutOptions.AllowedDestination`
+  (`LocalityAny` / `LocalitySessionLocal` / `LocalityRemote`)
 - **Self-delivery** — A `Put` reaches matching Subscribers in the same
   Session via local dispatch (matching zenoh-rust's default
   `Locality::Any`). The wire round-trip through the router is
@@ -250,12 +262,50 @@ Runnable variants live under [`examples/`](examples/):
   - `Timeout` (deadline, enforced client-side *and* advertised on the wire)
   - `Parameters` string
   - `Attachment` (read by the queryable with `Query.Attachment()`)
-- `DeclareQueryable` with `Complete` option
+  - `Payload` and `Encoding` (read with `Query.Payload()` / `Query.Encoding()`)
+  - `Priority`, `CongestionControl` (default `Block`) and `IsExpress`; the
+    replies use the priority and congestion control of their query
+  - `AcceptReplies`: a reply must be on a key that matches the query, unless
+    this is `ReplyKeyExprAny`
+  - `AllowedDestination`, `SourceInfo`
+- A Get also reaches matching Queryables of its own session
+- `DeclareQueryable` with `Complete` and `AllowedOrigin` options
 - `Query.Reply` / `ReplyDel` (optional reply `Attachment`) / `ReplyErr`;
   `RESPONSE_FINAL` auto-emitted
 - `Session.DeclareQuerier` — emits `INTEREST[Mode=CurrentFuture, Q=1,
   restricted=keyExpr]` so the router tracks matching queryables; successive
   `Querier.Get` / `Querier.GetWithContext` inherit the querier's defaults
+
+### Advanced publisher and subscriber
+
+Package [`zenoh/zenohext`](zenoh/zenohext/) ports the advanced publisher and
+subscriber of zenoh-ext and works with those of the other bindings:
+
+```go
+pub, err := zenohext.Ext(session).DeclareAdvancedPublisher(ke, &zenohext.AdvancedPublisherOptions{
+	Cache: &zenohext.AdvancedPublisherCacheOptions{MaxSamples: 100},
+	SampleMissDetection: &zenohext.AdvancedPublisherSampleMissDetectionOptions{
+		HeartbeatMode: zenohext.HeartbeatModePeriodic(500 * time.Millisecond),
+	},
+	PublisherDetection: true,
+})
+
+sub, err := zenohext.Ext(session).DeclareAdvancedSubscriber(ke, zenoh.NewFifoChannel[zenoh.Sample](256),
+	&zenohext.AdvancedSubscriberOptions{
+		History: &zenohext.AdvancedSubscriberHistoryOptions{DetectLatePublishers: true},
+		Recovery: &zenohext.AdvancedSubscriberRecoveryOptions{
+			LastSampleMissDetection: zenohext.LastSampleMissDetectionModeHeartbeat(),
+		},
+	})
+```
+
+- **History** — samples published before the subscriber existed, or before
+  the link to a publisher came up, limited by number or age
+- **Recovery** — a lost sample is fetched from the publisher's cache, and
+  later ones wait for it; `DeclareSampleMissListener` reports what could not
+  be recovered
+- **Detection** — both sides can announce themselves with liveliness tokens
+- zenoh marks this API as unstable, so it may change
 
 ### Liveliness
 
@@ -627,7 +677,8 @@ prometheus.MustRegister(prometheus.NewCounterFunc(
   the canonical counterpart — covers both directions (Go ↔ Py) for pub/sub,
   get/queryable, liveliness tokens, and Python-token → Go-liveliness-subscriber,
   and Go over mutual TLS, a Unix socket and user/password authentication
-  against zenohd's listeners
+  against zenohd's listeners. The advanced publisher and subscriber are
+  checked against `eclipse-zenoh==1.10.2`.
 
 ## Future work
 
@@ -642,7 +693,6 @@ Not yet implemented, in rough priority order:
 - **`CancellationToken` wiring on other operations** — currently only
   `GetOptions.WithCancellation` accepts one; extend to liveliness Get /
   Querier Get for symmetry with zenoh-rust
-- **`SourceInfo` extension** (behind unstable)
 - **QUIC**, **Serial** transports
   (dialer stubs are already registered; they return scheme-not-supported
   errors until a real implementation lands)

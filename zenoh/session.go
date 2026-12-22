@@ -42,6 +42,9 @@ type Session struct {
 	orch   *orchestrator.Orchestrator
 	zid    Id
 	closed atomic.Bool
+
+	// lastTimestamp is the NTP64 time NewTimestamp returned last.
+	lastTimestamp atomic.Uint64
 }
 
 // Open dials the first reachable endpoint in cfg.Endpoints, completes the
@@ -94,14 +97,6 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		inner: inner,
 		zid:   zid,
 	}
-
-	// An inbound query that reaches no local queryable still needs its
-	// RESPONSE_FINAL, or the remote querier waits out its full timeout.
-	inner.SetUnmatchedQueryHandler(func(requestID uint32) {
-		if err := s.sendResponseFinal(requestID); err != nil {
-			inner.Logger().Warn("zenoh: RESPONSE_FINAL for unmatched query failed", "err", err)
-		}
-	})
 
 	ocfg := orchestrator.Config{
 		Peer:            cfg.Mode == ModePeer,

@@ -84,3 +84,24 @@ func DecodeQoSZ64(v uint64) QoS {
 func (q QoS) Ext() codec.Extension {
 	return codec.NewZ64Ext(ExtIDQoS, false, q.EncodeZ64())
 }
+
+// FindQoS returns the QoS a network message carries. A message without the
+// extension has the protocol's default QoS: Data priority, droppable, not
+// express.
+func FindQoS(exts []codec.Extension) QoS {
+	for _, e := range exts {
+		if e.Header.ID == ExtIDQoS && e.Header.Encoding == codec.ExtEncZ64 {
+			return DecodeQoSZ64(e.Z64)
+		}
+	}
+	return QoS{Priority: QoSPriorityDefault}
+}
+
+// AppendExt appends q's extension to exts, unless q is the default a
+// receiver assumes without it.
+func (q QoS) AppendExt(exts []codec.Extension) []codec.Extension {
+	if q == (QoS{Priority: QoSPriorityDefault}) {
+		return exts
+	}
+	return append(exts, q.Ext())
+}

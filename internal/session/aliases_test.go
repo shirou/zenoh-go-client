@@ -24,7 +24,7 @@ func putTo(we wire.WireExpr) *wire.Push {
 func subscribeAll(t *testing.T, s *Session) <-chan string {
 	t.Helper()
 	got := make(chan string, 8)
-	s.RegisterSubscriber(1, mustKE(t, "**"), func(p PushSample) { got <- p.KeyExpr })
+	s.RegisterSubscriber(1, mustKE(t, "**"), func(p PushSample) { got <- p.KeyExpr }, LocalityAny)
 	return got
 }
 
@@ -107,7 +107,7 @@ func TestRemoteAliasScopedDeclare(t *testing.T) {
 func TestRequestResolvesRemoteAlias(t *testing.T) {
 	s := New()
 	got := make(chan QueryReceived, 1)
-	s.RegisterQueryable(1, mustKE(t, "**"), func(q QueryReceived) { got <- q }, false)
+	s.RegisterQueryable(1, mustKE(t, "**"), func(q QueryReceived) { got <- q }, false, LocalityAny)
 	d := s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{1}})
 	feed(t, d, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 7, Suffix: "demo/q"}})
 	feed(t, d, &wire.Request{RequestID: 3, KeyExpr: wire.WireExpr{Scope: 7, Mapping: true}, Body: &wire.QueryBody{}})

@@ -41,6 +41,7 @@ var (
 	ErrInvalidKeyExpr     = ZError{Code: -7, Msg: "invalid or zero-value KeyExpr"}
 	ErrSessionNotReady    = ZError{Code: -10, Msg: "session not ready"}
 	ErrInvalidPriority    = ZError{Code: -11, Msg: "priority out of range"}
+	ErrReplyKeyMismatch   = ZError{Code: -12, Msg: "reply key does not intersect the query's key expression"}
 )
 
 // CLOSE reason codes from the Zenoh 1.0 spec.

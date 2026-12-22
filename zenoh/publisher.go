@@ -61,6 +61,9 @@ func (s *Session) DeclarePublisher(keyExpr KeyExpr, opts *PublisherOptions) (*Pu
 // KeyExpr returns the publisher's bound key expression.
 func (p *Publisher) KeyExpr() KeyExpr { return p.keyExpr }
 
+// Id returns the publisher's network-wide id.
+func (p *Publisher) Id() EntityGlobalId { return NewEntityGlobalId(p.session.zid, p.interestID) }
+
 // Put emits a PUT sample. perCallOpts, when non-nil, overrides the
 // publisher defaults on every field it sets.
 func (p *Publisher) Put(payload ZBytes, perCallOpts *PublisherOptions) error {
@@ -117,6 +120,18 @@ func (p *Publisher) mergeOptions(perCall *PublisherOptions, alias *session.Local
 	}
 	if perCall.HasAttachment {
 		merged.Attachment, merged.HasAttachment = perCall.Attachment, true
+	}
+	if perCall.HasReliability {
+		merged.Reliability, merged.HasReliability = perCall.Reliability, true
+	}
+	if perCall.HasTimeStamp {
+		merged.TimeStamp, merged.HasTimeStamp = perCall.TimeStamp, true
+	}
+	if perCall.AllowedDestination != LocalityAny {
+		merged.AllowedDestination = perCall.AllowedDestination
+	}
+	if perCall.HasSourceInfo {
+		merged.SourceInfo, merged.HasSourceInfo = perCall.SourceInfo, true
 	}
 	return &merged
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -27,6 +28,19 @@ type PutOptions struct {
 	// HasAttachment=false keeps the publisher's default instead.
 	Attachment    ZBytes
 	HasAttachment bool
+	// Reliability defaults to ReliabilityReliable.
+	Reliability    Reliability
+	HasReliability bool
+	// TimeStamp is sent with the sample; see Session.NewTimestamp. Without
+	// it a router may add its own.
+	TimeStamp    TimeStamp
+	HasTimeStamp bool
+	// AllowedDestination restricts which subscribers get the sample. In
+	// per-call Publisher options, LocalityAny keeps the publisher's
+	// default.
+	AllowedDestination Locality
+	SourceInfo         SourceInfo
+	HasSourceInfo      bool
 
 	// alias is the declaring Publisher's key alias; set only by
 	// Publisher.mergeOptions, for that publisher's own key.
@@ -57,8 +71,15 @@ func (s *Session) PutWithContext(ctx context.Context, keyExpr KeyExpr, payload Z
 		Payload:  payload.unsafeBytes(),
 		Encoding: resolveEncoding(opts),
 	}
-	if opts != nil && opts.HasAttachment {
-		body.SetAttachment(opts.Attachment.unsafeBytes())
+	if opts != nil {
+		var err error
+		if body.Extensions, err = sourceInfoExt(opts.SourceInfo, opts.HasSourceInfo); err != nil {
+			return err
+		}
+		if opts.HasAttachment {
+			body.SetAttachment(opts.Attachment.unsafeBytes())
+		}
+		body.Timestamp = timestampToWire(opts.TimeStamp, opts.HasTimeStamp)
 	}
 	return s.enqueuePush(ctx, keyExpr, body, opts)
 }
@@ -81,8 +102,15 @@ func (s *Session) DeleteWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 		return err
 	}
 	body := &wire.DelBody{}
-	if opts != nil && opts.HasAttachment {
-		body.SetAttachment(opts.Attachment.unsafeBytes())
+	if opts != nil {
+		var err error
+		if body.Extensions, err = sourceInfoExt(opts.SourceInfo, opts.HasSourceInfo); err != nil {
+			return err
+		}
+		if opts.HasAttachment {
+			body.SetAttachment(opts.Attachment.unsafeBytes())
+		}
+		body.Timestamp = timestampToWire(opts.TimeStamp, opts.HasTimeStamp)
 	}
 	return s.enqueuePush(ctx, keyExpr, body, opts)
 }
@@ -94,39 +122,39 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	if opts != nil && opts.HasPriority && !opts.Priority.IsValid() {
 		return ErrInvalidPriority
 	}
-	push := &wire.Push{KeyExpr: keyExpr.toWire(), Body: body}
+	qos := pushQoS(opts)
 	var alias *session.LocalAlias
+	dest := LocalityAny
 	if opts != nil {
-		alias = opts.alias
+		alias, dest = opts.alias, opts.AllowedDestination
 	}
-	prio, reliable, express := pushQoS(opts)
-	// Receiver-visible Sample.priority / congestion_control / express is
-	// read from the Push-level QoS ext, not the Frame-level one. Omitted
-	// on default values to match zenoh-rust's wire.
-	if prio != wire.QoSPriorityDefault || reliable || express {
-		q := wire.QoS{Priority: prio, DontDrop: reliable, Express: express}
-		push.Extensions = append(push.Extensions, q.Ext())
+	// The session dispatches to its own matching subscribers itself.
+	// zenohd's egress_filter prevents the wire roundtrip from re-firing
+	// them; in peer-multicast our LoopbackDisabled+self-ZID guards do the
+	// same.
+	if dest != LocalityRemote {
+		dispatchLocalPush(s, keyExpr, body, qos.QoS)
 	}
-	// Local self-delivery, matching rust's default Locality::Any: the
-	// source session dispatches to its own matching subscribers before
-	// (or instead of) any wire echo. zenohd's egress_filter prevents
-	// the wire roundtrip from re-firing them; in peer-multicast our
-	// LoopbackDisabled+self-ZID guards do the same. The source is our
-	// own ZID — used by the matching dedup if a remote subscriber path
-	// later observes a same-(srcZID,id) U_SUBSCRIBER from us.
-	dispatchLocalPush(s, keyExpr, body)
+	if dest == LocalitySessionLocal {
+		return nil
+	}
+	// Receivers read the sample's QoS from this extension, not from the
+	// FRAME's.
+	push := &wire.Push{KeyExpr: keyExpr.toWire(), Body: body, Extensions: qos.AppendExt(nil)}
 	if alias == nil {
-		return s.enqueueNetwork(ctx, push, prio, reliable, express)
+		return mapSendErr(s.inner.Broadcast(ctx, push, nil, nil, qos))
 	}
 	aliased := *push
 	aliased.KeyExpr = aliasedWire(alias)
-	return s.enqueueNetworkAliased(ctx, push, &aliased, alias, prio, reliable, express)
+	return mapSendErr(s.inner.Broadcast(ctx, push, &aliased, alias, qos))
 }
 
 // dispatchLocalPush builds a PushSample from the same body bytes the
 // wire side carries and feeds it to the inner session's local
-// subscriber registry.
-func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody) {
+// subscriber registry. The source is our own ZID — used by the matching
+// dedup if a remote subscriber path later observes a same-(srcZID,id)
+// U_SUBSCRIBER from us.
+func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody, qos wire.QoS) {
 	sample, ok := session.PushSampleFromBody(body)
 	if !ok {
 		return
@@ -134,11 +162,29 @@ func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody) {
 	sample.KeyExpr = keyExpr.String()
 	sample.ParsedKeyExpr = keyExpr.internalKeyExpr()
 	sample.SourceZID = s.zid.ToWireID()
+	sample.QoS = qos
 	s.inner.DispatchLocalPush(keyExpr.internalKeyExpr(), sample)
 }
 
-// The enqueue helpers below hand messages to the inner session's
-// outbound fan-out and translate its errors into the public ones.
+// sourceInfoExt returns the SourceInfo extension, or none when has is not
+// set.
+func sourceInfoExt(si SourceInfo, has bool) ([]codec.Extension, error) {
+	if !has {
+		return nil, nil
+	}
+	ext, err := si.toWire().Ext()
+	if err != nil {
+		return nil, err
+	}
+	return []codec.Extension{ext}, nil
+}
+
+func timestampToWire(ts TimeStamp, has bool) *wire.Timestamp {
+	if !has {
+		return nil
+	}
+	return &wire.Timestamp{NTP64: ts.Time(), ZID: ts.Id().ToWireID()}
+}
 
 // mapSendErr converts the inner session's send errors into the public
 // ZError values callers compare against.
@@ -157,18 +203,6 @@ func (s *Session) enqueueControl(msg session.Message) error {
 	return mapSendErr(s.inner.SendControl(msg))
 }
 
-// enqueueNetwork sends msg to every transport.
-func (s *Session) enqueueNetwork(ctx context.Context, msg session.Message, prio wire.QoSPriority, reliable, express bool) error {
-	return mapSendErr(s.inner.Broadcast(ctx, msg, nil, nil, prio, reliable, express))
-}
-
-// enqueueNetworkAliased is enqueueNetwork for a message that can also
-// name its key by alias: aliasedMsg goes to the unicast links that have
-// alias, msg everywhere else.
-func (s *Session) enqueueNetworkAliased(ctx context.Context, msg, aliasedMsg session.Message, alias *session.LocalAlias, prio wire.QoSPriority, reliable, express bool) error {
-	return mapSendErr(s.inner.Broadcast(ctx, msg, aliasedMsg, alias, prio, reliable, express))
-}
-
 // resolveEncoding produces a *wire.Encoding from opts, or nil when no
 // encoding is set.
 func resolveEncoding(opts *PutOptions) *wire.Encoding {
@@ -179,26 +213,27 @@ func resolveEncoding(opts *PutOptions) *wire.Encoding {
 	return &w
 }
 
-// pushQoS derives (priority, reliable, express) from PutOptions.
-//
-// Defaults (no opts or all unset): Data priority, best-effort, not express.
-// HasCongestion + Block flips reliable=true (maps to D=1 on the wire QoS
-// extension). Express bypasses batching.
-func pushQoS(opts *PutOptions) (wire.QoSPriority, bool, bool) {
-	prio := wire.QoSPriorityData
-	reliable := false
-	express := false
+// pushQoS derives how a sample is sent. The defaults are those of
+// zenoh-rust: Data priority, dropped on congestion, reliable, not express.
+func pushQoS(opts *PutOptions) session.SendQoS {
 	if opts == nil {
-		return prio, reliable, express
+		return session.SendQoS{QoS: messageQoS(0, false, CongestionControlDefault, false)}
 	}
-	if opts.HasPriority {
-		prio = wire.QoSPriority(opts.Priority)
+	cc := CongestionControlDefault
+	if opts.HasCongestion {
+		cc = opts.CongestionControl
 	}
-	if opts.HasCongestion && opts.CongestionControl == CongestionControlBlock {
-		reliable = true
+	return session.SendQoS{
+		QoS:        messageQoS(opts.Priority, opts.HasPriority, cc, opts.IsExpress),
+		BestEffort: opts.HasReliability && opts.Reliability == ReliabilityBestEffort,
 	}
-	if opts.IsExpress {
-		express = true
+}
+
+// messageQoS builds the QoS of a message; its priority is PriorityDefault
+// unless hasPriority is set.
+func messageQoS(prio Priority, hasPriority bool, cc CongestionControl, express bool) wire.QoS {
+	if !hasPriority {
+		prio = PriorityDefault
 	}
-	return prio, reliable, express
+	return wire.QoS{Priority: wire.QoSPriority(prio), DontDrop: cc == CongestionControlBlock, Express: express}
 }

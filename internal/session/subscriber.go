@@ -35,10 +35,13 @@ type PushSample struct {
 	// Attachment aliases the reader buffer like Payload.
 	Attachment    []byte
 	HasAttachment bool
+	QoS           wire.QoS
+	// SourceInfo is nil when absent. Its ZID aliases the reader buffer.
+	SourceInfo *wire.SourceInfo
 }
 
 // PushSampleFromBody fills the body-derived fields of a PushSample (Kind,
-// Payload, Encoding, Timestamp, Attachment). ok is false for an unknown
+// Payload, Encoding, Timestamp, Attachment, SourceInfo). ok is false for an unknown
 // body type.
 func PushSampleFromBody(body wire.PushBody) (sample PushSample, ok bool) {
 	switch b := body.(type) {
@@ -48,10 +51,12 @@ func PushSampleFromBody(body wire.PushBody) (sample PushSample, ok bool) {
 		sample.Encoding = b.Encoding
 		sample.Timestamp = b.Timestamp
 		sample.Attachment, sample.HasAttachment = b.Attachment()
+		sample.SourceInfo = wire.FindSourceInfo(b.Extensions)
 	case *wire.DelBody:
 		sample.Kind = wire.IDDataDel
 		sample.Timestamp = b.Timestamp
 		sample.Attachment, sample.HasAttachment = b.Attachment()
+		sample.SourceInfo = wire.FindSourceInfo(b.Extensions)
 	default:
 		return PushSample{}, false
 	}
@@ -66,6 +71,7 @@ type subscriberEntry struct {
 	id      uint32
 	keyExpr keyexpr.KeyExpr
 	deliver DeliverFn
+	origin  Locality
 }
 
 // subscribers is the per-session subscriber registry. Access is serialised
@@ -83,13 +89,15 @@ func (s *Session) regSubscribers() *subscribers {
 	return s.subs
 }
 
-// RegisterSubscriber adds a subscriber to the session's registry. It does
+// RegisterSubscriber adds a subscriber to the session's registry. It gets
+// the samples whose key intersects ke and that come from where origin
+// allows. RegisterSubscriber does
 // NOT send a D_SUBSCRIBER message — the public zenoh.DeclareSubscriber
 // layer orchestrates the wire side before/after calling this.
-func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver DeliverFn) {
+func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver DeliverFn, origin Locality) {
 	reg := s.regSubscribers()
 	reg.mu.Lock()
-	reg.byID[id] = &subscriberEntry{id: id, keyExpr: ke, deliver: deliver}
+	reg.byID[id] = &subscriberEntry{id: id, keyExpr: ke, deliver: deliver, origin: origin}
 	reg.mu.Unlock()
 }
 
@@ -102,8 +110,8 @@ func (s *Session) UnregisterSubscriber(id uint32) {
 	reg.mu.Unlock()
 }
 
-// forEachSubscriber invokes fn for every registered subscriber. fn MUST
-// NOT call RegisterSubscriber / UnregisterSubscriber on this session — the
+// forEachSubscriber invokes fn for every registered subscriber that takes
+// samples from other nodes. fn MUST NOT call RegisterSubscriber / UnregisterSubscriber on this session — the
 // registry RLock is held. Used by the replay to re-emit D_SUBSCRIBER on a
 // fresh link.
 func (s *Session) forEachSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
@@ -111,32 +119,34 @@ func (s *Session) forEachSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for id, sub := range reg.byID {
-		fn(id, sub.keyExpr)
+		if sub.origin.Accepts(false) {
+			fn(id, sub.keyExpr)
+		}
 	}
 }
 
 // DispatchLocalPush is the public entry the zenoh-layer Put / Delete
 // path calls so a session's own published samples reach its own
-// matching subscribers without a wire round-trip. Mirrors zenoh-rust's
-// default Locality::Any: the source session dispatches locally before
-// sending to the wire, and zenohd's egress_filter prevents the wire
-// echo from producing a second delivery.
+// matching subscribers without a wire round-trip. As in zenoh-rust, the
+// source session dispatches locally before sending to the wire, and
+// zenohd's egress_filter prevents the wire echo from producing a second
+// delivery.
 //
 // SourceZID identifies the publishing session as the source for any
 // downstream per-peer accounting; callers pass their own ZID.
 func (s *Session) DispatchLocalPush(pushKE keyexpr.KeyExpr, sample PushSample) {
-	s.dispatchPush(pushKE, sample)
+	s.dispatchPush(pushKE, sample, true)
 }
 
-// dispatchPush routes an inbound PUSH to every subscriber whose key
-// expression intersects the push's key. The registry is walked linearly;
+// dispatchPush routes a PUSH to every subscriber whose key expression
+// intersects the push's key. local says this session published it. The registry is walked linearly;
 // a trie can replace it once the subscriber count justifies the cost.
-func (s *Session) dispatchPush(pushKE keyexpr.KeyExpr, sample PushSample) {
+func (s *Session) dispatchPush(pushKE keyexpr.KeyExpr, sample PushSample, local bool) {
 	reg := s.regSubscribers()
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {
-		if sub.keyExpr.Intersects(pushKE) {
+		if sub.origin.Accepts(local) && sub.keyExpr.Intersects(pushKE) {
 			sub.deliver(sample)
 		}
 	}

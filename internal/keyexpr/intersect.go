@@ -28,27 +28,27 @@ func chunkIntersect(a, b string) bool {
 			// a has `**` here. Either it absorbs the current chunk of b
 			// (stay on **), or it stops absorbing (advance past **).
 			if ra == "" {
-				// `**` at end of a matches anything remaining in b.
-				return true
-			}
-			if rb == "" {
-				// b has no chunks left; only matches if a's ** ends.
-				return chunkIntersect(ra, b) // try ending **
+				// `**` at end of a matches anything remaining in b,
+				// except verbatim chunks.
+				return !hasVerbatim(b)
 			}
 			if chunkIntersect(ra, b) {
 				return true
+			}
+			if isVerbatim(cb) {
+				return false
 			}
 			// ** absorbs cb and we retry with (a, rb).
 			b = rb
 		case cb == doubleWild:
 			if rb == "" {
-				return true
-			}
-			if ra == "" {
-				return chunkIntersect(a, rb)
+				return !hasVerbatim(a)
 			}
 			if chunkIntersect(a, rb) {
 				return true
+			}
+			if isVerbatim(ca) {
+				return false
 			}
 			a = ra
 		case singleChunkIntersect(ca, cb):
@@ -67,9 +67,57 @@ func singleChunkIntersect(a, b string) bool {
 	if a == b {
 		return true
 	}
+	if isVerbatim(a) || isVerbatim(b) {
+		return false
+	}
 	// `*` matches any non-empty literal; the other side could be `*` too
 	// or any literal chunk.
-	return a == singleWild || b == singleWild
+	return a == singleWild || b == singleWild || subWildIntersect(a, b)
+}
+
+// subWildIntersect reports whether two chunks that may contain `$*` match
+// a common text.
+func subWildIntersect(a, b string) bool {
+	for {
+		// A chunk that starts with `$*` either ends it here or absorbs one
+		// character of the other side.
+		if rest, ok := strings.CutPrefix(a, subWild); ok {
+			if rest == "" || subWildIntersect(rest, b) {
+				return true
+			}
+			if b, ok = strings.CutPrefix(b, subWild); ok {
+				// Both sides start with `$*`: end b's instead.
+				if b == "" {
+					return true
+				}
+				continue
+			}
+			if b == "" {
+				return false
+			}
+			b = b[1:]
+			continue
+		}
+		if strings.HasPrefix(b, subWild) {
+			a, b = b, a
+			continue
+		}
+		if a == "" || b == "" {
+			return a == b
+		}
+		if a[0] != b[0] {
+			return false
+		}
+		a, b = a[1:], b[1:]
+	}
+}
+
+// isVerbatim reports whether the first chunk of s is verbatim.
+func isVerbatim(s string) bool { return strings.HasPrefix(s, verbatimPrefix) }
+
+// hasVerbatim reports whether any chunk of s is verbatim.
+func hasVerbatim(s string) bool {
+	return isVerbatim(s) || strings.Contains(s, delimiter+verbatimPrefix)
 }
 
 // splitChunk returns (first chunk, rest-after-slash). When there is no

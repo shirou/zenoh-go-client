@@ -1,5 +1,7 @@
 package keyexpr
 
+import "strings"
+
 // Includes reports whether k's key set is a superset of other's — i.e.
 // every concrete key matching other also matches k.
 //
@@ -22,8 +24,12 @@ func ltrIncludes(left, right string) bool {
 		if lchunk == doubleWild {
 			// `**` can stop absorbing: match whatever is left on the
 			// right against the rest of left.
-			if lempty || ltrIncludes(lrest, right) {
+			// It never absorbs a verbatim chunk.
+			if lempty && !hasVerbatim(right) || !lempty && ltrIncludes(lrest, right) {
 				return true
+			}
+			if isVerbatim(right) {
+				return false
 			}
 			// Otherwise consume one chunk from the right and try again.
 			_, rrest := splitChunk(right)
@@ -52,10 +58,33 @@ func ltrIncludes(left, right string) bool {
 }
 
 // chunkIncludes reports whether a non-`**` left chunk includes the
-// right chunk. `*` includes everything; literal only includes itself.
+// right chunk. `*` includes everything but a verbatim chunk; a chunk with
+// `$*` includes what its literal parts match in order; a literal only
+// includes itself.
 func chunkIncludes(lchunk, rchunk string) bool {
-	if lchunk == rchunk {
+	switch {
+	case lchunk == rchunk:
 		return true
+	case isVerbatim(lchunk) || isVerbatim(rchunk):
+		return false
+	case lchunk == singleWild:
+		return true
+	case !strings.Contains(lchunk, subWild):
+		return false
 	}
-	return lchunk == singleWild
+	parts := strings.Split(lchunk, subWild)
+	rest, ok := strings.CutPrefix(rchunk, parts[0])
+	if !ok {
+		return false
+	}
+	rest, ok = strings.CutSuffix(rest, parts[len(parts)-1])
+	if !ok {
+		return false
+	}
+	for _, part := range parts[1 : len(parts)-1] {
+		if _, rest, ok = strings.Cut(rest, part); !ok {
+			return false
+		}
+	}
+	return true
 }

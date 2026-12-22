@@ -43,7 +43,7 @@ func oamTestBatch(t *testing.T, key string) []byte {
 func registerRecorder(t *testing.T, s *Session, key string) *[]string {
 	t.Helper()
 	var got []string
-	s.RegisterSubscriber(1, mustKE(t, key), func(ps PushSample) { got = append(got, string(ps.Payload)) })
+	s.RegisterSubscriber(1, mustKE(t, key), func(ps PushSample) { got = append(got, string(ps.Payload)) }, LocalityAny)
 	return &got
 }
 

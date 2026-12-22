@@ -75,30 +75,6 @@ type Session struct {
 	// can drive multiple parallel handshakes against different peers
 	// without one runtime's Active state blocking the next handshake.
 	multiRuntime bool
-
-	// unmatchedQueryFn is invoked for an inbound REQUEST that no local
-	// queryable handles (no intersection, or an unsupported key). The
-	// public layer replies with RESPONSE_FINAL so the remote querier
-	// completes instead of waiting for its timeout.
-	unmatchedQueryMu sync.RWMutex
-	unmatchedQueryFn func(requestID uint32)
-}
-
-// SetUnmatchedQueryHandler registers the callback used to finalise inbound
-// queries that reach no queryable.
-func (s *Session) SetUnmatchedQueryHandler(fn func(requestID uint32)) {
-	s.unmatchedQueryMu.Lock()
-	s.unmatchedQueryFn = fn
-	s.unmatchedQueryMu.Unlock()
-}
-
-func (s *Session) finaliseUnmatchedQuery(requestID uint32) {
-	s.unmatchedQueryMu.RLock()
-	fn := s.unmatchedQueryFn
-	s.unmatchedQueryMu.RUnlock()
-	if fn != nil {
-		fn(requestID)
-	}
 }
 
 // Option configures a Session at construction time.
@@ -144,12 +120,18 @@ func (s *Session) RegisterRuntime(peerZID []byte, rt *Runtime) {
 // UnregisterRuntime removes the entry for peerZID if rt matches. The
 // matched-rt check protects against unregistering a freshly-installed
 // successor when an old Runtime's teardown observer fires after the
-// replacement has already been registered.
+// replacement has already been registered. Gets that wait for the peer stop
+// waiting for it.
 func (s *Session) UnregisterRuntime(peerZID []byte, rt *Runtime) {
 	s.runtimesMu.Lock()
-	defer s.runtimesMu.Unlock()
-	if cur, ok := s.runtimes[string(peerZID)]; ok && (rt == nil || cur == rt) {
+	cur, ok := s.runtimes[string(peerZID)]
+	removed := ok && (rt == nil || cur == rt)
+	if removed {
 		delete(s.runtimes, string(peerZID))
+	}
+	s.runtimesMu.Unlock()
+	if removed {
+		s.responderGone(string(peerZID))
 	}
 }
 

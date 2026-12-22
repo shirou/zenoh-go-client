@@ -45,7 +45,7 @@ var knownSchemes = map[Scheme]bool{
 type Locator struct {
 	Scheme   Scheme
 	Address  string            // host:port, /path/socket, device-name, ...
-	Metadata map[string]string // ?k=v;k=v (optional, parsed but not interpreted in MVP)
+	Metadata map[string]string // ?k=v;k=v (optional, parsed but not interpreted)
 }
 
 // Parse parses a locator string.

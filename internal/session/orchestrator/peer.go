@@ -67,9 +67,9 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 }
 
 // splitMulticastEndpoints partitions Endpoints into UDP (multicast peer
-// transports) and everything else (TCP today, TLS/QUIC eventually). A
-// parse failure is surfaced as an error so the caller can fail Start
-// instead of letting the bad endpoint loop forever in runOutboundLoop.
+// transports) and everything else (unicast). A parse failure is surfaced
+// as an error so the caller can fail Start instead of letting the bad
+// endpoint loop forever in runOutboundLoop.
 func splitMulticastEndpoints(eps []string) (udp, other []string, err error) {
 	for _, ep := range eps {
 		loc, perr := locator.Parse(ep)

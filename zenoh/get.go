@@ -44,8 +44,7 @@ func effectiveQueryTimeout(t time.Duration) time.Duration {
 	}
 }
 
-// QueryTarget selects which matching queryables receive a Get. Wire values
-// match the spec (query.adoc §QueryTarget Extension).
+// QueryTarget selects which matching queryables receive a Get.
 type QueryTarget uint8
 
 const (
@@ -98,32 +97,20 @@ func (r Reply) TimestampStack() (TimestampStack, bool) { return timestampStackFr
 type GetOptions struct {
 	// Consolidation is the client-side reply consolidation mode.
 	// HasConsolidation=false falls back to ConsolidationAuto (= Latest):
-	// same-key replies are deduped and only the newest-timestamped one
-	// per key is delivered. Set HasConsolidation=true +
-	// ConsolidationNone to stream every reply in arrival order instead.
-	//
-	// Behaviour note: earlier pre-release builds of this library
-	// defaulted to streaming. Callers relying on that behaviour must now
-	// set HasConsolidation=true + ConsolidationNone explicitly.
+	// only the latest reply per key is delivered, see Session.Get. Set
+	// HasConsolidation=true + ConsolidationNone to stream every reply in
+	// arrival order instead.
 	Consolidation    ConsolidationMode
 	HasConsolidation bool
 	Parameters       string // optional query parameters string
 
-	// Target selects which matching queryables receive the query.
-	// HasTarget=false omits the QueryTarget extension and lets the router
-	// apply the spec default (BestMatching). Because the zero Target value
-	// is also BestMatching, callers who want that explicit must set
-	// HasTarget=true.
+	// Target selects which matching queryables receive the query; without
+	// HasTarget it is QueryTargetBestMatching.
 	Target    QueryTarget
 	HasTarget bool
 
-	// Budget caps the number of replies the querier will accept. The
-	// value is advertised on the wire so cooperating routers SHOULD stop
-	// forwarding further RESPONSE messages after the cap is reached; the
-	// client additionally enforces the cap locally, so the reply channel
-	// always closes after at most Budget items regardless of whether the
-	// router honoured the hint. Zero = unlimited (extension omitted).
-	// Spec calls for a non-zero u32.
+	// Budget caps the number of replies: the reply channel closes after at
+	// most Budget items. Zero = unlimited.
 	Budget uint32
 
 	// Timeout bounds how long the querier waits for replies. Zero = the
@@ -131,11 +118,6 @@ type GetOptions struct {
 	// a queryable that never finalises cannot leak the Get forever; pass
 	// a negative value for no querier-side limit. The router MAY still
 	// impose its own timeout.
-	//
-	// The local reply channel always closes after Timeout. The wire-level
-	// ext_timeout advertised on the REQUEST is set to Timeout + a small
-	// grace margin so a cooperating router's own timeout enforcement
-	// strictly follows our local cancel; see getTimeoutWireGrace.
 	Timeout time.Duration
 
 	// Buffer is the reply-channel capacity; 0 → default 16. Overflow drops
@@ -205,7 +187,8 @@ const (
 // ReplyKeyExprAny.
 const anyKeyParameter = "_anyke"
 
-// ConsolidationMode mirrors the zenoh-spec ConsolidationMode values.
+// ConsolidationMode says which replies on the same key a Get delivers; see
+// Session.Get.
 type ConsolidationMode uint8
 
 const (
@@ -215,37 +198,32 @@ const (
 	ConsolidationLatest    ConsolidationMode = 0x03
 )
 
-// Get sends a REQUEST addressed to keyExpr and returns a channel that
-// yields each Reply until RESPONSE_FINAL (at which point the channel
-// closes). Equivalent to GetWithContext(context.Background(), …).
+// Get queries keyExpr and returns a channel that yields each Reply and
+// closes after the last one. Equivalent to
+// GetWithContext(context.Background(), …).
 //
 // The query reaches matching queryables of this session too, unless
 // opts.AllowedDestination says otherwise. In peer mode the channel closes
-// when every connected peer has answered.
+// when every peer that was asked over a link of its own has answered; it does
+// not wait for peers known only from a multicast group.
 //
-// Client-side consolidation is applied in the translator according to
-// opts.Consolidation:
+// opts.Consolidation selects the replies the channel yields:
 //
 //	None           — stream every reply in arrival order.
 //	Monotonic      — per key, drop replies whose timestamp is ≤ the
 //	                 newest one already emitted for that key.
-//	Latest / Auto  — buffer every reply and, on RESPONSE_FINAL, emit at
-//	                 most one per key (the one with the largest timestamp;
-//	                 ties broken by arrival order). Error replies are
-//	                 flushed first in arrival order, then data replies in
-//	                 first-arrival order.
-//
-// The consolidation mode is ALSO advertised on the REQUEST so the router
-// can short-circuit where possible; the client-side pass is a safety net
-// for multi-source deployments and for modes the router elides.
+//	Latest / Auto  — wait for the last reply, then emit at
+//	                 most one per key. A reply replaces the previous one
+//	                 on its key unless both have a timestamp and its own
+//	                 is not newer. Error replies are flushed first in
+//	                 arrival order, then data replies in first-arrival
+//	                 order.
 func (s *Session) Get(keyExpr KeyExpr, opts *GetOptions) (<-chan Reply, error) {
 	return s.GetWithContext(context.Background(), keyExpr, opts)
 }
 
 // GetWithContext is Get with a caller-supplied context. Cancelling ctx
-// closes the reply channel on the next reply boundary. opts.Timeout is
-// additionally enforced locally as a deadline — a laggy router cannot leak
-// the Get forever.
+// ends the Get and closes the reply channel. opts.Timeout applies as well.
 func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *GetOptions) (<-chan Reply, error) {
 	if s.closed.Load() {
 		return nil, ErrSessionClosed
@@ -354,6 +332,9 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 // Get's effective timeout (0 for none).
 func (s *Session) buildRequest(keyExpr KeyExpr, o *GetOptions) (*wire.Request, time.Duration, error) {
 	body := &wire.QueryBody{Parameters: o.Parameters}
+	// A router may consolidate on the way when the request asks for it.
+	// runReplyTranslator does so again, for replies from several sources and
+	// for modes the router leaves alone.
 	if o.HasConsolidation {
 		cm := wire.ConsolidationMode(o.Consolidation)
 		body.Consolidation = &cm

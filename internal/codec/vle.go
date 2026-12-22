@@ -50,7 +50,7 @@ func (w *Writer) EncodeZ16(v uint16) { w.EncodeZ64(uint64(v)) }
 // EncodeZ8 writes v as a VLE integer at most 2 bytes long.
 func (w *Writer) EncodeZ8(v uint8) { w.EncodeZ64(uint64(v)) }
 
-// decodeVLE reads a VLE integer bounded to maxBytes. Returns (value, bytesConsumed, error).
+// decodeVLE reads a VLE integer bounded to maxBytes.
 func decodeVLE(r *Reader, maxBytes int) (uint64, error) {
 	var value uint64
 	var shift uint

@@ -8,9 +8,7 @@ import (
 )
 
 // Query is one inbound query delivered to a Queryable's handler.
-// Reply / ReplyDel / ReplyErr emit response messages addressed to the
-// querier. RESPONSE_FINAL is sent automatically when the handler returns;
-// the handler MUST NOT call it itself.
+// Reply, ReplyDel and ReplyErr answer the querier until the handler returns.
 type Query struct {
 	session *Session
 	raw     session.QueryReceived
@@ -92,10 +90,9 @@ type QueryReplyOptions struct {
 	HasSourceInfo bool
 }
 
-// Reply sends a successful RESPONSE carrying a PUT sub-message.
+// Reply answers the query with a sample of kind Put.
 //
-// A single query may receive multiple Reply / ReplyDel calls; the
-// terminating RESPONSE_FINAL is emitted when the handler returns.
+// A single query may receive multiple Reply / ReplyDel calls.
 //
 // keyExpr must intersect the query's key expression, or Reply returns
 // ErrReplyKeyMismatch, unless the querier accepts any key (see
@@ -122,7 +119,7 @@ func (q *Query) Reply(keyExpr KeyExpr, payload ZBytes, opts *QueryReplyOptions) 
 	return q.sendResponse(keyExpr, &wire.ReplyBody{Inner: put}, opts.IsExpress)
 }
 
-// ReplyDel sends a successful RESPONSE carrying a DEL sub-message.
+// ReplyDel answers the query with a sample of kind Delete.
 func (q *Query) ReplyDel(keyExpr KeyExpr, opts *QueryReplyOptions) error {
 	if err := q.checkReplyKey(keyExpr); err != nil {
 		return err
@@ -152,7 +149,7 @@ func (q *Query) checkReplyKey(keyExpr KeyExpr) error {
 	return nil
 }
 
-// ReplyErr sends an error RESPONSE with the given payload.
+// ReplyErr answers the query with an error that carries payload.
 func (q *Query) ReplyErr(payload ZBytes, encoding *Encoding) error {
 	var enc *wire.Encoding
 	if encoding != nil {

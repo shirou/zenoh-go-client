@@ -13,9 +13,8 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// What is a bitmap of node roles to scout for. Bit positions correspond to
-// WhatAmI values (bit0=Router, bit1=Peer, bit2=Client) so a single bit shift
-// converts between the two.
+// What is a set of node roles to scout for. The bit of a role is
+// 1 << WhatAmI.
 type What uint8
 
 // What flag constants. Combine with bitwise-OR.
@@ -45,8 +44,8 @@ func (h Hello) WhatAmI() WhatAmI { return h.whatAmI }
 func (h Hello) ZId() Id { return h.zid }
 
 // Locators returns a copy of the locators advertised by the responder.
-// When the HELLO carried no explicit locator list, a single synthesized
-// "udp/<src>" entry based on the datagram source address is returned.
+// If it advertised none, the result is a single "udp/<src>" entry with the
+// address its answer came from.
 func (h Hello) Locators() []string { return slices.Clone(h.locators) }
 
 // String returns a human-readable representation, matching zenoh-go's format.
@@ -63,7 +62,7 @@ type ScoutOptions struct {
 	What What
 }
 
-// Scout broadcasts SCOUT messages and delivers each HELLO reply via handler.
+// Scout asks for nodes on the network and delivers each answer via handler.
 //
 // When handler's Attach returns a non-nil channel handle (FifoChannel /
 // RingChannel), Scout runs in the background and returns the channel

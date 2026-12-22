@@ -109,14 +109,8 @@ func (e Encoding) SetSchema(schema string) Encoding { return e.WithSchema(schema
 const schemaSep = ";"
 
 // Predefined encodings. IDs mirror zenoh-rust
-// (`zenoh/src/api/encoding.rs`) so the wire representation is identical.
-// Adding a new constant here requires adding the same id to
-// encodingIDToPrefix (the prefix→id map is derived from it at init).
-//
-// Treat these values as read-only. Go does not allow composite literals
-// as const, so they must be declared as `var`, but reassigning one (e.g.
-// `EncodingTextPlain = Encoding{id: 999}`) silently corrupts every
-// subsequent default — don't do that.
+// (`zenoh/src/api/encoding.rs`). They are variables only because Go has no
+// constants of struct type; do not assign to them.
 var (
 	// 0–2: zenoh-native
 	EncodingZenohBytes      = Encoding{id: 0}
@@ -185,7 +179,8 @@ var (
 )
 
 // encodingIDToPrefix is the single source of truth for id↔name mapping.
-// Mirror zenoh-rust's `Encoding::ID_TO_STR`. The reverse map
+// Mirror zenoh-rust's `Encoding::ID_TO_STR`. Every predefined Encoding
+// needs its id here. The reverse map
 // encodingPrefixToID below is derived at package init.
 var encodingIDToPrefix = map[uint32]string{
 	0:  "zenoh/bytes",

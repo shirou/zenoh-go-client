@@ -23,10 +23,9 @@ func (s *Session) Liveliness() *Liveliness { return &Liveliness{session: s} }
 // attachment, etc.); empty today, matching zenoh-go.
 type LivelinessTokenOptions struct{}
 
-// LivelinessToken is a router-advertised "I exist" marker for a key
-// expression. While the token lives, peers that declare a liveliness
-// subscriber / run a liveliness get on an intersecting key see it. Drop
-// emits U_TOKEN so the router can tell peers the token is gone.
+// LivelinessToken is an "I exist" marker for a key expression. Liveliness
+// subscribers and liveliness gets on an intersecting key see it until it is
+// dropped or its session ends.
 type LivelinessToken struct {
 	session *Session
 	keyExpr KeyExpr
@@ -34,10 +33,8 @@ type LivelinessToken struct {
 	dropped atomic.Bool
 }
 
-// DeclareToken registers a liveliness token on keyExpr and emits D_TOKEN to
-// the router. Always call Drop when done so peers are notified. The token
-// is tracked at the session level so it is automatically re-declared on
-// reconnect.
+// DeclareToken declares a liveliness token on keyExpr. Always call Drop when
+// done. The session declares the token again after a reconnect.
 func (l *Liveliness) DeclareToken(keyExpr KeyExpr, opts *LivelinessTokenOptions) (*LivelinessToken, error) {
 	_ = opts // no fields yet; reserved for future use
 	s := l.session
@@ -58,8 +55,7 @@ func (l *Liveliness) DeclareToken(keyExpr KeyExpr, opts *LivelinessTokenOptions)
 // KeyExpr returns the token's bound key expression.
 func (t *LivelinessToken) KeyExpr() KeyExpr { return t.keyExpr }
 
-// Drop emits U_TOKEN and marks the handle unusable. Safe to call multiple
-// times; subsequent calls are no-ops.
+// Drop undeclares the token. Safe to call multiple times.
 func (t *LivelinessToken) Drop() {
 	if !t.dropped.CompareAndSwap(false, true) {
 		return
@@ -75,14 +71,14 @@ func (t *LivelinessToken) Drop() {
 
 // LivelinessSubscriberOptions controls DeclareSubscriber.
 type LivelinessSubscriberOptions struct {
-	// History asks the router to deliver every currently-alive matching
-	// token at declare time (Mode=CurrentFuture). Without it the
-	// subscriber starts from the Future only.
+	// History also delivers the matching tokens that already exist, possibly
+	// after the first changes. Without it the subscriber sees only changes.
 	History bool
 }
 
-// LivelinessSubscriber receives a Sample for every D_TOKEN (as Put) and
-// U_TOKEN (as Delete) on a matching key expression. Always call Drop.
+// LivelinessSubscriber receives a Sample of kind Put for every matching token
+// that appears and one of kind Delete when it is gone. A client gets no Delete
+// for a token that went away while its link was down. Always call Drop.
 type LivelinessSubscriber struct {
 	session    *Session
 	keyExpr    KeyExpr
@@ -93,10 +89,8 @@ type LivelinessSubscriber struct {
 	dropped    atomic.Bool
 }
 
-// DeclareSubscriber registers a liveliness subscriber on keyExpr and
-// emits an INTEREST so the router starts delivering matching D_TOKEN /
-// U_TOKEN messages. With opts.History=true the router also replays
-// currently-alive tokens.
+// DeclareSubscriber declares a liveliness subscriber on keyExpr, which
+// receives the changes of matching tokens.
 func (l *Liveliness) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample], opts *LivelinessSubscriberOptions) (*LivelinessSubscriber, error) {
 	s := l.session
 	if s.closed.Load() {
@@ -139,8 +133,7 @@ func (l *LivelinessSubscriber) KeyExpr() KeyExpr { return l.keyExpr }
 // <-chan Sample for FifoChannel/RingChannel, nil for Closure).
 func (l *LivelinessSubscriber) Handler() any { return l.handle }
 
-// Drop emits INTEREST Final for the subscriber's interest_id and releases
-// the dispatcher. Safe to call multiple times.
+// Drop undeclares the subscriber. Safe to call multiple times.
 func (l *LivelinessSubscriber) Drop() {
 	if !l.dropped.CompareAndSwap(false, true) {
 		return
@@ -184,14 +177,14 @@ type LivelinessGetOptions struct {
 
 // Get queries currently-alive liveliness tokens matching keyExpr. Returns
 // a channel that yields one Reply per matching token, then closes when
-// the router, or every connected peer in peer mode, has sent all its
-// tokens (or on timeout / session close).
+// the router, or in peer mode every peer that was asked over a link of its
+// own, has sent all its tokens (or on timeout / session close).
 func (l *Liveliness) Get(keyExpr KeyExpr, opts *LivelinessGetOptions) (<-chan Reply, error) {
 	return l.GetWithContext(context.Background(), keyExpr, opts)
 }
 
 // GetWithContext is Get with a caller-supplied context. Cancelling ctx
-// closes the reply channel on the next reply boundary.
+// ends the Get and closes the reply channel.
 func (l *Liveliness) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *LivelinessGetOptions) (<-chan Reply, error) {
 	s := l.session
 	if s.closed.Load() {

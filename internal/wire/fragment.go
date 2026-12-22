@@ -14,7 +14,7 @@ import (
 //
 //	header
 //	seq_num z64
-//	[extensions]  — First/Drop require Patch ≥ 1 (not used in MVP)
+//	[extensions]  — First/Drop require Patch ≥ 1 (not implemented)
 //	{raw fragment bytes}
 type Fragment struct {
 	Reliable   bool

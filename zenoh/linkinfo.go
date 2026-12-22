@@ -25,33 +25,32 @@ type LinkInfo struct {
 	// (e.g. "tcp/192.0.2.9:7447").
 	RemoteLocator string
 
-	// PeerZID is the remote node's ZenohID as exchanged during INIT/OPEN.
+	// PeerZID is the remote node's ZenohID.
 	PeerZID Id
 
 	// PeerWhatAmI is the role advertised by the peer (Router / Peer / Client).
 	PeerWhatAmI WhatAmI
 
-	// NegotiatedBatchSize is the maximum framed batch size both sides agreed
-	// on during INIT (lower of the two proposals).
+	// NegotiatedBatchSize is the largest batch, in bytes, that both sides
+	// accept.
 	NegotiatedBatchSize uint16
 
-	// NegotiatedResolution is the raw Resolution byte negotiated during INIT,
-	// carrying the FrameSN and RequestID VLE byte-budget codes. Callers that
-	// need the decoded field widths should go through an internal/wire helper
-	// when that becomes necessary.
+	// NegotiatedResolution holds the agreed widths of frame sequence numbers
+	// (bits 0-1) and request ids (bits 2-3). The codes 0 to 3 stand for 7,
+	// 14, 28 and 63 bits.
 	NegotiatedResolution uint8
 
-	// LocalLeaseMillis is the lease we announced; we must KEEPALIVE within
-	// this window or the peer may tear the link down.
+	// LocalLeaseMillis is the lease this session announced: the remote node
+	// may close the link after hearing nothing for that long.
 	LocalLeaseMillis uint64
 
-	// PeerLeaseMillis is the lease the peer announced; if the peer stays
-	// silent past this window we tear the link down.
+	// PeerLeaseMillis is the lease the remote node announced: the session
+	// closes the link after hearing nothing for that long.
 	PeerLeaseMillis uint64
 
-	// QoSEnabled reports whether 16-lane QoS was negotiated. False means
-	// every message travels on the Data lanes, one reliable and one
-	// best-effort; a PUSH still carries its own priority to the subscriber.
+	// QoSEnabled reports whether each priority has its own lane on the link.
+	// Without that no priority overtakes another, but subscribers still see
+	// the priority of each sample.
 	QoSEnabled bool
 
 	// CompressionEnabled reports whether LZ4 batch compression was

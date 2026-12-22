@@ -3,6 +3,7 @@ package zenoh
 import (
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -203,6 +204,67 @@ func TestSessionLocalTrafficNeedsNoLink(t *testing.T) {
 		t.Errorf("error reply = %q, %v", msg, ok)
 	}
 	expectRepliesClosed(t, replies)
+}
+
+// A query ends even when its handler panics, and the next one is handled.
+func TestQueryHandlerPanicIsAnErrorReply(t *testing.T) {
+	s := openLonePeer(t)
+	declareQueryable(t, s, "demo/panic", nil, func(q *Query) { panic("boom") })
+	for range 2 {
+		replies, err := s.Get(mustKeyExpr(t, "demo/panic"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := receive(t, replies, "reply").Err(); !ok {
+			t.Error("the reply is not an error")
+		}
+		expectRepliesClosed(t, replies)
+	}
+}
+
+// A query that finds the queue full ends at once, without a reply, instead of
+// leaving the querier to its timeout.
+func TestQueryableDropsQueriesWhenFull(t *testing.T) {
+	s := openLonePeer(t)
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	declareQueryable(t, s, "demo/full", nil, func(q *Query) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		_ = q.Reply(q.KeyExpr(), NewZBytesFromString("answer"), nil)
+	})
+	get := func() <-chan Reply {
+		replies, err := s.Get(mustKeyExpr(t, "demo/full"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return replies
+	}
+	accepted := []<-chan Reply{get()}
+	receive(t, started, "first query")
+	for range 32 {
+		accepted = append(accepted, get())
+	}
+	// In a goroutine, because Get itself hangs if a full queue blocks.
+	overflow, ke := make(chan (<-chan Reply), 1), mustKeyExpr(t, "demo/full")
+	go func() {
+		replies, err := s.Get(ke, nil)
+		if err != nil {
+			t.Error(err)
+		}
+		overflow <- replies
+	}()
+	expectRepliesClosed(t, receive(t, overflow, "Get beyond the queue"))
+	unblock()
+	for i, replies := range accepted {
+		if got := collect(t, replies); !slices.Equal(got, []string{"answer"}) {
+			t.Errorf("query %d got %q", i, got)
+		}
+	}
 }
 
 func TestReplyKeyMustMatchTheQuery(t *testing.T) {

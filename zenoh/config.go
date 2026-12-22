@@ -15,9 +15,7 @@ import (
 // corresponding Rust `DEFAULT_CONFIG.json5` key paths so that values can be
 // populated programmatically or via NewConfigFromString / InsertJSON5.
 type Config struct {
-	// Mode selects the session role. Zero value (ModeClient) preserves
-	// pre-peer-mode behaviour. ModePeer enables incoming Listener
-	// acceptance and outbound peer discovery via Scout.
+	// Mode selects the session role; the zero value is ModeClient.
 	Mode SessionMode
 
 	// Endpoints is the ordered list of locator strings (e.g.
@@ -35,16 +33,13 @@ type Config struct {
 	// one.
 	OneOfEndpoints []EndpointGroup
 
-	// ListenEndpoints, set in peer/router mode, is the ordered list of
-	// locator strings the session binds for incoming connections (e.g.
-	// "tcp/0.0.0.0:7447"). Ignored in client mode.
+	// ListenEndpoints lists the locators on which a peer accepts
+	// connections (e.g. "tcp/0.0.0.0:7447"). Ignored in client mode.
 	ListenEndpoints []string
 
 	// ZID is the local ZenohID, written as zenoh-rust prints it: a
 	// non-zero hexadecimal number of at most 128 bits, most significant first
-	// (see NewIdFromHex). Earlier versions of this client took the hex as
-	// raw wire bytes, so the same string now gives the reversed bytes.
-	// Empty means "generate a random ID at Open time".
+	// (see NewIdFromHex). Empty means "generate a random ID at Open time".
 	ZID string
 
 	// ReconnectInitial / ReconnectMax / ReconnectFactor control the
@@ -54,15 +49,14 @@ type Config struct {
 	ReconnectMax     time.Duration
 	ReconnectFactor  float64
 
-	// Scouting governs SCOUT/HELLO discovery via Scout. The zero value
+	// Scouting governs the discovery of nodes. The zero value
 	// selects multicast-enabled scouting on 224.0.0.224:7446 with a 3s
 	// timeout, matching zenoh-rust defaults.
 	Scouting ScoutingConfig
 
-	// AutoconnectMask is the role bitmap consulted in peer mode when
-	// Scouting receives a HELLO: discovered peers whose WhatAmI matches
-	// the mask are auto-dialled. Zero value falls back to WhatDefault
-	// (router|peer) at session open time.
+	// AutoconnectMask selects the roles of the discovered nodes that a peer
+	// connects to. Zero means WhatDefault (routers and peers); to connect to
+	// none, set Scouting.MulticastMode to MulticastOff.
 	AutoconnectMask What
 
 	// TLS configures tls/ endpoints, both dialed and listened on.
@@ -76,19 +70,16 @@ type Config struct {
 	// when the other side enables it too; zenohd leaves it off by default.
 	Compression bool
 
-	// MulticastQoS makes the multicast transport carry per-priority lanes:
-	// JOIN advertises an SN for every priority and each FRAME names its
-	// priority (transport/multicast/qos/enabled). Off by default, as in
-	// zenoh-rust, whose multicast transport ignores a JOIN with QoS unless
-	// it enables QoS too. Enable it on every node of the group or none: a
-	// zenoh-rust peer that enables it panics on the first FRAME from a
-	// peer that does not (it indexes a per-priority table it built with
-	// one entry).
+	// MulticastQoS makes the multicast transport keep a separate lane for
+	// each priority (transport/multicast/qos/enabled). Off by default, as
+	// in zenoh-rust. Enable it on every node of the group or none: a
+	// zenoh-rust peer that does not enable it ignores the nodes that do,
+	// and one that does panics on messages from the nodes that do not.
 	MulticastQoS bool
 
 	// DisableKeyAliases makes Publishers and Queriers send their key in
-	// full on every message instead of declaring it once with D_KEYEXPR
-	// and naming it by a short id. For a peer or tool that mishandles
+	// full on every message instead of declaring it once and naming it by
+	// a short id. For a peer or tool that mishandles
 	// aliases; zenoh-rust has no such setting.
 	DisableKeyAliases bool
 
@@ -112,8 +103,7 @@ type Config struct {
 // first. See Config.OneOfEndpoints.
 type EndpointGroup []string
 
-// SessionMode selects the local role advertised in INIT/OPEN handshakes
-// and JOIN messages.
+// SessionMode is the role a session takes.
 type SessionMode uint8
 
 const (
@@ -123,9 +113,7 @@ const (
 	// ModePeer accepts incoming connections, dials configured endpoints,
 	// and (when scouting is enabled) auto-connects to discovered peers.
 	ModePeer
-	// ModeRouter is reserved; the parser accepts the value but the
-	// runtime currently rejects it because routing logic is not
-	// implemented.
+	// ModeRouter is not implemented: Open fails with it.
 	ModeRouter
 )
 
@@ -143,8 +131,7 @@ func (m SessionMode) String() string {
 	}
 }
 
-// AsWhatAmI converts the local SessionMode to the WhatAmI value used in
-// INIT/OPEN/JOIN handshakes.
+// AsWhatAmI returns the WhatAmI that other nodes see for a session of mode m.
 func (m SessionMode) AsWhatAmI() WhatAmI {
 	switch m {
 	case ModePeer:
@@ -163,7 +150,9 @@ type MulticastMode uint8
 const (
 	// MulticastAuto sends to MulticastAddress (or the default group when empty).
 	MulticastAuto MulticastMode = iota
-	// MulticastOff suppresses multicast; only UnicastAddresses are used.
+	// MulticastOff does not scout MulticastAddress: Scout asks only the udp/
+	// locators of Config.Endpoints, and a peer does not look for nodes to
+	// connect to. A peer still joins the groups in Config.Endpoints.
 	MulticastOff
 )
 
@@ -180,7 +169,8 @@ type ScoutingConfig struct {
 	MulticastAddress string
 
 	// MulticastInterface names the outgoing network interface (e.g. "eth0")
-	// for multicast SCOUT and group membership. Empty = OS default.
+	// for scouting. Empty = OS default, which a peer always uses for the
+	// udp/ groups in Config.Endpoints.
 	MulticastInterface string
 
 	// MulticastTTL sets the multicast hop limit. 0 = OS default (typically
@@ -188,9 +178,9 @@ type ScoutingConfig struct {
 	MulticastTTL int
 
 	// MulticastListen, when true, opens an additional socket bound to the
-	// multicast group + port so periodic HELLO advertisements from other
-	// peers are observed. Unicast replies to our own SCOUT are received
-	// regardless of this flag.
+	// multicast group, which also hears the nodes that announce themselves
+	// periodically. Answers to the session's own scouting arrive without
+	// it.
 	MulticastListen bool
 
 	// Timeout is the overall Scout duration. 0 = default (3s).

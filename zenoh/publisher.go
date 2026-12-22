@@ -10,14 +10,10 @@ import (
 // Publisher is a handle bound to a specific key expression that can emit
 // repeated Put / Delete samples without re-supplying the key.
 //
-// On declaration a Publisher sends an INTEREST[Mode=CurrentFuture,
-// Filter=KEYEXPRS+SUBSCRIBERS, restricted=keyExpr] so the router starts
-// tracking matching subscribers. The count drives
-// DeclareMatchingListener notifications; Drop emits INTEREST[Final] to
-// release it.
-//
-// The publisher also declares its key with D_KEYEXPR, so samples name it
-// by a short id on the links that have the declaration.
+// A Publisher also knows whether subscribers match its key; see
+// GetMatchingStatus and DeclareMatchingListener. Its samples name the key by
+// a short id where possible, which makes them smaller than those of
+// Session.Put. Always call Drop when done.
 type Publisher struct {
 	session    *Session
 	keyExpr    KeyExpr
@@ -85,15 +81,15 @@ func (p *Publisher) Delete(perCallOpts *PublisherOptions) error {
 	return p.session.Delete(p.keyExpr, p.mergeOptions(perCallOpts, alias))
 }
 
-// Drop marks the publisher unusable and tears down its INTEREST. Safe to
-// call multiple times. During reconnect the INTEREST Final send is a
-// no-op (ErrSessionNotReady) — the router drops the old link's interest
-// when the link closes, so callers see no difference.
+// Drop undeclares the publisher and ends its matching listeners. Safe to
+// call multiple times.
 func (p *Publisher) Drop() {
 	if !p.dropped.CompareAndSwap(false, true) {
 		return
 	}
 	p.session.inner.UnregisterMatching(p.interestID)
+	// This fails while the link is down, when the other side has already
+	// forgotten the interest.
 	_ = p.session.inner.SendInterestFinal(p.interestID)
 	p.alias.close(p.session)
 }

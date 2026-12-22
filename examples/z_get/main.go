@@ -1,4 +1,4 @@
-// z_get issues one Get on --key and prints every Reply until RESPONSE_FINAL.
+// z_get issues one Get on --key and prints every Reply.
 package main
 
 import (

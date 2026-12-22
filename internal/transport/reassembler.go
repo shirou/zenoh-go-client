@@ -106,8 +106,7 @@ func (r *Reassembler) Push(lane LaneKey, seqNum uint64, more bool, body []byte) 
 	return out, nil
 }
 
-// Clear forgets any in-flight reassembly on the given lane. Called on
-// reconnect or CLOSE so stale partial messages don't re-appear.
+// Clear forgets any in-flight reassembly on the given lane.
 func (r *Reassembler) Clear(lane LaneKey) {
 	if st, ok := r.lanes[lane]; ok {
 		r.clear(st)

@@ -448,7 +448,7 @@ func paramsOf(q *wire.QueryBody) string {
 
 // sendFrame wraps a pre-encoded NetworkMessage in a FRAME + stream batch
 // and writes it. SeqNum starts at 0 for simplicity (the client's reader
-// doesn't verify monotonicity in MVP).
+// doesn't verify monotonicity).
 func (m *mockRouter) sendFrame(conn net.Conn, networkMsg []byte) error {
 	w := codec.NewWriter(len(networkMsg) + 8)
 	w.EncodeHeader(codec.Header{

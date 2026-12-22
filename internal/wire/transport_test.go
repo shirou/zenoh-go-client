@@ -91,57 +91,6 @@ func TestInitAckCookie(t *testing.T) {
 	}
 }
 
-func TestOpenRoundtrip(t *testing.T) {
-	orig := &Open{
-		Ack:       false,
-		Lease:     10000, // 10s in ms
-		InitialSN: 0xDEADBEEF,
-		Cookie:    []byte{0x11, 0x22, 0x33},
-	}
-	w := codec.NewWriter(32)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeOpen(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Lease != orig.Lease || got.InitialSN != orig.InitialSN {
-		t.Errorf("Open mismatch: got %+v", got)
-	}
-	if !bytes.Equal(got.Cookie, orig.Cookie) {
-		t.Errorf("cookie mismatch")
-	}
-}
-
-func TestCloseRoundtrip(t *testing.T) {
-	orig := &Close{Session: true, Reason: 0x07}
-	w := codec.NewWriter(8)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeClose(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Reason != 0x07 {
-		t.Errorf("reason = %#x", got.Reason)
-	}
-	if !got.Session {
-		t.Error("S flag lost")
-	}
-}
-
 func TestKeepAliveRoundtrip(t *testing.T) {
 	w := codec.NewWriter(4)
 	if err := (&KeepAlive{}).EncodeTo(w); err != nil {
@@ -154,60 +103,6 @@ func TestKeepAliveRoundtrip(t *testing.T) {
 	h, _ := r.DecodeHeader()
 	if _, err := DecodeKeepAlive(r, h); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFrameRoundtrip(t *testing.T) {
-	payload := []byte{0xDE, 0xAD, 0xBE, 0xEF}
-	orig := &Frame{
-		Reliable: true,
-		SeqNum:   12345,
-		Body:     payload,
-	}
-	w := codec.NewWriter(16)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeFrame(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.SeqNum != 12345 || !got.Reliable {
-		t.Errorf("Frame mismatch: %+v", got)
-	}
-	// DecodeFrame leaves the body in the reader for the caller to iterate.
-	if !bytes.Equal(r.Bytes(), payload) {
-		t.Errorf("body mismatch")
-	}
-}
-
-func TestFragmentRoundtrip(t *testing.T) {
-	orig := &Fragment{
-		Reliable: true,
-		More:     true,
-		SeqNum:   999,
-		Body:     []byte("partial-message-chunk"),
-	}
-	w := codec.NewWriter(32)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, _ := r.DecodeHeader()
-	got, err := DecodeFragment(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.More || got.SeqNum != 999 {
-		t.Errorf("Fragment flags/seq wrong: %+v", got)
-	}
-	if !bytes.Equal(got.Body, orig.Body) {
-		t.Errorf("body mismatch")
 	}
 }
 
@@ -354,38 +249,53 @@ func TestFrameFlagVariants(t *testing.T) {
 	}
 }
 
-// TestFrameNoExtensions covers the Z=0 branch: no QoS extension attached,
-// so the header must decode with Z=false and the extension slice must be
-// empty after roundtrip.
-func TestFrameNoExtensions(t *testing.T) {
-	for _, reliable := range []bool{false, true} {
-		orig := &Frame{
-			Reliable: reliable,
-			SeqNum:   42,
-			Body:     []byte{0x00, 0x01, 0x02},
+// TestCookieLengthLimit checks that an INIT or OPEN cookie has a z16
+// length: one byte past 0xFFFF must be refused on both sides. Below
+// that a z32 prefix writes the same bytes, so the round-trip property
+// cannot tell them apart.
+func TestCookieLengthLimit(t *testing.T) {
+	zid := ZenohID{Bytes: []byte{1}}
+	long := make([]byte, 0x10000)
+	for _, m := range []codec.Encoder{
+		&Init{Ack: true, Version: ProtoVersion, ZID: zid, WhatAmI: WhatAmIRouter, Cookie: long},
+		&Open{Ack: false, Cookie: long},
+	} {
+		if err := m.EncodeTo(codec.NewWriter(64)); err == nil {
+			t.Errorf("%T with a %d-byte cookie encoded, want an error", m, len(long))
 		}
-		w := codec.NewWriter(8)
-		if err := orig.EncodeTo(w); err != nil {
-			t.Fatal(err)
-		}
-		if got := codec.UnpackHeader(w.Bytes()[0]); got.Z {
-			t.Errorf("R=%v: Z should be 0 when no extensions", reliable)
-		}
-		r := codec.NewReader(w.Bytes())
+	}
+
+	// INIT ACK and OPEN SYN with a 0x10000 cookie length, written by hand.
+	initAck := codec.NewWriter(64)
+	initAck.EncodeHeader(codec.Header{ID: IDTransportInit, F1: true})
+	initAck.AppendByte(ProtoVersion)
+	if err := EncodePackedZIDByte(initAck, zid.Len(), WhatAmIRouter); err != nil {
+		t.Fatal(err)
+	}
+	if err := EncodeZIDBytes(initAck, zid, zid.Len()); err != nil {
+		t.Fatal(err)
+	}
+	openSyn := codec.NewWriter(64)
+	openSyn.EncodeHeader(codec.Header{ID: IDTransportOpen})
+	openSyn.EncodeZ64(1) // lease
+	openSyn.EncodeZ64(0) // initial SN
+	for _, c := range []struct {
+		name   string
+		w      *codec.Writer
+		decode func(*codec.Reader, codec.Header) error
+	}{
+		{"INIT", initAck, func(r *codec.Reader, h codec.Header) error { _, err := DecodeInit(r, h); return err }},
+		{"OPEN", openSyn, func(r *codec.Reader, h codec.Header) error { _, err := DecodeOpen(r, h); return err }},
+	} {
+		c.w.EncodeZ32(uint32(len(long)))
+		c.w.AppendBytes(long)
+		r := codec.NewReader(c.w.Bytes())
 		h, err := r.DecodeHeader()
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := DecodeFrame(r, h)
-		if err != nil {
-			t.Fatalf("R=%v: decode: %v", reliable, err)
-		}
-		if got.Reliable != reliable || len(got.Extensions) != 0 {
-			t.Errorf("R=%v: got Reliable=%v extensions=%d, want %v/0",
-				reliable, got.Reliable, len(got.Extensions), reliable)
-		}
-		if !bytes.Equal(r.Bytes(), orig.Body) {
-			t.Errorf("R=%v: body mismatch", reliable)
+		if err := c.decode(r, h); err == nil {
+			t.Errorf("%s with a %d-byte cookie decoded, want an error", c.name, len(long))
 		}
 	}
 }

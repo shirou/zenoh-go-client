@@ -1,0 +1,8 @@
+go.ymotongpoo.com/pbt v1
+size 9
+# s (encoding string) = "application/cbor;"
+# prefix (OneOf(SampledFrom(53 values), StringOfN(SampledFrom(11 values), 0, 10))) = "application/cbor"
+# has schema (Bool()) = true
+# schema (StringOfN(SampledFrom(11 values), 0, 10)) = ""
+choices
+0 0 1 0

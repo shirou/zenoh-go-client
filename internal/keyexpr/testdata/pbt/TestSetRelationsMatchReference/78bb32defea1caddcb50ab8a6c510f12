@@ -1,0 +1,6 @@
+go.ymotongpoo.com/pbt v1
+size 42
+# a (Map(SliceOfN(Frequency(SampledFrom(2 values), Just("*"), Just("**")), 1, 4))) = keyexpr.KeyExpr{s:"*/**"}
+# b (Map(SliceOfN(Frequency(SampledFrom(2 values), Just("*"), Just("**")), 1, 4))) = keyexpr.KeyExpr{s:"**/a"}
+choices
+1 1 1 2 0 1 2 1 0 0 0

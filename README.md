@@ -226,7 +226,11 @@ Runnable variants live under [`examples/`](examples/):
   (`EncodingZenohBytes` / `EncodingTextPlain` / `EncodingApplicationJson` /
   `EncodingImagePng` / `EncodingVideoH264` / …)
 - `Encoding.String()` / `NewEncodingFromString()` round-trip through the
-  canonical `"<prefix>;<schema>"` form (e.g. `text/plain;utf-8`)
+  canonical `"<prefix>;<schema>"` form (e.g. `text/plain;utf-8`); an
+  unknown prefix becomes zenoh-rust's custom encoding (id 0xFFFF) and
+  keeps its string. Peers that predate the custom id, such as
+  zenoh-python 1.2.1, show it as `unknown(65535);<string>`;
+  `EncodingZenohBytes.WithSchema("<string>")` sends the older form
 
 ### Query / Queryable
 
@@ -409,6 +413,12 @@ trailing commas, unquoted identifier keys, hex integer literals. Keys the
 pure-Go client does not yet understand (e.g. most of `transport/*`, `routing/*`) are
 silently ignored so a config file aimed at `zenohd` can be reused verbatim;
 a wrong value type at a recognised key surfaces as an error.
+
+A `\xHH` or `\uHHHH` escape in a string is the character with that code
+point, as JSON5 defines it (`"\xe9"` is `é`). Earlier versions wrote a
+`\xHH` above `\x7F` as a single raw byte, so a string that spelled UTF-8
+bytes with them (`"\xc3\xa9"`) now reads as `Ã©`; write the character
+itself or `\u00e9` instead, which both versions read the same way.
 
 ### TLS
 

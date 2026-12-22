@@ -11,37 +11,6 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// AcceptConfig captures the locally-chosen parameters the responder is
-// prepared to accept during INIT/OPEN. The responder picks min(local,
-// proposed) for negotiable fields.
-type AcceptConfig struct {
-	ZID            wire.ZenohID
-	WhatAmI        wire.WhatAmI
-	BatchSize      uint16
-	LeaseMillis    uint64
-	Resolution     wire.Resolution
-	EnableQoS      bool
-	MaxMessageSize int
-	// EnableCompression accepts LZ4 batch compression when the initiator
-	// offers it.
-	EnableCompression bool
-	// UsrPwd, when non-nil, requires initiators to authenticate with a
-	// user and password from its Dictionary.
-	UsrPwd *UsrPwd
-}
-
-// DefaultAcceptConfig returns an AcceptConfig using the same project
-// defaults as DefaultConfig. Caller fills ZID and WhatAmI.
-func DefaultAcceptConfig() AcceptConfig {
-	return AcceptConfig{
-		BatchSize:      codec.MaxBatchSize,
-		LeaseMillis:    10_000,
-		Resolution:     wire.DefaultResolution,
-		EnableQoS:      true,
-		MaxMessageSize: 1 << 30,
-	}
-}
-
 // DoResponder runs the 4-message INIT/OPEN exchange as the
 // responder.
 //
@@ -60,21 +29,15 @@ func DefaultAcceptConfig() AcceptConfig {
 // ctx bounds the exchange the same way as in DoInitiator. Callers should
 // give it a deadline: otherwise a client that connects and stays silent
 // pins the accepting goroutine for as long as the connection stays open.
-func DoResponder(ctx context.Context, lnk link.Link, cfg AcceptConfig) (*Result, error) {
+func DoResponder(ctx context.Context, lnk link.Link, cfg Config) (*Result, error) {
 	return runHandshake(ctx, lnk, "handshake-responder", func() (*Result, error) {
 		return doHandshakeResponder(lnk, cfg)
 	})
 }
 
-func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*Result, error) {
-	if !cfg.ZID.IsValid() {
-		return nil, fmt.Errorf("handshake-responder: local ZID must be 1..16 bytes")
-	}
-	if cfg.BatchSize == 0 {
-		return nil, fmt.Errorf("handshake-responder: BatchSize must be > 0")
-	}
-	if cfg.LeaseMillis == 0 {
-		return nil, fmt.Errorf("handshake-responder: LeaseMillis must be > 0")
+func doHandshakeResponder(lnk link.Link, cfg Config) (*Result, error) {
+	if err := cfg.validate("handshake-responder"); err != nil {
+		return nil, err
 	}
 
 	// --- INIT SYN ---
@@ -129,9 +92,7 @@ func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*Result, error) {
 		Cookie:      cookie,
 	}
 	if qosAccepted {
-		initAck.Extensions = append(initAck.Extensions, codec.Extension{
-			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
-		})
+		initAck.Extensions = append(initAck.Extensions, qosExt())
 	}
 	if compression {
 		initAck.Extensions = append(initAck.Extensions, compressionExt())
@@ -177,9 +138,7 @@ func doHandshakeResponder(lnk link.Link, cfg AcceptConfig) (*Result, error) {
 		InitialSN:    myInitialSN,
 	}
 	if qosAccepted {
-		openAck.Extensions = append(openAck.Extensions, codec.Extension{
-			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
-		})
+		openAck.Extensions = append(openAck.Extensions, qosExt())
 	}
 	if cfg.UsrPwd != nil {
 		ext, err := verifyUsrPwd(cfg.UsrPwd, nonce, openSyn.Extensions)

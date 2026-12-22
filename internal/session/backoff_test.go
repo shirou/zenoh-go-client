@@ -25,13 +25,3 @@ func TestBackoffSequence(t *testing.T) {
 		}
 	}
 }
-
-func TestBackoffReset(t *testing.T) {
-	b := NewBackoff(ReconnectConfig{InitialMs: 50, MaxMs: 1000, IncreaseFactor: 2})
-	_ = b.Next()
-	_ = b.Next()
-	b.Reset()
-	if got := b.Next(); got != 50*time.Millisecond {
-		t.Errorf("post-reset = %v, want 50ms", got)
-	}
-}

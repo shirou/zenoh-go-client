@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -43,12 +42,8 @@ func oamTestBatch(t *testing.T, key string) []byte {
 
 func registerRecorder(t *testing.T, s *Session, key string) *[]string {
 	t.Helper()
-	ke, err := keyexpr.New(key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	var got []string
-	s.RegisterSubscriber(1, ke, func(ps PushSample) { got = append(got, string(ps.Payload)) })
+	s.RegisterSubscriber(1, mustKE(t, key), func(ps PushSample) { got = append(got, string(ps.Payload)) })
 	return &got
 }
 

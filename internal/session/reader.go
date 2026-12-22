@@ -202,20 +202,11 @@ func dispatchFrameMessages(cfg ReaderConfig, r *codec.Reader, prio uint8) error 
 // corruption rather than a frame boundary.
 func dispatchFrameBody(cfg ReaderConfig, body []byte, prio uint8) error {
 	r := codec.NewReader(body)
-	for r.Len() > 0 {
-		start := r.Len()
-		h, err := r.DecodeHeader()
-		if err != nil {
-			return fmt.Errorf("network header: %w", err)
-		}
-		before := r.Len()
-		if err := cfg.Dispatch(h, r); err != nil {
-			return err
-		}
-		cfg.Stats.AddRxMessage(prio, start-r.Len())
-		if r.Len() > 0 && r.Len() == before {
-			return fmt.Errorf("dispatch did not consume network message id=%#x", h.ID)
-		}
+	if err := dispatchFrameMessages(cfg, r, prio); err != nil {
+		return err
+	}
+	if r.Len() > 0 {
+		return fmt.Errorf("reassembled body: %d bytes after the last network message", r.Len())
 	}
 	return nil
 }

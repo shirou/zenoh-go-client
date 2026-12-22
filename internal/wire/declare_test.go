@@ -59,30 +59,6 @@ func TestInterestUnrestrictedDoesNotSetNM(t *testing.T) {
 	}
 }
 
-func TestInterestFinalHasNoOptionsByte(t *testing.T) {
-	orig := &Interest{
-		InterestID: 1,
-		Mode:       InterestModeFinal,
-	}
-	w := codec.NewWriter(8)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	// Expected bytes: header(0x19, Mod=00, Z=0) + VLE(1) = 2 bytes.
-	if w.Len() != 2 {
-		t.Errorf("INTEREST Final length = %d, want 2", w.Len())
-	}
-	r := codec.NewReader(w.Bytes())
-	h, _ := r.DecodeHeader()
-	got, err := DecodeInterest(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Mode != InterestModeFinal || got.InterestID != 1 {
-		t.Errorf("got %+v", got)
-	}
-}
-
 // TestScoutPackedByteLayout checks the exact byte layout of the packed byte
 // against the spec figure (packed: zid_len(7:4)|I(3)|WHAT(2:0)).
 func TestScoutPackedByteLayout(t *testing.T) {

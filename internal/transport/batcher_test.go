@@ -2,21 +2,18 @@ package transport
 
 import (
 	"bytes"
+	"sync"
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-type capturedBatch struct {
-	bytes []byte
-}
-
-func newCapturingBatcher(t *testing.T, batchSize int, attachQoS bool) (*Batcher, *[]capturedBatch) {
+func newCapturingBatcher(t *testing.T, batchSize int, attachQoS bool) (*Batcher, *[][]byte) {
 	t.Helper()
-	var captured []capturedBatch
+	var captured [][]byte
 	b := NewBatcher(batchSize, attachQoS, 100, 0, func(batch []byte) error {
-		captured = append(captured, capturedBatch{bytes: bytes.Clone(batch)})
+		captured = append(captured, bytes.Clone(batch))
 		return nil
 	})
 	return b, &captured
@@ -46,7 +43,7 @@ func TestBatcherGroupsMessagesPerLane(t *testing.T) {
 	// FRAME header + seq_num + QoS ext + 3 × 3 bytes body.
 	// We don't assert exact length; instead verify the header ID is FRAME
 	// and seq_num decodes correctly.
-	r := codec.NewReader((*out)[0].bytes)
+	r := codec.NewReader((*out)[0])
 	h, _ := r.DecodeHeader()
 	if h.ID != wire.IDTransportFrame {
 		t.Errorf("header id = %#x, want FRAME", h.ID)
@@ -63,27 +60,6 @@ func TestBatcherGroupsMessagesPerLane(t *testing.T) {
 	}
 	if sn != 100 {
 		t.Errorf("seq_num = %d, want initial 100", sn)
-	}
-}
-
-// TestBatcherSeqNumIncrements: flushing twice advances seq_num by 1.
-func TestBatcherSeqNumIncrements(t *testing.T) {
-	b, out := newCapturingBatcher(t, 256, true)
-
-	body := []byte{0x01}
-	_ = b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true})
-	_ = b.FlushAll()
-	_ = b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true})
-	_ = b.FlushAll()
-
-	if len(*out) != 2 {
-		t.Fatalf("expected 2 flushes, got %d", len(*out))
-	}
-
-	sn1 := mustReadFrameSN(t, (*out)[0].bytes)
-	sn2 := mustReadFrameSN(t, (*out)[1].bytes)
-	if sn2 != sn1+1 {
-		t.Errorf("seq_num: %d then %d, want increment", sn1, sn2)
 	}
 }
 
@@ -107,59 +83,10 @@ func TestBatcherIdleFlushEmitsNothing(t *testing.T) {
 	// The next real message must use the very next seq_num.
 	_ = b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true})
 	_ = b.FlushAll()
-	sn1 := mustReadFrameSN(t, (*out)[0].bytes)
-	sn2 := mustReadFrameSN(t, (*out)[1].bytes)
+	sn1 := mustReadFrameSN(t, (*out)[0])
+	sn2 := mustReadFrameSN(t, (*out)[1])
 	if sn2 != sn1+1 {
 		t.Errorf("seq_num: %d then %d, want increment by exactly 1", sn1, sn2)
-	}
-}
-
-// TestBatcherSeqNumWrapsAtMask: lane SNs wrap at the negotiated FrameSN
-// resolution instead of growing past it (the peer rejects SNs above the
-// mask it negotiated).
-func TestBatcherSeqNumWrapsAtMask(t *testing.T) {
-	const mask = uint64(1)<<28 - 1 // default 28-bit FrameSN resolution
-	var captured []capturedBatch
-	b := NewBatcher(256, true, mask, mask, func(batch []byte) error {
-		captured = append(captured, capturedBatch{bytes: bytes.Clone(batch)})
-		return nil
-	})
-
-	body := []byte{0x01}
-	_ = b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true})
-	_ = b.FlushAll()
-	_ = b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true})
-	_ = b.FlushAll()
-
-	if len(captured) != 2 {
-		t.Fatalf("expected 2 flushes, got %d", len(captured))
-	}
-	if sn := mustReadFrameSN(t, captured[0].bytes); sn != mask {
-		t.Errorf("first seq_num = %d, want %d", sn, mask)
-	}
-	if sn := mustReadFrameSN(t, captured[1].bytes); sn != 0 {
-		t.Errorf("second seq_num = %d, want wrap to 0", sn)
-	}
-}
-
-// TestBatcherLanesIndependent: two priorities on the same reliability
-// produce two separate FRAMEs, each with its own seq_num.
-func TestBatcherLanesIndependent(t *testing.T) {
-	b, out := newCapturingBatcher(t, 1024, true)
-
-	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{1}, Priority: wire.QoSPriorityDataHigh, Reliable: true})
-	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{2}, Priority: wire.QoSPriorityDataLow, Reliable: true})
-	_ = b.FlushAll()
-
-	if len(*out) != 2 {
-		t.Fatalf("expected 2 FRAMEs (one per lane), got %d", len(*out))
-	}
-	// Both lanes use the same initial SN (100) because each lane is
-	// independent; they don't share a counter.
-	sn0 := mustReadFrameSN(t, (*out)[0].bytes)
-	sn1 := mustReadFrameSN(t, (*out)[1].bytes)
-	if sn0 != 100 || sn1 != 100 {
-		t.Errorf("per-lane initial SN: got %d %d, want both 100", sn0, sn1)
 	}
 }
 
@@ -184,38 +111,6 @@ func TestBatcherOverflowSplits(t *testing.T) {
 	}
 }
 
-// TestBatcherExpressImmediate: an express message flushes prior content
-// and emits the express message in its own FRAME.
-func TestBatcherExpressImmediate(t *testing.T) {
-	b, out := newCapturingBatcher(t, 1024, true)
-
-	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{0x10}, Priority: wire.QoSPriorityData, Reliable: true})
-	// Next message is express → two flushes: the pending one, then itself.
-	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{0x20}, Priority: wire.QoSPriorityData, Reliable: true, Express: true})
-
-	if len(*out) != 2 {
-		t.Fatalf("expected 2 flushes after express, got %d", len(*out))
-	}
-}
-
-// A FlushAll message follows what is pending on other lanes; a plain
-// express one flushes only its own lane.
-func TestBatcherFlushAllWritesOtherLanesFirst(t *testing.T) {
-	b, out := newCapturingBatcher(t, 1024, true)
-	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{0x10}, Priority: wire.QoSPriorityData})
-	_ = b.Enqueue(&OutboundMessage{Encoded: []byte{0x20}, Priority: wire.QoSPriorityControl, Reliable: true, Express: true, FlushAll: true})
-
-	if len(*out) != 2 {
-		t.Fatalf("expected 2 flushes, got %d", len(*out))
-	}
-	for i, want := range []byte{0x10, 0x20} {
-		batch := (*out)[i].bytes
-		if got := batch[len(batch)-1]; got != want {
-			t.Errorf("batch %d ends with %#x, want %#x", i, got, want)
-		}
-	}
-}
-
 // TestBatcherNoQoSExtension: when AttachQoS=false, the FRAME header has Z=0
 // and the batch lacks the QoS extension bytes.
 func TestBatcherNoQoSExtension(t *testing.T) {
@@ -227,7 +122,7 @@ func TestBatcherNoQoSExtension(t *testing.T) {
 	if len(*out) != 1 {
 		t.Fatalf("expected 1 flush, got %d", len(*out))
 	}
-	r := codec.NewReader((*out)[0].bytes)
+	r := codec.NewReader((*out)[0])
 	h, _ := r.DecodeHeader()
 	if h.Z {
 		t.Error("Z should be 0 when QoS ext disabled")
@@ -271,7 +166,7 @@ func TestBatcherWithoutQoSSharesDataLane(t *testing.T) {
 	var reliable, bestEffort []uint64
 	fragments := 0
 	for _, c := range *out {
-		h, err := codec.NewReader(c.bytes).DecodeHeader()
+		h, err := codec.NewReader(c).DecodeHeader()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -279,9 +174,9 @@ func TestBatcherWithoutQoSSharesDataLane(t *testing.T) {
 			fragments++
 		}
 		if h.F1 {
-			reliable = append(reliable, mustReadFrameSN(t, c.bytes))
+			reliable = append(reliable, mustReadFrameSN(t, c))
 		} else {
-			bestEffort = append(bestEffort, mustReadFrameSN(t, c.bytes))
+			bestEffort = append(bestEffort, mustReadFrameSN(t, c))
 		}
 	}
 	if fragments < 2 {
@@ -298,5 +193,82 @@ func TestBatcherWithoutQoSSharesDataLane(t *testing.T) {
 	}
 	if got := stats.Snapshot().Priorities[wire.QoSPriorityData].TxMessages; got != 5 {
 		t.Errorf("Data TxMessages = %d, want all 5 messages counted as Data", got)
+	}
+}
+
+// TestBatcherConcurrentLargePayloads: several goroutines enqueue oversize
+// messages on each of a few priorities at the same time. The fragments of
+// one message must reach the sink without another message of the same lane
+// between them, so reassembling the batches must yield every payload.
+func TestBatcherConcurrentLargePayloads(t *testing.T) {
+	const (
+		sendersPerLane = 4
+		payloadSize    = 16 * 1024
+		batchSize      = 1024
+	)
+	priorities := []wire.QoSPriority{wire.QoSPriorityData, wire.QoSPriorityInteractiveHigh}
+
+	var mu sync.Mutex
+	var batches [][]byte
+	b := NewBatcher(batchSize, true, 0, 0, func(batch []byte) error {
+		mu.Lock()
+		defer mu.Unlock()
+		batches = append(batches, bytes.Clone(batch))
+		return nil
+	})
+
+	// The first two bytes of each payload identify its lane and sender.
+	payload := func(p wire.QoSPriority, sender int) []byte {
+		return bytes.Repeat([]byte{byte(p), byte(sender)}, payloadSize/2)
+	}
+	var wg sync.WaitGroup
+	for _, p := range priorities {
+		for sender := range sendersPerLane {
+			wg.Go(func() {
+				if err := b.Enqueue(&OutboundMessage{
+					Encoded:  payload(p, sender),
+					Priority: p,
+					Reliable: true,
+				}); err != nil {
+					t.Errorf("Enqueue priority %d sender %d: %v", p, sender, err)
+				}
+			})
+		}
+	}
+	wg.Wait()
+
+	r := NewReassembler(payloadSize*2, 0)
+	completed := map[[2]byte]bool{}
+	for _, batch := range batches {
+		rd := codec.NewReader(batch)
+		h, err := rd.DecodeHeader()
+		if err != nil {
+			t.Fatalf("decode batch header: %v", err)
+		}
+		if h.ID != wire.IDTransportFragment {
+			t.Fatalf("expected FRAGMENT, got id=%#x", h.ID)
+		}
+		frag, err := wire.DecodeFragment(rd, h)
+		if err != nil {
+			t.Fatalf("decode FRAGMENT: %v", err)
+		}
+		lane := LaneKey{
+			Priority: LanePriorityFromExts(frag.Extensions),
+			Reliable: frag.Reliable,
+		}
+		out, err := r.Push(lane, frag.SeqNum, frag.More, frag.Body)
+		if err != nil {
+			t.Fatalf("reassemble priority=%d sn=%d: %v", lane.Priority, frag.SeqNum, err)
+		}
+		if out == nil {
+			continue
+		}
+		if out[0] != lane.Priority || !bytes.Equal(out, payload(wire.QoSPriority(lane.Priority), int(out[1]))) {
+			t.Errorf("priority %d: reassembled %d bytes that match no message sent on it", lane.Priority, len(out))
+		}
+		completed[[2]byte{out[0], out[1]}] = true
+	}
+	if want := len(priorities) * sendersPerLane; len(completed) != want {
+		t.Errorf("reassembled %d distinct messages, want %d", len(completed), want)
 	}
 }

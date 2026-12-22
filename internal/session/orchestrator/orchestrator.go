@@ -191,8 +191,8 @@ func (o *Orchestrator) closeAllListeners() {
 	}
 }
 
-// handshakeConfig is the initiator handshake configuration of this
-// session.
+// handshakeConfig is the handshake configuration of this session, used
+// on either side.
 func (o *Orchestrator) handshakeConfig() handshake.Config {
 	hcfg := handshake.DefaultConfig()
 	hcfg.ZID = o.cfg.ZID

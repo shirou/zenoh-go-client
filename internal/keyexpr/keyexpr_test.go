@@ -67,6 +67,12 @@ func TestAutocanonize(t *testing.T) {
 		// Normalise `**/*` to `*/**`:
 		{"a/**/*", "a/*/**"},
 		{"**/*", "*/**"},
+		// Interleaved stars, which two separate passes would leave
+		// uncollapsed:
+		{"a/**/*/**", "a/*/**"},
+		{"**/**/*", "*/**"},
+		{"**/*/**/**", "*/**"},
+		{"a/**/*/b", "a/*/**/b"},
 		// Strip empty chunks from slack paths:
 		{"a//b", "a/b"},
 		{"/a/b", "a/b"},
@@ -95,6 +101,7 @@ func TestIntersects(t *testing.T) {
 		// Single-chunk wildcard
 		{"a/*", "a/b", true},
 		{"a/*/c", "a/b/c", true},
+		{"a/*/c", "a/xyz/c", true},
 		{"a/*/c", "a/b/d", false},
 		{"a/*/c", "a/b/d/c", false}, // too many chunks
 		// Double-chunk wildcard
@@ -160,23 +167,6 @@ func TestIncludes(t *testing.T) {
 	}
 }
 
-func TestIncludesImpliesIntersects(t *testing.T) {
-	// Any KE that includes another must also intersect with it.
-	pairs := []struct{ a, b string }{
-		{"a/**", "a/b/c"},
-		{"*/b", "a/b"},
-		{"a/*/c", "a/x/c"},
-		{"demo/**", "demo/foo/bar"},
-	}
-	for _, p := range pairs {
-		a := mustNew(t, p.a)
-		b := mustNew(t, p.b)
-		if a.Includes(b) && !a.Intersects(b) {
-			t.Errorf("%q includes %q but does not intersect — inconsistent", p.a, p.b)
-		}
-	}
-}
-
 func TestJoin(t *testing.T) {
 	k := mustNew(t, "demo")
 	joined, err := k.Join("foo/*")
@@ -211,50 +201,5 @@ func TestConcat(t *testing.T) {
 	// "demo/foo" + "*" → "demo/foo*" is invalid (mixed literal+wild chunk).
 	if _, err := k.Concat("*"); err == nil {
 		t.Error("Concat producing invalid chunk should fail")
-	}
-}
-
-// TestIntersectsSpecExamples: the exact examples from
-// repo/zenoh-spec/docs/modules/concepts/pages/key-expressions.adoc.
-func TestIntersectsSpecExamples(t *testing.T) {
-	want := []struct {
-		pattern, key string
-		intersects   bool
-	}{
-		{"a/*/c", "a/b/c", true},
-		{"a/*/c", "a/xyz/c", true},
-		{"a/*/c", "a/b/d/c", false},
-		{"a/**/c", "a/c", true},
-		{"a/**/c", "a/b/c", true},
-		{"a/**/c", "a/b/d/c", true},
-	}
-	for _, tt := range want {
-		p := mustNew(t, tt.pattern)
-		k := mustNew(t, tt.key)
-		if got := p.Intersects(k); got != tt.intersects {
-			t.Errorf("%q ∩ %q = %v, want %v", tt.pattern, tt.key, got, tt.intersects)
-		}
-	}
-}
-
-// TestAutocanonizeHandlesInterleavedStars: pathological `**/*/**` input
-// requires either a fixpoint or single-pass normaliser. Regression guard
-// against the earlier two-pass-without-recollapse bug.
-func TestAutocanonizeHandlesInterleavedStars(t *testing.T) {
-	cases := []struct{ in, want string }{
-		{"a/**/*/**", "a/*/**"},
-		{"**/**/*", "*/**"},
-		{"**/*/**/**", "*/**"},
-		{"a/**/*/b", "a/*/**/b"},
-	}
-	for _, c := range cases {
-		got, err := Autocanonize(c.in)
-		if err != nil {
-			t.Errorf("Autocanonize(%q): %v", c.in, err)
-			continue
-		}
-		if got.String() != c.want {
-			t.Errorf("Autocanonize(%q) = %q, want %q", c.in, got.String(), c.want)
-		}
 	}
 }

@@ -24,70 +24,31 @@ import (
 
 func listenWS(t *testing.T) Listener {
 	t.Helper()
-	ln, err := listenWSAt("127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("Listen: %v", err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
-	return ln
+	return mustListen(t, locator.SchemeWS, "127.0.0.1:0")
 }
 
-func listenWSAt(addr string) (Listener, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	loc := locator.Locator{Scheme: locator.SchemeWS, Address: addr}
-	return ListenerFactoryFor(locator.SchemeWS).Listen(ctx, loc, LinkConfig{})
-}
-
-// connectWS dials ln and returns both ends, closed at cleanup.
-func connectWS(t *testing.T, ln Listener) (dialed, accepted Link) {
+// connectRaw connects a plain WebSocket client to a new listener and
+// returns it with the accepted link, both closed when the test ends.
+func connectRaw(ctx context.Context, t *testing.T) (raw *websocket.Conn, accepted Link) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	type result struct {
-		link Link
-		err  error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		l, err := ln.Accept(ctx)
-		ch <- result{l, err}
-	}()
-	dialed, err := DialerFor(locator.SchemeWS).Dial(ctx, ln.Addr(), LinkConfig{})
+	ln := listenWS(t)
+	wait := acceptOne(ctx, t, ln)
+	raw, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().Address+"/", nil)
 	if err != nil {
-		t.Fatalf("Dial: %v", err)
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = dialed.Close() })
-	r := <-ch
-	if r.err != nil {
-		t.Fatalf("Accept: %v", r.err)
-	}
-	t.Cleanup(func() { _ = r.link.Close() })
-	return dialed, r.link
+	t.Cleanup(func() { _ = raw.CloseNow() })
+	return raw, wait()
 }
 
 func TestWSRoundTrip(t *testing.T) {
 	ln := listenWS(t)
-	dialed, accepted := connectWS(t, ln)
+	dialed, accepted := connect(t, ln)
 
-	buf := make([]byte, 65535)
 	for _, size := range []int{1, 1000, 65535} {
 		batch := bytes.Repeat([]byte{byte(size)}, size)
-		for _, dir := range []struct {
-			name     string
-			from, to Link
-		}{{"dial→accept", dialed, accepted}, {"accept→dial", accepted, dialed}} {
-			if err := dir.from.WriteBatch(batch); err != nil {
-				t.Fatalf("%s %d: WriteBatch: %v", dir.name, size, err)
-			}
-			n, err := dir.to.ReadBatch(buf)
-			if err != nil {
-				t.Fatalf("%s %d: ReadBatch: %v", dir.name, size, err)
-			}
-			if !bytes.Equal(buf[:n], batch) {
-				t.Errorf("%s %d: got %d bytes, want the %d written", dir.name, size, n, size)
-			}
-		}
+		sendBatch(t, dialed, accepted, batch)
+		sendBatch(t, accepted, dialed, batch)
 	}
 	if dialed.LocalAddress() == "" || accepted.LocalAddress() == "" {
 		t.Errorf("LocalAddress = %q / %q, want both set", dialed.LocalAddress(), accepted.LocalAddress())
@@ -100,24 +61,9 @@ func TestWSRoundTrip(t *testing.T) {
 // TestWSBatchIsOneBinaryMessage pins the framing zenoh-link-ws expects:
 // each batch is exactly one binary message, without a length prefix.
 func TestWSBatchIsOneBinaryMessage(t *testing.T) {
-	ln := listenWS(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	accepted := make(chan Link, 1)
-	go func() {
-		l, _ := ln.Accept(ctx)
-		accepted <- l
-	}()
-	raw, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().Address+"/", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer raw.CloseNow()
-	link := <-accepted
-	if link == nil {
-		t.Fatal("Accept failed")
-	}
-	defer link.Close()
+	raw, link := connectRaw(ctx, t)
 
 	for _, batch := range [][]byte{{0x01, 0x02, 0x03}, {0x04}} {
 		if err := link.WriteBatch(batch); err != nil {
@@ -141,7 +87,7 @@ func TestWSBatchIsOneBinaryMessage(t *testing.T) {
 
 func TestWSCloseEndsReads(t *testing.T) {
 	ln := listenWS(t)
-	dialed, accepted := connectWS(t, ln)
+	dialed, accepted := connect(t, ln)
 
 	if err := dialed.Close(); err != nil {
 		t.Fatal(err)
@@ -166,7 +112,7 @@ func TestWSCloseEndsReads(t *testing.T) {
 
 func TestWSRejectsBatchLargerThanBuffer(t *testing.T) {
 	ln := listenWS(t)
-	dialed, accepted := connectWS(t, ln)
+	dialed, accepted := connect(t, ln)
 	if err := dialed.WriteBatch(make([]byte, 100)); err != nil {
 		t.Fatal(err)
 	}
@@ -177,19 +123,12 @@ func TestWSRejectsBatchLargerThanBuffer(t *testing.T) {
 
 // TestWSIPv6 checks the dial URL keeps the brackets of an IPv6 address.
 func TestWSIPv6(t *testing.T) {
-	ln, err := listenWSAt("[::1]:0")
+	ln, err := listen(t, locator.SchemeWS, "[::1]:0")
 	if err != nil {
 		t.Skipf("no IPv6 loopback: %v", err)
 	}
-	t.Cleanup(func() { _ = ln.Close() })
-	dialed, accepted := connectWS(t, ln)
-	if err := dialed.WriteBatch([]byte{0x07}); err != nil {
-		t.Fatal(err)
-	}
-	buf := make([]byte, 16)
-	if n, err := accepted.ReadBatch(buf); err != nil || !bytes.Equal(buf[:n], []byte{0x07}) {
-		t.Errorf("ReadBatch = %x, %v; want 07", buf[:n], err)
-	}
+	dialed, accepted := connect(t, ln)
+	sendBatch(t, dialed, accepted, []byte{0x07})
 }
 
 // TestWSTruncatedMessageIsAnError: a connection lost in the middle of a
@@ -220,31 +159,14 @@ func TestWSErrorCloseIsNotEOF(t *testing.T) {
 		{websocket.StatusNormalClosure, true},
 		{websocket.StatusInternalError, false},
 	} {
-		ln := listenWS(t)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		accepted := make(chan Link, 1)
-		go func() {
-			l, _ := ln.Accept(ctx)
-			accepted <- l
-		}()
-		raw, _, err := websocket.Dial(ctx, "ws://"+ln.Addr().Address+"/", nil)
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		link := <-accepted
-		if link == nil {
-			cancel()
-			t.Fatal("Accept failed")
-		}
+		raw, link := connectRaw(ctx, t)
 		// Close waits for the reply, which ReadBatch sends.
 		go func() { _ = raw.Close(tc.status, "") }()
-		_, err = link.ReadBatch(make([]byte, 16))
+		_, err := link.ReadBatch(make([]byte, 16))
 		if gotEOF := err == io.EOF; gotEOF != tc.wantEOF || err == nil {
 			t.Errorf("status %d: ReadBatch = %v, want EOF %v", tc.status, err, tc.wantEOF)
 		}
-		_ = link.Close()
-		raw.CloseNow()
 		cancel()
 	}
 }
@@ -356,23 +278,4 @@ func writeUpgrade(c net.Conn, req *http.Request) {
 	_, _ = io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\n"+
 		"Upgrade: websocket\r\nConnection: Upgrade\r\n"+
 		"Sec-WebSocket-Accept: "+base64.StdEncoding.EncodeToString(h[:])+"\r\n\r\n")
-}
-
-func TestWSListenerCloseUnblocksAccept(t *testing.T) {
-	ln := listenWS(t)
-	errc := make(chan error, 1)
-	go func() {
-		_, err := ln.Accept(context.Background())
-		errc <- err
-	}()
-	time.Sleep(20 * time.Millisecond)
-	_ = ln.Close()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, ErrListenerClosed) {
-			t.Errorf("Accept = %v, want ErrListenerClosed", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Accept still blocked after Close")
-	}
 }

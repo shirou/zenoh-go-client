@@ -4,7 +4,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -31,11 +30,7 @@ func (h *tokenHarness) sub(id uint32, key string, history bool) {
 // DeclareSubscriber holds it until the INTEREST is sent.
 func (h *tokenHarness) subPending(id uint32, key string, history bool) (replay func()) {
 	h.t.Helper()
-	ke, err := keyexpr.New(key)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	return h.s.RegisterLivelinessSubscriber(id, ke, history, func(ev LivelinessEvent) {
+	return h.s.RegisterLivelinessSubscriber(id, mustKE(h.t, key), history, func(ev LivelinessEvent) {
 		op := "-"
 		if ev.IsAlive {
 			op = "+"

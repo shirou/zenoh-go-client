@@ -50,10 +50,6 @@ type QoS struct {
 	DontDropFirst bool // F: BlockFirst (Patch ≥ 1)
 }
 
-// DefaultQoS returns the "no options" QoS used when a message has no
-// explicit QoS extension attached.
-func DefaultQoS() QoS { return QoS{Priority: QoSPriorityData} }
-
 // IsValid reports whether the priority fits in the 3-bit wire field (0..7).
 // Consistent with zenoh.Priority.IsValid.
 func (p QoSPriority) IsValid() bool { return p <= QoSPriorityBackground }

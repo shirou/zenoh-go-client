@@ -46,3 +46,13 @@ func TestBodyAttachment(t *testing.T) {
 		})
 	}
 }
+
+func TestFindAttachmentSkipsSameIDOtherEncoding(t *testing.T) {
+	exts := []codec.Extension{
+		{Header: codec.ExtHeader{ID: QueryExtIDAttachment, Encoding: codec.ExtEncUnit}},
+		AttachmentExt(QueryExtIDAttachment, []byte("att")),
+	}
+	if att, ok := FindAttachment(exts, QueryExtIDAttachment); !ok || string(att) != "att" {
+		t.Errorf("FindAttachment = %q, %v; want att, true", att, ok)
+	}
+}

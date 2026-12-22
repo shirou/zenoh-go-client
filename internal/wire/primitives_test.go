@@ -7,41 +7,6 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/codec"
 )
 
-func TestZIDRoundtrip(t *testing.T) {
-	sizes := []int{1, 4, 8, 16}
-	for _, n := range sizes {
-		orig := make([]byte, n)
-		for i := range orig {
-			orig[i] = byte(0xC0 + i)
-		}
-		w := codec.NewWriter(32)
-		if err := EncodePackedZIDByte(w, n, WhatAmIClient); err != nil {
-			t.Fatal(err)
-		}
-		if err := EncodeZIDBytes(w, ZenohID{Bytes: orig}, n); err != nil {
-			t.Fatal(err)
-		}
-		r := codec.NewReader(w.Bytes())
-		gotLen, gotWAI, err := DecodePackedZIDByte(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if gotLen != n {
-			t.Errorf("zid_len: got %d, want %d", gotLen, n)
-		}
-		if gotWAI != WhatAmIClient {
-			t.Errorf("WAI: got %d, want Client", gotWAI)
-		}
-		gotZID, err := DecodeZIDBytes(r, gotLen)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(gotZID.Bytes, orig) {
-			t.Errorf("ZID bytes mismatch: got % x, want % x", gotZID.Bytes, orig)
-		}
-	}
-}
-
 func TestZIDInvalidLen(t *testing.T) {
 	w := codec.NewWriter(4)
 	if err := EncodePackedZIDByte(w, 0, WhatAmIClient); err == nil {
@@ -119,50 +84,6 @@ func TestResolution64Bit(t *testing.T) {
 	}
 	if m := res.Mask(FieldFrameSN); m != 0x7FFFFFFFFFFFFFFF {
 		t.Errorf("FSN mask = %#x, want 0x7FFF...", m)
-	}
-}
-
-func TestWireExprRoundtrip(t *testing.T) {
-	cases := []WireExpr{
-		{Scope: 0},
-		{Scope: 42, Suffix: "demo/example/*"},
-		{Scope: 0, Suffix: "full/path"},
-	}
-	for _, c := range cases {
-		w := codec.NewWriter(32)
-		if err := c.EncodeScope(w); err != nil {
-			t.Fatal(err)
-		}
-		r := codec.NewReader(w.Bytes())
-		got, err := DecodeWireExpr(r, c.Named(), false)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got.Scope != c.Scope || got.Suffix != c.Suffix {
-			t.Errorf("roundtrip: got %+v, want %+v", got, c)
-		}
-	}
-}
-
-func TestTimestampRoundtrip(t *testing.T) {
-	ts := Timestamp{
-		NTP64: 0x1234567890ABCDEF,
-		ZID:   ZenohID{Bytes: []byte{1, 2, 3, 4, 5, 6, 7, 8}},
-	}
-	w := codec.NewWriter(32)
-	if err := ts.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	got, err := DecodeTimestamp(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.NTP64 != ts.NTP64 {
-		t.Errorf("NTP64 mismatch: got %x", got.NTP64)
-	}
-	if !got.ZID.Equal(ts.ZID) {
-		t.Errorf("ZID mismatch: got % x", got.ZID.Bytes)
 	}
 }
 

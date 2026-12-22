@@ -2,6 +2,7 @@ package session
 
 import (
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -40,8 +41,44 @@ func TestProcessBatchMultipleFramesPerBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var got []uint32
-	cfg := ReaderConfig{
+	cfg, got := recordRequestIDs()
+	if err := processBatch(cfg, w.Bytes()); err != nil {
+		t.Fatalf("processBatch: %v", err)
+	}
+	if want := []uint32{1, 2, 3}; !slices.Equal(*got, want) {
+		t.Errorf("dispatched request ids = %v, want %v", *got, want)
+	}
+}
+
+// A reassembled body holds nothing but network messages, so a transport
+// header in it is corruption, not the end of a FRAME.
+func TestProcessBatchRejectsTransportMessageInFragment(t *testing.T) {
+	body := codec.NewWriter(16)
+	if err := (&wire.ResponseFinal{RequestID: 1}).EncodeTo(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&wire.KeepAlive{}).EncodeTo(body); err != nil {
+		t.Fatal(err)
+	}
+	w := codec.NewWriter(64)
+	if err := (&wire.Fragment{Reliable: true, SeqNum: 1, Body: body.Bytes()}).EncodeTo(w); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, got := recordRequestIDs()
+	if err := processBatch(cfg, w.Bytes()); err == nil {
+		t.Error("processBatch accepted a KEEPALIVE inside a reassembled body")
+	}
+	if want := []uint32{1}; !slices.Equal(*got, want) {
+		t.Errorf("dispatched request ids = %v, want %v", *got, want)
+	}
+}
+
+// recordRequestIDs returns a reader config that accepts RESPONSE_FINAL
+// messages only, and the request ids it has dispatched.
+func recordRequestIDs() (ReaderConfig, *[]uint32) {
+	got := new([]uint32)
+	return ReaderConfig{
 		Reassembler:    transport.NewReassembler(1<<20, 0),
 		Logger:         slog.Default(),
 		LastRecvUnixMs: &atomic.Int64{},
@@ -50,14 +87,8 @@ func TestProcessBatchMultipleFramesPerBatch(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			got = append(got, rf.RequestID)
+			*got = append(*got, rf.RequestID)
 			return nil
 		},
-	}
-	if err := processBatch(cfg, w.Bytes()); err != nil {
-		t.Fatalf("processBatch: %v", err)
-	}
-	if len(got) != 3 || got[0] != 1 || got[1] != 2 || got[2] != 3 {
-		t.Errorf("dispatched request ids = %v, want [1 2 3]", got)
-	}
+	}, got
 }

@@ -100,13 +100,3 @@ func TestOnResponseCopiesAttachment(t *testing.T) {
 		})
 	}
 }
-
-func TestFindAttachmentSkipsSameIDOtherEncoding(t *testing.T) {
-	exts := []codec.Extension{
-		{Header: codec.ExtHeader{ID: wire.QueryExtIDAttachment, Encoding: codec.ExtEncUnit}},
-		wire.AttachmentExt(wire.QueryExtIDAttachment, []byte("att")),
-	}
-	if att, ok := wire.FindAttachment(exts, wire.QueryExtIDAttachment); !ok || string(att) != "att" {
-		t.Errorf("FindAttachment = %q, %v; want att, true", att, ok)
-	}
-}

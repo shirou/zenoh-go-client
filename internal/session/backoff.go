@@ -7,7 +7,6 @@ type ReconnectConfig struct {
 	InitialMs      uint64  // connect/retry/period_init_ms; default 1000
 	MaxMs          uint64  // connect/retry/period_max_ms;  default 4000
 	IncreaseFactor float64 // connect/retry/period_increase_factor; default 2.0
-	ExitOnFailure  bool    // connect/exit_on_failure; default false
 }
 
 // DefaultReconnectConfig returns the Rust-compatible defaults.
@@ -44,10 +43,4 @@ func (b *Backoff) Next() time.Duration {
 	}
 	b.current = next
 	return d
-}
-
-// Reset rolls the backoff back to the initial value after a successful
-// reconnect so the next disconnection starts fresh.
-func (b *Backoff) Reset() {
-	b.current = time.Duration(b.cfg.InitialMs) * time.Millisecond
 }

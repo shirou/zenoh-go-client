@@ -1,7 +1,6 @@
 package link
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -10,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
@@ -30,41 +28,7 @@ func unixSocketPath(t *testing.T) string {
 
 func listenUnix(t *testing.T, path string) (Listener, error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	loc := locator.Locator{Scheme: locator.SchemeUnix, Address: path}
-	ln, err := ListenerFactoryFor(locator.SchemeUnix).Listen(ctx, loc, LinkConfig{})
-	if err == nil {
-		t.Cleanup(func() { _ = ln.Close() })
-	}
-	return ln, err
-}
-
-// connectUnix dials ln and returns both ends.
-func connectUnix(t *testing.T, ln Listener) (dialed, accepted Link) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	type result struct {
-		link Link
-		err  error
-	}
-	ch := make(chan result, 1)
-	go func() {
-		l, err := ln.Accept(ctx)
-		ch <- result{l, err}
-	}()
-	dialed, err := DialerFor(locator.SchemeUnix).Dial(ctx, ln.Addr(), LinkConfig{})
-	if err != nil {
-		t.Fatalf("Dial: %v", err)
-	}
-	t.Cleanup(func() { _ = dialed.Close() })
-	r := <-ch
-	if r.err != nil {
-		t.Fatalf("Accept: %v", r.err)
-	}
-	t.Cleanup(func() { _ = r.link.Close() })
-	return dialed, r.link
+	return listen(t, locator.SchemeUnix, path)
 }
 
 func TestUnixRoundtrip(t *testing.T) {
@@ -78,28 +42,11 @@ func TestUnixRoundtrip(t *testing.T) {
 		t.Errorf("Addr = %v, want %v", got, want)
 	}
 
-	dialed, accepted := connectUnix(t, ln)
+	dialed, accepted := connect(t, ln)
 	if got := accepted.RemoteLocator(); got.String() != want.String() {
 		t.Errorf("accepted RemoteLocator = %v, want %v", got, want)
 	}
-	sendBatch(t, "dialed to accepted", dialed, accepted)
-	sendBatch(t, "accepted to dialed", accepted, dialed)
-}
-
-// sendBatch writes a batch on from and checks it arrives on to.
-func sendBatch(t *testing.T, msg string, from, to Link) {
-	t.Helper()
-	if err := from.WriteBatch([]byte(msg)); err != nil {
-		t.Fatalf("%s: WriteBatch: %v", msg, err)
-	}
-	buf := make([]byte, 64)
-	n, err := to.ReadBatch(buf)
-	if err != nil {
-		t.Fatalf("%s: ReadBatch: %v", msg, err)
-	}
-	if !bytes.Equal(buf[:n], []byte(msg)) {
-		t.Errorf("%s: got %q", msg, buf[:n])
-	}
+	exchangeBatches(t, dialed, accepted)
 }
 
 func TestUnixCloseRemovesSocketAndLockFiles(t *testing.T) {
@@ -157,7 +104,7 @@ func TestUnixListenReplacesStaleSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Listen over a stale socket: %v", err)
 	}
-	connectUnix(t, ln)
+	connect(t, ln)
 }
 
 func TestUnixListenRefusesLiveSocket(t *testing.T) {
@@ -170,8 +117,8 @@ func TestUnixListenRefusesLiveSocket(t *testing.T) {
 		t.Fatalf("second Listen: err = %v, want errSocketInUse", err)
 	}
 	// The refused Listen must leave the first listener reachable.
-	dialed, accepted := connectUnix(t, first)
-	sendBatch(t, "still served", dialed, accepted)
+	dialed, accepted := connect(t, first)
+	exchangeBatches(t, dialed, accepted)
 }
 
 func TestUnixListenRefusesNonSocket(t *testing.T) {
@@ -185,20 +132,6 @@ func TestUnixListenRefusesNonSocket(t *testing.T) {
 	if b, err := os.ReadFile(path); err != nil || string(b) != "data" {
 		t.Errorf("regular file was touched: %q, %v", b, err)
 	}
-}
-
-func TestUnixAcceptContextCancel(t *testing.T) {
-	ln, err := listenUnix(t, unixSocketPath(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	if _, err := ln.Accept(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Accept: err = %v, want DeadlineExceeded", err)
-	}
-	// The listener stays usable after a cancelled Accept.
-	connectUnix(t, ln)
 }
 
 func TestUnixDialMissingSocket(t *testing.T) {

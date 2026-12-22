@@ -8,155 +8,45 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/session/handshake"
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// peerRunLoop reads transport messages from the server-side of a pipe link
-// until the link closes. It records KEEPALIVE counts so tests can assert
-// that the client's keepalive goroutine is emitting.
-type peerRunLoop struct {
-	link        link.Link
-	keepalives  chan struct{} // buffered, signals keepalive received
-	done        chan struct{}
-	closeReason *uint8 // captured if peer gets a CLOSE from client
-}
-
-func newPeerRunLoop(lnk link.Link) *peerRunLoop {
-	return &peerRunLoop{
-		link:       lnk,
-		keepalives: make(chan struct{}, 16),
-		done:       make(chan struct{}),
+// startClient opens a session against the real responder over a pipe and
+// runs it. Once the responder's handshake is done, serve takes over the
+// peer's end of the link; it must return when that link closes.
+func startClient(t *testing.T, leaseMillis uint64, serve func(peer link.Link)) (*Session, *Runtime) {
+	t.Helper()
+	clientLink, serverLink := testutil.NewPipeLinks(t)
+	config := func(whatAmI wire.WhatAmI, zid byte) handshake.Config {
+		cfg := handshake.DefaultConfig()
+		cfg.ZID = wire.ZenohID{Bytes: []byte{zid}}
+		cfg.WhatAmI = whatAmI
+		cfg.LeaseMillis = leaseMillis
+		return cfg
 	}
-}
-
-func (p *peerRunLoop) run() {
-	defer close(p.done)
-	buf := make([]byte, codec.MaxBatchSize)
-	for {
-		n, err := p.link.ReadBatch(buf)
-		if err != nil {
-			return
-		}
-		r := codec.NewReader(buf[:n])
-		h, err := r.DecodeHeader()
-		if err != nil {
-			return
-		}
-		switch h.ID {
-		case wire.IDTransportKeepAlive:
-			select {
-			case p.keepalives <- struct{}{}:
-			default:
-			}
-		case wire.IDTransportClose:
-			if cl, err := wire.DecodeClose(r, h); err == nil {
-				reason := cl.Reason
-				p.closeReason = &reason
-			}
-			return
-		case wire.IDTransportFrame:
-			// Ignore network messages in this basic test fixture.
-		}
-	}
-}
-
-// TestSessionRunHandshakeAndKeepalive:
-//  1. Client does handshake.DoInitiator against a testResponder.
-//  2. Client runs Session.Run, which spins up reader/writer/keepalive.
-//  3. We verify at least one KEEPALIVE reaches the peer.
-//  4. Client.Close cleanly shuts everything down; goleak asserts no leaks.
-func TestSessionRunHandshakeAndKeepalive(t *testing.T) {
-	clientLink, serverLink := newPipeLinks()
-	defer clientLink.Close()
-
-	peer := &testResponder{
-		ZID:     wire.ZenohID{Bytes: []byte{1, 2, 3, 4}},
-		WhatAmI: wire.WhatAmIRouter,
-		Lease:   400, // 400 ms lease → client keepalive every ~100ms
-		EchoQoS: true,
-	}
-	// Run handshake + post-handshake loop on the server side in one goroutine.
-	serverDone := make(chan error, 1)
-	prl := newPeerRunLoop(serverLink)
-	go func() {
-		if err := peer.RunOnce(serverLink); err != nil {
-			serverDone <- err
-			return
-		}
-		prl.run()
-		serverDone <- nil
-	}()
 
 	s := New()
+	peerDone := make(chan error, 1)
+	go func() {
+		_, err := handshake.DoResponder(context.Background(), serverLink, config(wire.WhatAmIRouter, 0x01))
+		if err == nil {
+			serve(serverLink)
+		}
+		peerDone <- err
+	}()
+	t.Cleanup(func() {
+		_ = clientLink.Close()
+		_ = s.Close()
+		if err := <-peerDone; err != nil {
+			t.Errorf("peer handshake: %v", err)
+		}
+	})
+
 	if err := s.BeginHandshake(); err != nil {
 		t.Fatal(err)
 	}
-	cfg := handshake.DefaultConfig()
-	cfg.ZID = wire.RandomZenohID()
-	cfg.WhatAmI = wire.WhatAmIClient
-	cfg.LeaseMillis = 400
-	res, err := handshake.DoInitiator(context.Background(), clientLink, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt, err := s.Run(RunConfig{
-		Link:      clientLink,
-		Result:    res,
-		KeepAlive: 4,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = rt
-
-	// Wait for at least one keepalive.
-	select {
-	case <-prl.keepalives:
-	case <-time.After(2 * time.Second):
-		t.Fatal("no KEEPALIVE received within 2s")
-	}
-
-	// Client close → reader exits on link close, writer drains, all goroutines join.
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !s.IsClosed() {
-		t.Error("IsClosed should be true after Close")
-	}
-	<-prl.done
-	if err := <-serverDone; err != nil {
-		t.Errorf("server: %v", err)
-	}
-}
-
-// TestSessionRunPeerCloseTriggersShutdown: peer sends CLOSE → reader
-// observes it, triggers link close, client-side shuts down cleanly.
-func TestSessionRunPeerCloseTriggersShutdown(t *testing.T) {
-	clientLink, serverLink := newPipeLinks()
-	defer clientLink.Close()
-
-	peer := &testResponder{
-		ZID:     wire.ZenohID{Bytes: []byte{9, 9}},
-		WhatAmI: wire.WhatAmIRouter,
-		Lease:   10_000,
-		EchoQoS: true,
-	}
-	go func() {
-		if err := peer.RunOnce(serverLink); err != nil {
-			return
-		}
-		// After handshake, immediately send CLOSE with EXPIRED.
-		closeBytes, _ := codec.EncodeToBytes(&wire.Close{Session: true, Reason: wire.CloseReasonExpired})
-		_ = serverLink.WriteBatch(closeBytes)
-		serverLink.Close()
-	}()
-
-	s := New()
-	_ = s.BeginHandshake()
-	cfg := handshake.DefaultConfig()
-	cfg.ZID = wire.RandomZenohID()
-	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := handshake.DoInitiator(context.Background(), clientLink, cfg)
+	res, err := handshake.DoInitiator(context.Background(), clientLink, config(wire.WhatAmIClient, 0x02))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,6 +54,73 @@ func TestSessionRunPeerCloseTriggersShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return s, rt
+}
+
+// waitLinkClosed waits for the runtime to notice that its link is gone.
+func waitLinkClosed(t *testing.T, rt *Runtime) {
+	t.Helper()
+	select {
+	case <-rt.LinkClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("LinkClosed did not close within 2s")
+	}
+}
+
+// TestSessionRunHandshakeAndKeepalive: Run starts the keepalive
+// goroutine, and Close joins every goroutine, which goleak checks.
+func TestSessionRunHandshakeAndKeepalive(t *testing.T) {
+	keepalives := make(chan struct{}, 1)
+	peerDone := make(chan struct{})
+	// 400 ms lease → a KEEPALIVE every ~100 ms.
+	s, _ := startClient(t, 400, func(peer link.Link) {
+		defer close(peerDone)
+		buf := make([]byte, codec.MaxBatchSize)
+		for {
+			n, err := peer.ReadBatch(buf)
+			if err != nil {
+				return
+			}
+			h, err := codec.NewReader(buf[:n]).DecodeHeader()
+			if err != nil {
+				return
+			}
+			if h.ID == wire.IDTransportKeepAlive {
+				select {
+				case keepalives <- struct{}{}:
+				default:
+				}
+			}
+		}
+	})
+
+	select {
+	case <-keepalives:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no KEEPALIVE received within 2s")
+	}
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !s.IsClosed() {
+		t.Error("IsClosed should be true after Close")
+	}
+	select {
+	case <-peerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not close the link")
+	}
+}
+
+// TestSessionRunPeerCloseTriggersShutdown: peer sends CLOSE → reader
+// observes it, triggers link close, client-side shuts down cleanly.
+func TestSessionRunPeerCloseTriggersShutdown(t *testing.T) {
+	s, rt := startClient(t, 10_000, func(peer link.Link) {
+		closeBytes, _ := codec.EncodeToBytes(&wire.Close{Session: true, Reason: wire.CloseReasonExpired})
+		_ = peer.WriteBatch(closeBytes)
+		_ = peer.Close()
+	})
 
 	select {
 	case reason := <-rt.PeerClose:
@@ -173,79 +130,19 @@ func TestSessionRunPeerCloseTriggersShutdown(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("peer close not observed within 2s")
 	}
-
-	// Link should be closed by triggerShutdown; the runtime's LinkClosed
-	// channel signals reader exit.
-	select {
-	case <-rt.LinkClosed:
-	case <-time.After(time.Second):
-		t.Fatal("LinkClosed did not close after peer CLOSE")
-	}
-
+	waitLinkClosed(t, rt)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// TestSessionRunLinkDropTriggersShutdown: peer closes TCP abruptly (no
-// CLOSE); reader gets EOF and the session cleans up without the client
-// needing to call Close first.
+// TestSessionRunLinkDropTriggersShutdown: peer closes the link abruptly
+// (no CLOSE); reader gets EOF and the session cleans up without the
+// client needing to call Close first.
 func TestSessionRunLinkDropTriggersShutdown(t *testing.T) {
-	clientLink, serverLink := newPipeLinks()
-
-	peer := &testResponder{
-		ZID:     wire.ZenohID{Bytes: []byte{7, 7}},
-		WhatAmI: wire.WhatAmIRouter,
-		Lease:   10_000,
-	}
-	go func() {
-		_ = peer.RunOnce(serverLink)
-		serverLink.Close() // abrupt drop
-	}()
-
-	s := New()
-	_ = s.BeginHandshake()
-	cfg := handshake.DefaultConfig()
-	cfg.ZID = wire.RandomZenohID()
-	cfg.WhatAmI = wire.WhatAmIClient
-	res, err := handshake.DoInitiator(context.Background(), clientLink, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt, err := s.Run(RunConfig{Link: clientLink, Result: res})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	select {
-	case <-rt.LinkClosed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("LinkClosed did not close after peer drop")
-	}
-
+	s, rt := startClient(t, 10_000, func(peer link.Link) { _ = peer.Close() })
+	waitLinkClosed(t, rt)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// testResponder answers the client's INIT/OPEN with the real responder so
-// the run-loop tests start from a genuinely negotiated session.
-type testResponder struct {
-	ZID     wire.ZenohID
-	WhatAmI wire.WhatAmI
-	Lease   uint64 // ms; 0 keeps the responder default
-	EchoQoS bool   // accept the QoS extension
-}
-
-// RunOnce runs one responder handshake on lnk.
-func (p *testResponder) RunOnce(lnk link.Link) error {
-	cfg := handshake.DefaultAcceptConfig()
-	cfg.ZID = p.ZID
-	cfg.WhatAmI = p.WhatAmI
-	if p.Lease != 0 {
-		cfg.LeaseMillis = p.Lease
-	}
-	cfg.EnableQoS = p.EchoQoS
-	_, err := handshake.DoResponder(context.Background(), lnk, cfg)
-	return err
 }

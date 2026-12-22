@@ -110,12 +110,6 @@ func (c *Toxiproxy) RemoveToxic(proxy, toxicName string) error {
 	return c.postStatus(http.MethodDelete, "/proxies/"+proxy+"/toxics/"+toxicName, nil, http.StatusNoContent)
 }
 
-// Reset deletes every proxy known to toxiproxy. Useful in test teardown
-// hooks to ensure state does not leak between runs.
-func (c *Toxiproxy) Reset() error {
-	return c.postStatus(http.MethodPost, "/reset", nil, http.StatusNoContent)
-}
-
 // postStatus issues one request and requires the response status to match.
 // The response body is drained and discarded on success.
 func (c *Toxiproxy) postStatus(method, path string, body []byte, wantStatus int) error {

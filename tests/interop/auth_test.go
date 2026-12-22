@@ -3,12 +3,11 @@
 package interop
 
 import (
-	"context"
-	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -22,19 +21,13 @@ const (
 
 func requireZenohdAuth(t *testing.T) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:7449", 2*time.Second)
-	if err != nil {
-		t.Skipf("zenohd-auth not reachable at 127.0.0.1:7449 (run `make interop-up` first): %v", err)
-	}
-	_ = conn.Close()
+	zenohtest.RequireReachable(t, "tcp", "127.0.0.1:7449", "zenohd-auth", "interop-up")
 }
 
 func openAuth(u zenoh.UsrPwdConfig) (*zenoh.Session, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	cfg := zenoh.NewConfig().WithEndpoint(authHostEndpoint)
 	cfg.Auth.UsrPwd = u
-	return zenoh.Open(ctx, cfg)
+	return zenohtest.Open(cfg)
 }
 
 // TestGoUsrPwdPubSubThroughZenohd: two authenticated Go sessions exchange
@@ -67,7 +60,7 @@ func TestGoUsrPwdPubSubThroughZenohd(t *testing.T) {
 	}
 	defer s.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 	if err := pub.Put(ke, zenoh.NewZBytesFromString("authenticated"), nil); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

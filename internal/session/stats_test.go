@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/transport"
@@ -44,6 +45,31 @@ func stubResult() *handshake.Result {
 	}
 }
 
+// runStub brings s up on lnk with an already negotiated handshake.
+func runStub(t *testing.T, s *Session, lnk link.Link, res *handshake.Result) *Runtime {
+	t.Helper()
+	if err := s.BeginHandshake(); err != nil {
+		t.Fatal(err)
+	}
+	rt, err := s.Run(RunConfig{Link: lnk, Result: res, OutQSize: 2048})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rt
+}
+
+func enqueue(t *testing.T, rt *Runtime, msg *transport.OutboundMessage) {
+	t.Helper()
+	if !rt.Enqueue(transport.OutboundItem{NetworkMsg: msg}) {
+		t.Fatal("Enqueue failed")
+	}
+}
+
+// stubMessage is a one-byte message on the given priority.
+func stubMessage(p wire.QoSPriority, express bool) *transport.OutboundMessage {
+	return &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: p, Express: express}
+}
+
 func waitStats(s *Session, cond func(transport.TrafficSnapshot) bool) transport.TrafficSnapshot {
 	deadline := time.Now().Add(2 * time.Second)
 	for !cond(s.Stats()) && time.Now().Before(deadline) {
@@ -56,33 +82,20 @@ func waitStats(s *Session, cond func(transport.TrafficSnapshot) bool) transport.
 // carried and every one queued after it count as dropped, none as sent.
 func TestWriterCountsDroppedMessages(t *testing.T) {
 	s := New()
-	if err := s.BeginHandshake(); err != nil {
-		t.Fatal(err)
-	}
-	link := newStubLink(errors.New("broken pipe"))
-	defer link.Close()
-	rt, err := s.Run(RunConfig{Link: link, Result: stubResult()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer s.Close()
+	lnk := newStubLink(errors.New("broken pipe"))
+	defer lnk.Close()
+	rt := runStub(t, s, lnk, stubResult())
 
-	enqueue := func(express bool) {
-		t.Helper()
-		msg := &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: wire.QoSPriorityData, Express: express}
-		if !rt.Enqueue(transport.OutboundItem{NetworkMsg: msg}) {
-			t.Fatal("Enqueue failed")
-		}
-	}
 	// The first write fails inside the batcher, which counts its message.
-	enqueue(true)
+	enqueue(t, rt, stubMessage(wire.QoSPriorityData, true))
 	if got := waitStats(s, func(st transport.TrafficSnapshot) bool { return st.TxDropped >= 1 }); got.TxDropped != 1 {
 		t.Fatalf("TxDropped after the failed write = %d, want 1", got.TxDropped)
 	}
 	// The writer now discards without the batcher and counts those.
 	const n = 5
 	for range n - 1 {
-		enqueue(false)
+		enqueue(t, rt, stubMessage(wire.QoSPriorityData, false))
 	}
 	got := waitStats(s, func(st transport.TrafficSnapshot) bool { return st.TxDropped >= n })
 	if got.TxDropped != n || got.TxBatches != 0 || got.Priorities[wire.QoSPriorityData].TxMessages != 0 {
@@ -95,22 +108,13 @@ func TestWriterCountsDroppedMessages(t *testing.T) {
 // its priority is dropped on its own; the link stays usable.
 func TestWriterSurvivesInvalidPriority(t *testing.T) {
 	s := New()
-	if err := s.BeginHandshake(); err != nil {
-		t.Fatal(err)
-	}
-	link := newStubLink(nil)
-	defer link.Close()
-	rt, err := s.Run(RunConfig{Link: link, Result: stubResult()})
-	if err != nil {
-		t.Fatal(err)
-	}
 	defer s.Close()
+	lnk := newStubLink(nil)
+	defer lnk.Close()
+	rt := runStub(t, s, lnk, stubResult())
 
 	for _, p := range []wire.QoSPriority{wire.QoSPriorityBackground + 1, wire.QoSPriorityData} {
-		msg := &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: p, Express: true}
-		if !rt.Enqueue(transport.OutboundItem{NetworkMsg: msg}) {
-			t.Fatal("Enqueue failed")
-		}
+		enqueue(t, rt, stubMessage(p, true))
 	}
 	got := waitStats(s, func(st transport.TrafficSnapshot) bool {
 		return st.Priorities[wire.QoSPriorityData].TxMessages >= 1
@@ -126,27 +130,15 @@ func TestWriterSurvivesInvalidPriority(t *testing.T) {
 func TestStatsAccumulateAcrossReconnect(t *testing.T) {
 	s := New()
 	defer s.Close()
-	send := func(rt *Runtime) {
-		t.Helper()
-		if !rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}, Priority: wire.QoSPriorityData, Express: true}}) {
-			t.Fatal("Enqueue failed")
-		}
-	}
 	for i := 1; i <= 2; i++ {
 		if i > 1 {
 			if err := s.EnterReconnecting(); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if err := s.BeginHandshake(); err != nil {
-			t.Fatal(err)
-		}
-		link := newStubLink(nil)
-		rt, err := s.Run(RunConfig{Link: link, Result: stubResult()})
-		if err != nil {
-			t.Fatal(err)
-		}
-		send(rt)
+		lnk := newStubLink(nil)
+		rt := runStub(t, s, lnk, stubResult())
+		enqueue(t, rt, stubMessage(wire.QoSPriorityData, true))
 		got := waitStats(s, func(st transport.TrafficSnapshot) bool {
 			return st.Priorities[wire.QoSPriorityData].TxMessages >= uint64(i)
 		})
@@ -154,7 +146,7 @@ func TestStatsAccumulateAcrossReconnect(t *testing.T) {
 			t.Fatalf("after link %d: TxBatches = %d, Data = %+v; want %d of each",
 				i, got.TxBatches, got.Priorities[wire.QoSPriorityData], i)
 		}
-		link.Close()
+		lnk.Close()
 		select {
 		case <-rt.Done():
 		case <-time.After(2 * time.Second):

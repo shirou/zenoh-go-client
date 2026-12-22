@@ -7,37 +7,6 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/codec"
 )
 
-// TestJoinEncodeDecodeBasic exercises the round-trip without lane SNs.
-func TestJoinEncodeDecodeBasic(t *testing.T) {
-	src := &Join{
-		Version:     ProtoVersion,
-		ZID:         ZenohID{Bytes: []byte{0xAA, 0xBB, 0xCC}},
-		WhatAmI:     WhatAmIPeer,
-		HasSizeInfo: true,
-		Resolution:  DefaultResolution,
-		BatchSize:   8192,
-		Lease:       10000,
-		NextSNRel:   42,
-		NextSNBE:    43,
-	}
-	w := codec.NewWriter(64)
-	if err := src.EncodeTo(w); err != nil {
-		t.Fatalf("encode: %v", err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeJoin(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(src, got) {
-		t.Errorf("roundtrip mismatch\n got: %#v\nwant: %#v", got, src)
-	}
-}
-
 // TestJoinLaneSNsRoundtrip attaches a populated LaneSNs to a JOIN and
 // recovers it on decode.
 func TestJoinLaneSNsRoundtrip(t *testing.T) {

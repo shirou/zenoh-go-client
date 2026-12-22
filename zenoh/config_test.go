@@ -156,31 +156,24 @@ func loadFixture(t *testing.T, file string) string {
 	return string(data)
 }
 
-func TestNewConfigFromStringFixtures(t *testing.T) {
+// TestNewConfigFixtures reads each fixture through both entry points, so
+// they can't drift apart.
+func TestNewConfigFixtures(t *testing.T) {
 	for _, tc := range fixtureCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := NewConfigFromString(loadFixture(t, tc.file))
+			fromString, err := NewConfigFromString(loadFixture(t, tc.file))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("%s mismatch\n got: %#v\nwant: %#v", tc.file, got, tc.want)
+			if !reflect.DeepEqual(fromString, tc.want) {
+				t.Errorf("NewConfigFromString\n got: %#v\nwant: %#v", fromString, tc.want)
 			}
-		})
-	}
-}
-
-func TestNewConfigFromFileFixtures(t *testing.T) {
-	// Same content, reached via the file-path entry point. Keeps both APIs
-	// on the same golden data so they can't drift apart.
-	for _, tc := range fixtureCases() {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := NewConfigFromFile(filepath.Join(configFixtureDir, tc.file))
+			fromFile, err := NewConfigFromFile(filepath.Join(configFixtureDir, tc.file))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("%s mismatch\n got: %#v\nwant: %#v", tc.file, got, tc.want)
+			if !reflect.DeepEqual(fromFile, tc.want) {
+				t.Errorf("NewConfigFromFile\n got: %#v\nwant: %#v", fromFile, tc.want)
 			}
 		})
 	}
@@ -333,18 +326,34 @@ func mustInsert(t *testing.T, c *Config, path, value string) {
 	}
 }
 
-// transport/multicast/qos/enabled is rust's key; it lands in
-// Config.MulticastQoS in both the document and the path form.
-func TestMulticastQoSConfigKey(t *testing.T) {
-	c, err := NewConfigFromString(`{ transport: { multicast: { qos: { enabled: true } } } }`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !c.MulticastQoS {
-		t.Error("qos/enabled=true did not set MulticastQoS")
-	}
-	mustInsert(t, &c, "transport/multicast/qos/enabled", "false")
-	if c.MulticastQoS {
-		t.Error("qos/enabled=false did not clear MulticastQoS")
+// TestBoolConfigKeys checks that rust's on/off keys land in their Config
+// fields in both the document and the path form.
+func TestBoolConfigKeys(t *testing.T) {
+	for _, tc := range []struct {
+		doc, path string
+		field     func(*Config) *bool
+	}{
+		{
+			`{transport: {multicast: {qos: {enabled: true}}}}`,
+			"transport/multicast/qos/enabled",
+			func(c *Config) *bool { return &c.MulticastQoS },
+		},
+		{
+			`{transport: {unicast: {compression: {enabled: true}}}}`,
+			"transport/unicast/compression/enabled",
+			func(c *Config) *bool { return &c.Compression },
+		},
+	} {
+		c, err := NewConfigFromString(tc.doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !*tc.field(&c) {
+			t.Errorf("%s=true was not applied", tc.path)
+		}
+		mustInsert(t, &c, tc.path, "false")
+		if *tc.field(&c) {
+			t.Errorf("%s=false did not turn it off", tc.path)
+		}
 	}
 }

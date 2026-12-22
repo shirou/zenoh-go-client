@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -26,7 +27,7 @@ func fastReconnect(c *zenoh.Config) {
 // dial again, re-declare the live Subscriber / Queryable / Publisher /
 // LivelinessToken, and resume data delivery.
 func TestReconnectRedeclaresAndResumes(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/reconnect/payload"
 
@@ -38,17 +39,8 @@ func TestReconnectRedeclaresAndResumes(t *testing.T) {
 		t.Fatalf("NewKeyExpr: %v", err)
 	}
 
-	var (
-		mu      sync.Mutex
-		samples []string
-	)
-	sub, err := subSession.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
-		Call: func(s zenoh.Sample) {
-			mu.Lock()
-			samples = append(samples, string(s.Payload().Bytes()))
-			mu.Unlock()
-		},
-	})
+	var samples zenohtest.SampleLog
+	sub, err := subSession.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{Call: samples.Add})
 	if err != nil {
 		t.Fatalf("DeclareSubscriber: %v", err)
 	}
@@ -79,11 +71,11 @@ func TestReconnectRedeclaresAndResumes(t *testing.T) {
 	defer pub.Drop()
 
 	// Before-restart data path.
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 	if err := pub.Put(zenoh.NewZBytesFromString("before"), nil); err != nil {
 		t.Fatalf("pre-restart Put: %v", err)
 	}
-	waitForSample(t, &mu, &samples, "before", 3*time.Second)
+	samples.WaitFor(t, "before", 3*time.Second)
 
 	restartZenohd(t)
 
@@ -91,12 +83,12 @@ func TestReconnectRedeclaresAndResumes(t *testing.T) {
 	// entities before a fresh Put reaches the subscriber.
 	waitForSessionReady(t, pubSession, 10*time.Second)
 	waitForSessionReady(t, subSession, 10*time.Second)
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	if err := pub.Put(zenoh.NewZBytesFromString("after"), nil); err != nil {
 		t.Fatalf("post-restart Put: %v", err)
 	}
-	waitForSample(t, &mu, &samples, "after", 5*time.Second)
+	samples.WaitFor(t, "after", 5*time.Second)
 
 	// Queryable survived: a Get from the publisher session reaches the
 	// re-declared Queryable on the subscriber session.
@@ -104,7 +96,7 @@ func TestReconnectRedeclaresAndResumes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("post-restart Get: %v", err)
 	}
-	got := collectGetPayloads(t, replies, 5*time.Second)
+	got := zenohtest.CollectPayloads(t, replies, 5*time.Second)
 	if !slices.Contains(got, "qbl-reply") {
 		t.Errorf("post-restart Queryable did not reply; got %v", got)
 	}
@@ -124,7 +116,7 @@ func TestReconnectRedeclaresAndResumes(t *testing.T) {
 //     cleared (future API: reconnect currently keeps the pointer populated
 //     across the hole, but both sentinels are part of the published contract).
 func TestReconnectPutDuringDisconnectErrors(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/reconnect/during"
 
@@ -215,27 +207,4 @@ func waitForSessionReady(t *testing.T, s *zenoh.Session, timeout time.Duration) 
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("session not ready within %v", timeout)
-}
-
-// waitForSample blocks until the guarded slice contains want, or fails
-// on timeout. The subscriber handler may be called from another
-// goroutine, so the slice is walked under mu.
-func waitForSample(t *testing.T, mu *sync.Mutex, samples *[]string, want string, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		for _, s := range *samples {
-			if s == want {
-				mu.Unlock()
-				return
-			}
-		}
-		mu.Unlock()
-		time.Sleep(50 * time.Millisecond)
-	}
-	mu.Lock()
-	got := slices.Clone(*samples)
-	mu.Unlock()
-	t.Fatalf("sample %q not seen within %v; got %v", want, timeout, got)
 }

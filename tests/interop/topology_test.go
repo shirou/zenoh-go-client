@@ -3,15 +3,13 @@
 package interop
 
 import (
-	"context"
 	"fmt"
-	"net"
 	"slices"
 	"sort"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -31,27 +29,8 @@ const (
 func requireChainInfra(t *testing.T) {
 	t.Helper()
 	for _, addr := range []string{"127.0.0.1:17447", "127.0.0.1:17448"} {
-		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-		if err != nil {
-			t.Skipf("chain router not reachable at %s (run `make interop-chain-up` first): %v", addr, err)
-		}
-		_ = conn.Close()
+		zenohtest.RequireReachable(t, "tcp", addr, "chain router", "interop-chain-up")
 	}
-}
-
-// openChainSession opens a session against the supplied endpoint with
-// the default reconnect config. Each chain test uses distinct endpoints
-// for the two sides so that messages must traverse the chain.
-func openChainSession(t *testing.T, endpoint string) *zenoh.Session {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cfg := zenoh.NewConfig().WithEndpoint(endpoint)
-	s, err := zenoh.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("zenoh.Open(%s): %v", endpoint, err)
-	}
-	return s
 }
 
 // TestChainPubSub publishes on router 1 and subscribes on router 2:
@@ -59,9 +38,9 @@ func openChainSession(t *testing.T, endpoint string) *zenoh.Session {
 func TestChainPubSub(t *testing.T) {
 	requireChainInfra(t)
 
-	pubSess := openChainSession(t, chainEndpoint1)
+	pubSess := zenohtest.MustOpen(t, chainEndpoint1)
 	defer pubSess.Close()
-	subSess := openChainSession(t, chainEndpoint2)
+	subSess := zenohtest.MustOpen(t, chainEndpoint2)
 	defer subSess.Close()
 
 	const key = "interop/chain/pubsub"
@@ -70,17 +49,8 @@ func TestChainPubSub(t *testing.T) {
 		t.Fatalf("NewKeyExpr: %v", err)
 	}
 
-	var (
-		mu      sync.Mutex
-		samples []string
-	)
-	sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
-		Call: func(s zenoh.Sample) {
-			mu.Lock()
-			samples = append(samples, string(s.Payload().Bytes()))
-			mu.Unlock()
-		},
-	})
+	var samples zenohtest.SampleLog
+	sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{Call: samples.Add})
 	if err != nil {
 		t.Fatalf("DeclareSubscriber: %v", err)
 	}
@@ -89,7 +59,7 @@ func TestChainPubSub(t *testing.T) {
 	// Chain propagation needs longer than the single-router case because
 	// the D_SUBSCRIBER INTEREST must traverse both router hops before
 	// zenohd1 will forward the first PUSH back to the publisher side.
-	time.Sleep(subPropagationDelay * 3)
+	time.Sleep(zenohtest.SubPropagationDelay * 3)
 
 	pub, err := pubSess.DeclarePublisher(ke, nil)
 	if err != nil {
@@ -103,10 +73,8 @@ func TestChainPubSub(t *testing.T) {
 		}
 	}
 
-	waitForSampleCount(t, &mu, &samples, 5, 5*time.Second)
-	mu.Lock()
-	got := slices.Clone(samples)
-	mu.Unlock()
+	samples.WaitCount(t, 5, 5*time.Second)
+	got := samples.Snapshot()
 	for i, s := range got {
 		want := fmt.Sprintf("chain-%d", i)
 		if s != want {
@@ -121,9 +89,9 @@ func TestChainPubSub(t *testing.T) {
 func TestChainGet(t *testing.T) {
 	requireChainInfra(t)
 
-	getSess := openChainSession(t, chainEndpoint1)
+	getSess := zenohtest.MustOpen(t, chainEndpoint1)
 	defer getSess.Close()
-	qblSess := openChainSession(t, chainEndpoint2)
+	qblSess := zenohtest.MustOpen(t, chainEndpoint2)
 	defer qblSess.Close()
 
 	const (
@@ -142,13 +110,13 @@ func TestChainGet(t *testing.T) {
 	}
 	defer qbl.Drop()
 
-	time.Sleep(subPropagationDelay * 3)
+	time.Sleep(zenohtest.SubPropagationDelay * 3)
 
 	replies, err := getSess.Get(ke, nil)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	payloads := collectGetPayloads(t, replies, 5*time.Second)
+	payloads := zenohtest.CollectPayloads(t, replies, 5*time.Second)
 	if len(payloads) != 1 || payloads[0] != reply {
 		t.Errorf("chain Get replies = %v, want [%q]", payloads, reply)
 	}
@@ -164,9 +132,9 @@ func TestChainGet(t *testing.T) {
 func TestChainKeyExprAliasResolution(t *testing.T) {
 	requireChainInfra(t)
 
-	pubSess := openChainSession(t, chainEndpoint1)
+	pubSess := zenohtest.MustOpen(t, chainEndpoint1)
 	defer pubSess.Close()
-	subSess := openChainSession(t, chainEndpoint2)
+	subSess := zenohtest.MustOpen(t, chainEndpoint2)
 	defer subSess.Close()
 
 	const key = "interop/chain/alias/deeply/nested/resource"
@@ -187,7 +155,7 @@ func TestChainKeyExprAliasResolution(t *testing.T) {
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay * 3)
+	time.Sleep(zenohtest.SubPropagationDelay * 3)
 
 	pub, err := pubSess.DeclarePublisher(ke, nil)
 	if err != nil {
@@ -235,26 +203,17 @@ func TestChainMultiPublishers(t *testing.T) {
 	)
 	ke, _ := zenoh.NewKeyExpr(key)
 
-	subSess := openChainSession(t, chainEndpoint2)
+	subSess := zenohtest.MustOpen(t, chainEndpoint2)
 	defer subSess.Close()
 
-	var (
-		mu      sync.Mutex
-		samples []string
-	)
-	sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
-		Call: func(s zenoh.Sample) {
-			mu.Lock()
-			samples = append(samples, string(s.Payload().Bytes()))
-			mu.Unlock()
-		},
-	})
+	var samples zenohtest.SampleLog
+	sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{Call: samples.Add})
 	if err != nil {
 		t.Fatalf("DeclareSubscriber: %v", err)
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay * 3)
+	time.Sleep(zenohtest.SubPropagationDelay * 3)
 
 	pubSessions := make([]*zenoh.Session, 0, numPubs)
 	defer func() {
@@ -263,7 +222,7 @@ func TestChainMultiPublishers(t *testing.T) {
 		}
 	}()
 	for p := 0; p < numPubs; p++ {
-		s := openChainSession(t, chainEndpoint1)
+		s := zenohtest.MustOpen(t, chainEndpoint1)
 		pubSessions = append(pubSessions, s)
 		pub, err := s.DeclarePublisher(ke, nil)
 		if err != nil {
@@ -278,11 +237,9 @@ func TestChainMultiPublishers(t *testing.T) {
 	}
 
 	want := numPubs * perPub
-	waitForSampleCount(t, &mu, &samples, want, 5*time.Second)
+	samples.WaitCount(t, want, 5*time.Second)
 
-	mu.Lock()
-	got := slices.Clone(samples)
-	mu.Unlock()
+	got := samples.Snapshot()
 	sort.Strings(got)
 	var expected []string
 	for p := 0; p < numPubs; p++ {
@@ -316,21 +273,14 @@ func TestChainMultiSubscribers(t *testing.T) {
 
 	type slot struct {
 		sess    *zenoh.Session
-		mu      sync.Mutex
-		samples []string
+		samples zenohtest.SampleLog
 	}
 	slots := make([]*slot, len(subEndpoints))
 	for i, ep := range subEndpoints {
-		s := openChainSession(t, ep)
+		s := zenohtest.MustOpen(t, ep)
 		sl := &slot{sess: s}
 		slots[i] = sl
-		sub, err := s.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
-			Call: func(smp zenoh.Sample) {
-				sl.mu.Lock()
-				sl.samples = append(sl.samples, string(smp.Payload().Bytes()))
-				sl.mu.Unlock()
-			},
-		})
+		sub, err := s.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{Call: sl.samples.Add})
 		if err != nil {
 			t.Fatalf("DeclareSubscriber[%d]: %v", i, err)
 		}
@@ -342,10 +292,10 @@ func TestChainMultiSubscribers(t *testing.T) {
 		}
 	}()
 
-	pubSess := openChainSession(t, chainEndpoint2)
+	pubSess := zenohtest.MustOpen(t, chainEndpoint2)
 	defer pubSess.Close()
 
-	time.Sleep(subPropagationDelay * 3)
+	time.Sleep(zenohtest.SubPropagationDelay * 3)
 
 	pub, err := pubSess.DeclarePublisher(ke, nil)
 	if err != nil {
@@ -360,10 +310,8 @@ func TestChainMultiSubscribers(t *testing.T) {
 	}
 
 	for i, sl := range slots {
-		waitForSampleCount(t, &sl.mu, &sl.samples, count, 5*time.Second)
-		sl.mu.Lock()
-		got := slices.Clone(sl.samples)
-		sl.mu.Unlock()
+		sl.samples.WaitCount(t, count, 5*time.Second)
+		got := sl.samples.Snapshot()
 		sort.Strings(got)
 		var want []string
 		for j := 0; j < count; j++ {
@@ -396,7 +344,7 @@ func TestChainMultiQueryables(t *testing.T) {
 		}
 	}()
 	for i, ep := range qblEndpoints {
-		s := openChainSession(t, ep)
+		s := zenohtest.MustOpen(t, ep)
 		qblSessions = append(qblSessions, s)
 		id := i
 		qbl, err := s.DeclareQueryable(ke, func(q *zenoh.Query) {
@@ -408,10 +356,10 @@ func TestChainMultiQueryables(t *testing.T) {
 		defer qbl.Drop()
 	}
 
-	getSess := openChainSession(t, chainEndpoint2)
+	getSess := zenohtest.MustOpen(t, chainEndpoint2)
 	defer getSess.Close()
 
-	time.Sleep(subPropagationDelay * 3)
+	time.Sleep(zenohtest.SubPropagationDelay * 3)
 
 	// ConsolidationNone is required: the three queryables reply with the
 	// same key, and the default ConsolidationAuto (= Latest) would dedupe
@@ -425,30 +373,10 @@ func TestChainMultiQueryables(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	payloads := collectGetPayloads(t, replies, 5*time.Second)
+	payloads := zenohtest.CollectPayloads(t, replies, 5*time.Second)
 	sort.Strings(payloads)
 	want := []string{"q0", "q1", "q2"}
 	if !slices.Equal(payloads, want) {
 		t.Errorf("replies = %v, want %v", payloads, want)
 	}
-}
-
-// waitForSampleCount blocks until the guarded slice has at least want
-// entries, or fails on timeout.
-func waitForSampleCount(t *testing.T, mu *sync.Mutex, samples *[]string, want int, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		n := len(*samples)
-		mu.Unlock()
-		if n >= want {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	mu.Lock()
-	got := slices.Clone(*samples)
-	mu.Unlock()
-	t.Fatalf("only %d/%d samples received within %v; got %v", len(got), want, timeout, got)
 }

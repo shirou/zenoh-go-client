@@ -3,201 +3,92 @@ package handshake
 import (
 	"bytes"
 	"context"
-	"errors"
-	"net"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 func TestDoResponderRoundtrip(t *testing.T) {
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-
-	initiator := newPipeLink(a)
-	responder := newPipeLink(b)
-
-	initCfg := DefaultConfig()
-	initCfg.ZID = wire.ZenohID{Bytes: []byte{0x01, 0x02, 0x03, 0x04}}
-	initCfg.WhatAmI = wire.WhatAmIPeer
-
-	respCfg := DefaultAcceptConfig()
-	respCfg.ZID = wire.ZenohID{Bytes: []byte{0xAA, 0xBB, 0xCC, 0xDD}}
-	respCfg.WhatAmI = wire.WhatAmIPeer
-
-	type pair struct {
-		res *Result
-		err error
+	initCfg := testConfig(wire.WhatAmIPeer, 0x01, 0x02, 0x03, 0x04)
+	respCfg := testConfig(wire.WhatAmIPeer, 0xAA, 0xBB, 0xCC, 0xDD)
+	initiator, responder := runBoth(t, initCfg, respCfg)
+	if initiator.err != nil || responder.err != nil {
+		t.Fatalf("initiator: %v, responder: %v", initiator.err, responder.err)
 	}
-	initCh := make(chan pair, 1)
-	respCh := make(chan pair, 1)
-
-	go func() {
-		r, err := DoInitiator(context.Background(), initiator, initCfg)
-		initCh <- pair{r, err}
-	}()
-	go func() {
-		r, err := DoResponder(context.Background(), responder, respCfg)
-		respCh <- pair{r, err}
-	}()
-
-	deadline := time.After(3 * time.Second)
-	var iRes, rRes pair
-	select {
-	case iRes = <-initCh:
-	case <-deadline:
-		t.Fatal("initiator stuck")
-	}
-	select {
-	case rRes = <-respCh:
-	case <-deadline:
-		t.Fatal("responder stuck")
-	}
-
-	if iRes.err != nil {
-		t.Fatalf("initiator err: %v", iRes.err)
-	}
-	if rRes.err != nil {
-		t.Fatalf("responder err: %v", rRes.err)
-	}
+	i, r := initiator.res, responder.res
 
 	// Each side identifies the other.
-	if !iRes.res.PeerZID.Equal(respCfg.ZID) {
-		t.Errorf("initiator peer zid = %v, want %v", iRes.res.PeerZID, respCfg.ZID)
+	if !i.PeerZID.Equal(respCfg.ZID) {
+		t.Errorf("initiator peer zid = %v, want %v", i.PeerZID, respCfg.ZID)
 	}
-	if !rRes.res.PeerZID.Equal(initCfg.ZID) {
-		t.Errorf("responder peer zid = %v, want %v", rRes.res.PeerZID, initCfg.ZID)
+	if !r.PeerZID.Equal(initCfg.ZID) {
+		t.Errorf("responder peer zid = %v, want %v", r.PeerZID, initCfg.ZID)
 	}
 
 	// initial_sn is symmetric: SHAKE128(my,peer) on each side.
-	if iRes.res.MyInitialSN != rRes.res.PeerInitialSN {
-		t.Errorf("initiator MyInitialSN=%d but responder PeerInitialSN=%d",
-			iRes.res.MyInitialSN, rRes.res.PeerInitialSN)
+	if i.MyInitialSN != r.PeerInitialSN {
+		t.Errorf("initiator MyInitialSN=%d but responder PeerInitialSN=%d", i.MyInitialSN, r.PeerInitialSN)
 	}
-	if rRes.res.MyInitialSN != iRes.res.PeerInitialSN {
-		t.Errorf("responder MyInitialSN=%d but initiator PeerInitialSN=%d",
-			rRes.res.MyInitialSN, iRes.res.PeerInitialSN)
+	if r.MyInitialSN != i.PeerInitialSN {
+		t.Errorf("responder MyInitialSN=%d but initiator PeerInitialSN=%d", r.MyInitialSN, i.PeerInitialSN)
 	}
 
 	// Both negotiated the same QoS / batch / resolution.
-	if iRes.res.QoSEnabled != rRes.res.QoSEnabled {
-		t.Errorf("QoS mismatch: initiator=%v responder=%v", iRes.res.QoSEnabled, rRes.res.QoSEnabled)
+	if i.QoSEnabled != r.QoSEnabled {
+		t.Errorf("QoS mismatch: initiator=%v responder=%v", i.QoSEnabled, r.QoSEnabled)
 	}
-	if iRes.res.NegotiatedBatchSize != rRes.res.NegotiatedBatchSize {
-		t.Errorf("BatchSize mismatch: %d vs %d", iRes.res.NegotiatedBatchSize, rRes.res.NegotiatedBatchSize)
+	if i.NegotiatedBatchSize != r.NegotiatedBatchSize {
+		t.Errorf("BatchSize mismatch: %d vs %d", i.NegotiatedBatchSize, r.NegotiatedBatchSize)
+	}
+	if i.NegotiatedResolution != r.NegotiatedResolution {
+		t.Errorf("Resolution mismatch: %#x vs %#x", i.NegotiatedResolution, r.NegotiatedResolution)
 	}
 }
 
 // TestDoResponderConnectionToSelf verifies the responder side
 // fires CONNECTION_TO_SELF when an INIT SYN arrives bearing the
-// responder's own ZID.
+// responder's own ZID, and tells the initiator so.
 func TestDoResponderConnectionToSelf(t *testing.T) {
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-	initiator := newPipeLink(a)
-	responder := newPipeLink(b)
-
-	zid := wire.ZenohID{Bytes: bytes.Repeat([]byte{0x42}, 16)}
-
-	initCfg := DefaultConfig()
-	initCfg.ZID = zid
-	initCfg.WhatAmI = wire.WhatAmIPeer
-
-	respCfg := DefaultAcceptConfig()
-	respCfg.ZID = zid
-	respCfg.WhatAmI = wire.WhatAmIPeer
-
-	respCh := make(chan error, 1)
-	go func() {
-		_, err := DoResponder(context.Background(), responder, respCfg)
-		respCh <- err
-	}()
-	// Initiator will detect the same condition on its INIT ACK; ignore that.
-	go func() { _, _ = DoInitiator(context.Background(), initiator, initCfg) }()
-
-	select {
-	case err := <-respCh:
-		if !IsConnectionToSelf(err) {
-			t.Errorf("responder err = %v, want CONNECTION_TO_SELF", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("responder did not detect CONNECTION_TO_SELF")
-	}
+	cfg := testConfig(wire.WhatAmIPeer, bytes.Repeat([]byte{0x42}, 16)...)
+	initiator, responder := runBoth(t, cfg, cfg)
+	wantCloseReason(t, "responder", responder.err, wire.CloseReasonConnectionToSelf)
+	wantCloseReason(t, "initiator", initiator.err, wire.CloseReasonConnectionToSelf)
 }
 
-// TestDoResponderCookieMismatch sanity-checks the cookie
-// verification by injecting a tampered OPEN SYN. The responder should
-// CLOSE rather than continue.
+// TestDoResponderCookieMismatch: an OPEN SYN that does not echo the
+// cookie of the INIT ACK is refused with a CLOSE.
 func TestDoResponderCookieMismatch(t *testing.T) {
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-	initiator := newPipeLink(a)
-	responder := newPipeLink(b)
-
-	respCfg := DefaultAcceptConfig()
-	respCfg.ZID = wire.ZenohID{Bytes: []byte{0x01}}
-	respCfg.WhatAmI = wire.WhatAmIPeer
-
+	initiator, responder := testutil.NewPipeLinks(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 	respCh := make(chan error, 1)
 	go func() {
-		_, err := DoResponder(context.Background(), responder, respCfg)
+		_, err := DoResponder(ctx, responder, testConfig(wire.WhatAmIPeer, 0x01))
 		respCh <- err
 	}()
 
-	// Initiator-shaped sender: send a normal INIT SYN, ignore the INIT
-	// ACK's cookie, and send an OPEN SYN with garbage bytes in the cookie
-	// slot.
-	go func() {
-		initSyn := &wire.Init{
-			Ack:         false,
-			Version:     wire.ProtoVersion,
-			ZID:         wire.ZenohID{Bytes: []byte{0x99, 0x88}},
-			WhatAmI:     wire.WhatAmIPeer,
-			HasSizeInfo: true,
-			Resolution:  wire.DefaultResolution,
-			BatchSize:   65535,
-		}
-		_ = writeTransport(initiator, initSyn)
-		// Drain the INIT ACK so the responder isn't blocked on its write.
-		_, _ = readInitAck(initiator)
-		// Send OPEN SYN with a deliberately-wrong cookie.
-		openSyn := &wire.Open{
-			Ack:       false,
-			Lease:     1000,
-			InitialSN: 0,
-			Cookie:    []byte("not-the-real-cookie"),
-		}
-		_ = writeTransport(initiator, openSyn)
-		// Drain whatever the responder writes (CLOSE) so it isn't
-		// blocked on the sync pipe and can return.
-		buf := make([]byte, 65535)
-		_, _ = initiator.ReadBatch(buf)
-	}()
-
-	select {
-	case err := <-respCh:
-		if err == nil {
-			t.Fatal("responder accepted bogus cookie")
-		}
-		if !errIsCookieMismatch(err) {
-			t.Logf("responder err: %v", err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("responder did not return on bad cookie")
+	if err := writeTransport(initiator, &wire.Init{
+		Version:     wire.ProtoVersion,
+		ZID:         wire.ZenohID{Bytes: []byte{0x99, 0x88}},
+		WhatAmI:     wire.WhatAmIPeer,
+		HasSizeInfo: true,
+		Resolution:  wire.DefaultResolution,
+		BatchSize:   65535,
+	}); err != nil {
+		t.Fatalf("write INIT SYN: %v", err)
 	}
-}
-
-func errIsCookieMismatch(err error) bool {
-	if err == nil {
-		return false
+	if _, err := readInitAck(initiator); err != nil {
+		t.Fatalf("read INIT ACK: %v", err)
 	}
-	var ce *CloseReasonErr
-	if errors.As(err, &ce) {
-		return ce.Reason == wire.CloseReasonInvalid
+	if err := writeTransport(initiator, &wire.Open{Lease: 1000, Cookie: []byte("not-the-real-cookie")}); err != nil {
+		t.Fatalf("write OPEN SYN: %v", err)
 	}
-	return true
+	_, err := readOpenAck(initiator)
+	wantCloseReason(t, "initiator", err, wire.CloseReasonInvalid)
+	if err := <-respCh; err == nil || !strings.Contains(err.Error(), "cookie mismatch") {
+		t.Errorf("responder err = %v, want a cookie mismatch", err)
+	}
 }

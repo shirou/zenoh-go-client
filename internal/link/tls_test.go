@@ -1,7 +1,6 @@
 package link
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"io"
@@ -88,34 +87,8 @@ func exchange(t *testing.T, dialed Link, accepted <-chan acceptedTLS) Link {
 	if a.handshakeErr != nil {
 		t.Fatalf("server handshake: %v", a.handshakeErr)
 	}
-	roundtrip(t, dialed, a.link)
+	exchangeBatches(t, dialed, a.link)
 	return a.link
-}
-
-// roundtrip sends "ping" from client to srv and "pong" back.
-func roundtrip(t *testing.T, client, srv Link) {
-	t.Helper()
-	if err := client.WriteBatch([]byte("ping")); err != nil {
-		t.Fatalf("client write: %v", err)
-	}
-	buf := make([]byte, 64)
-	n, err := srv.ReadBatch(buf)
-	if err != nil {
-		t.Fatalf("server read: %v", err)
-	}
-	if !bytes.Equal(buf[:n], []byte("ping")) {
-		t.Fatalf("server got %q", buf[:n])
-	}
-	if err := srv.WriteBatch([]byte("pong")); err != nil {
-		t.Fatalf("server write: %v", err)
-	}
-	n, err = client.ReadBatch(buf)
-	if err != nil {
-		t.Fatalf("client read: %v", err)
-	}
-	if !bytes.Equal(buf[:n], []byte("pong")) {
-		t.Fatalf("client got %q", buf[:n])
-	}
 }
 
 func dialTLS(t *testing.T, addr locator.Locator, cfg *TLSConfig) (Link, error) {
@@ -327,7 +300,7 @@ func TestTLSCloseOnExpiration(t *testing.T) {
 
 			if !tc.client && !tc.server {
 				time.Sleep(time.Until(expiry) + 500*time.Millisecond)
-				roundtrip(t, dialed, a.link)
+				exchangeBatches(t, dialed, a.link)
 				return
 			}
 			watched := a.link

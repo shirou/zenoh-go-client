@@ -1,13 +1,10 @@
 package handshake
 
 import (
-	"context"
 	"encoding/hex"
 	"errors"
-	"net"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/wire"
@@ -28,32 +25,12 @@ func TestUsrPwdHMAC(t *testing.T) {
 // returns their errors.
 func handshakeWithAuth(t *testing.T, initiator, responder *UsrPwd) (initErr, respErr error) {
 	t.Helper()
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
-
-	initCfg := DefaultConfig()
-	initCfg.ZID = wire.ZenohID{Bytes: []byte{0x01}}
-	initCfg.WhatAmI = wire.WhatAmIClient
+	initCfg := testConfig(wire.WhatAmIClient, 0x01)
 	initCfg.UsrPwd = initiator
-	respCfg := DefaultAcceptConfig()
-	respCfg.ZID = wire.ZenohID{Bytes: []byte{0x02}}
-	respCfg.WhatAmI = wire.WhatAmIPeer
+	respCfg := testConfig(wire.WhatAmIPeer, 0x02)
 	respCfg.UsrPwd = responder
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	initCh := make(chan error, 1)
-	respCh := make(chan error, 1)
-	go func() {
-		_, err := DoInitiator(ctx, newPipeLink(a), initCfg)
-		initCh <- err
-	}()
-	go func() {
-		_, err := DoResponder(ctx, newPipeLink(b), respCfg)
-		respCh <- err
-	}()
-	return <-initCh, <-respCh
+	i, r := runBoth(t, initCfg, respCfg)
+	return i.err, r.err
 }
 
 // TestFindUsrPwdChecksEncoding: each handshake step carries the
@@ -97,10 +74,7 @@ func TestUsrPwdHandshake(t *testing.T) {
 				t.Errorf("responder err = %v, want %v", respErr, tc.respErr)
 			}
 			// zenoh-rust refuses with a generic CLOSE.
-			var closeErr *CloseReasonErr
-			if !errors.As(initErr, &closeErr) || closeErr.Reason != wire.CloseReasonGeneric {
-				t.Errorf("initiator err = %v, want a generic CLOSE from the responder", initErr)
-			}
+			wantCloseReason(t, "initiator", initErr, wire.CloseReasonGeneric)
 		})
 	}
 

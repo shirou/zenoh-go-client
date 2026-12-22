@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
-	"github.com/shirou/zenoh-go-client/internal/session/handshake"
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -18,25 +18,12 @@ import (
 func TestRunFramesBatchesForCompression(t *testing.T) {
 	const batchSize = 100
 	for _, compression := range []bool{true, false} {
-		clientLink, serverLink := newPipeLinks()
+		clientLink, serverLink := testutil.NewPipeLinks(t)
 		s := New()
-		if err := s.BeginHandshake(); err != nil {
-			t.Fatal(err)
-		}
-		rt, err := s.Run(RunConfig{
-			Link: clientLink,
-			Result: &handshake.Result{
-				PeerZID:              wire.ZenohID{Bytes: []byte{0x02}},
-				PeerWhatAmI:          wire.WhatAmIPeer,
-				NegotiatedBatchSize:  batchSize,
-				NegotiatedResolution: wire.DefaultResolution,
-				CompressionEnabled:   compression,
-			},
-			OutQSize: 2048,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		res := stubResult()
+		res.NegotiatedBatchSize = batchSize
+		res.CompressionEnabled = compression
+		rt := runStub(t, s, clientLink, res)
 		// One-byte random messages pack a FRAME up to the batcher's exact
 		// limit and do not compress. The pipe blocks the first write until
 		// the loop below reads, so the rest queue up and fill whole batches.
@@ -45,9 +32,7 @@ func TestRunFramesBatchesForCompression(t *testing.T) {
 			t.Fatal(err)
 		}
 		for i := range msgs {
-			if !rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: msgs[i : i+1], Reliable: true}}) {
-				t.Fatal("Enqueue failed")
-			}
+			enqueue(t, rt, &transport.OutboundMessage{Encoded: msgs[i : i+1], Reliable: true})
 		}
 
 		buf := make([]byte, codec.MaxBatchSize)

@@ -6,17 +6,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/link"
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // silentPeer drains whatever the other side writes and never replies,
 // modelling a peer that accepted the TCP connection but stalls.
-func silentPeer(t *testing.T, link *pipeLink) {
-	t.Helper()
+func silentPeer(lnk link.Link) {
 	go func() {
 		buf := make([]byte, 65535)
 		for {
-			if _, err := link.ReadBatch(buf); err != nil {
+			if _, err := lnk.ReadBatch(buf); err != nil {
 				return
 			}
 		}
@@ -40,18 +41,13 @@ func returnsWithin(t *testing.T, d time.Duration, fn func() error) error {
 }
 
 func TestHandshakeAbortsOnDeadline(t *testing.T) {
-	clientLink, serverLink := newPipeLinks()
-	defer serverLink.Close()
-	silentPeer(t, serverLink)
-
-	cfg := DefaultConfig()
-	cfg.ZID = wire.RandomZenohID()
-	cfg.WhatAmI = wire.WhatAmIClient
+	clientLink, serverLink := testutil.NewPipeLinks(t)
+	silentPeer(serverLink)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 	err := returnsWithin(t, 2*time.Second, func() error {
-		_, err := DoInitiator(ctx, clientLink, cfg)
+		_, err := DoInitiator(ctx, clientLink, testConfig(wire.WhatAmIClient, 0x01))
 		return err
 	})
 	if !errors.Is(err, context.DeadlineExceeded) {

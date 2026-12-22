@@ -2,7 +2,6 @@ package handshake
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -10,40 +9,54 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// Config captures the locally-chosen parameters the initiator
-// proposes during INIT/OPEN.
+// Config captures the locally-chosen parameters of either side of the
+// INIT/OPEN exchange: what the initiator proposes, or what the responder
+// is prepared to accept. Negotiable fields settle on the smaller value.
 type Config struct {
-	ZID            wire.ZenohID
-	WhatAmI        wire.WhatAmI
-	BatchSize      uint16 // max batch size we are willing to receive
-	LeaseMillis    uint64 // lease duration we propose (milliseconds)
-	Resolution     wire.Resolution
-	EnableQoS      bool // include QoS Unit ext in INIT SYN
-	MaxMessageSize int  // cap for FRAGMENT reassembly
-	// EnableCompression offers LZ4 batch compression; it is used only if
-	// the responder offers it too.
+	ZID         wire.ZenohID
+	WhatAmI     wire.WhatAmI
+	BatchSize   uint16 // max batch size we are willing to receive
+	LeaseMillis uint64 // lease duration we propose (milliseconds)
+	Resolution  wire.Resolution
+	EnableQoS   bool // offer or accept the QoS lanes
+	// EnableCompression offers or accepts LZ4 batch compression; it is
+	// used only if both sides enable it.
 	EnableCompression bool
 	// ExpectedZID, when non-empty, is the ZID the responder must present in
-	// its INIT ACK. This guards against stale or reused locators only; it is
-	// not peer authentication, since HELLO and INIT ACK ZIDs are both
-	// unauthenticated.
+	// its INIT ACK; only the initiator checks it. This guards against stale
+	// or reused locators only; it is not peer authentication, since HELLO
+	// and INIT ACK ZIDs are both unauthenticated.
 	ExpectedZID wire.ZenohID
-	// UsrPwd, when it holds credentials, authenticates this side to the
-	// responder.
+	// UsrPwd is the user/password authentication; nil when it is off. An
+	// initiator logs in with its credentials, if it has any. A responder
+	// requires initiators to log in as a user of its Dictionary.
 	UsrPwd *UsrPwd
 }
 
 // DefaultConfig builds a config with the project-wide defaults
-// (batch_size=65535, lease=10s, resolution=0x0A, QoS enabled, 1 GiB
-// reassembly cap). Caller must fill ZID and WhatAmI.
+// (batch_size=65535, lease=10s, resolution=0x0A, QoS enabled). Caller
+// must fill ZID and WhatAmI.
 func DefaultConfig() Config {
 	return Config{
-		BatchSize:      codec.MaxBatchSize,
-		LeaseMillis:    10_000,
-		Resolution:     wire.DefaultResolution,
-		EnableQoS:      true,
-		MaxMessageSize: 1 << 30,
+		BatchSize:   codec.MaxBatchSize,
+		LeaseMillis: 10_000,
+		Resolution:  wire.DefaultResolution,
+		EnableQoS:   true,
 	}
+}
+
+// validate checks the fields both sides need; errPrefix names the side.
+func (c *Config) validate(errPrefix string) error {
+	if !c.ZID.IsValid() {
+		return fmt.Errorf("%s: local ZID must be 1..16 bytes", errPrefix)
+	}
+	if c.BatchSize == 0 {
+		return fmt.Errorf("%s: BatchSize must be > 0", errPrefix)
+	}
+	if c.LeaseMillis == 0 {
+		return fmt.Errorf("%s: LeaseMillis must be > 0", errPrefix)
+	}
+	return nil
 }
 
 // Result is the negotiated post-handshake state both peers agreed on.
@@ -93,14 +106,8 @@ func DoInitiator(ctx context.Context, lnk link.Link, cfg Config) (*Result, error
 }
 
 func doHandshake(lnk link.Link, cfg Config) (*Result, error) {
-	if !cfg.ZID.IsValid() {
-		return nil, fmt.Errorf("handshake: local ZID must be 1..16 bytes")
-	}
-	if cfg.BatchSize == 0 {
-		return nil, fmt.Errorf("handshake: BatchSize must be > 0")
-	}
-	if cfg.LeaseMillis == 0 {
-		return nil, fmt.Errorf("handshake: LeaseMillis must be > 0")
+	if err := cfg.validate("handshake"); err != nil {
+		return nil, err
 	}
 
 	// --- INIT SYN ---
@@ -114,9 +121,7 @@ func doHandshake(lnk link.Link, cfg Config) (*Result, error) {
 		BatchSize:   cfg.BatchSize,
 	}
 	if cfg.EnableQoS {
-		initSyn.Extensions = append(initSyn.Extensions, codec.Extension{
-			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
-		})
+		initSyn.Extensions = append(initSyn.Extensions, qosExt())
 	}
 	if cfg.EnableCompression {
 		initSyn.Extensions = append(initSyn.Extensions, compressionExt())
@@ -184,12 +189,14 @@ func doHandshake(lnk link.Link, cfg Config) (*Result, error) {
 		InitialSN:    myInitialSN,
 		Cookie:       initAck.Cookie,
 	}
+	// QoS is negotiated at INIT: if the peer echoed the QoS ext in INIT ACK,
+	// transport lanes are enabled. OPEN ACK may or may not echo it; we
+	// don't require it there (matching zenoh-rust).
+	qosAccepted := cfg.EnableQoS && hasQoSExt(initAck.Extensions)
 	// Echo QoS in OPEN SYN if both sides agreed at INIT time
 	// (spec open-accept.adoc §OpenSyn Extensions).
-	if cfg.EnableQoS && hasQoSExt(initAck.Extensions) {
-		openSyn.Extensions = append(openSyn.Extensions, codec.Extension{
-			Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
-		})
+	if qosAccepted {
+		openSyn.Extensions = append(openSyn.Extensions, qosExt())
 	}
 	if authenticate {
 		ext, err := usrpwdOpenSynExt(cfg.UsrPwd, initAck.Extensions)
@@ -225,11 +232,6 @@ func doHandshake(lnk link.Link, cfg Config) (*Result, error) {
 	}
 	peerInitialSN := openAck.InitialSN
 
-	// QoS is negotiated at INIT: if the peer echoed the QoS ext in INIT ACK,
-	// transport lanes are enabled. OPEN ACK may or may not echo it; we
-	// don't require it there (matching zenoh-rust).
-	qosAccepted := cfg.EnableQoS && hasQoSExt(initAck.Extensions)
-
 	return &Result{
 		PeerZID:              initAck.ZID,
 		PeerWhatAmI:          initAck.WhatAmI,
@@ -242,6 +244,13 @@ func doHandshake(lnk link.Link, cfg Config) (*Result, error) {
 		QoSEnabled:           qosAccepted,
 		CompressionEnabled:   cfg.EnableCompression && hasCompressionExt(initAck.Extensions),
 	}, nil
+}
+
+// qosExt builds the QoS Unit extension.
+func qosExt() codec.Extension {
+	return codec.Extension{
+		Header: codec.ExtHeader{ID: wire.ExtIDQoS, Encoding: codec.ExtEncUnit},
+	}
 }
 
 // hasQoSExt reports whether the chain contains the QoS Unit (ID 0x01) ext.
@@ -366,10 +375,4 @@ type CloseReasonErr struct {
 
 func (e *CloseReasonErr) Error() string {
 	return fmt.Sprintf("peer closed session (reason 0x%02x)", e.Reason)
-}
-
-// IsConnectionToSelf reports whether err is a CLOSE with CONNECTION_TO_SELF.
-func IsConnectionToSelf(err error) bool {
-	var c *CloseReasonErr
-	return errors.As(err, &c) && c.Reason == wire.CloseReasonConnectionToSelf
 }

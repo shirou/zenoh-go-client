@@ -25,9 +25,6 @@ func TestRuntimeSetRegisterUnregister(t *testing.T) {
 	if got := s.RuntimeFor(zidB); got != rtB {
 		t.Errorf("RuntimeFor(B) = %p, want %p", got, rtB)
 	}
-	if got := s.AnyRuntime(); got != rtA && got != rtB {
-		t.Errorf("AnyRuntime returned a stranger: %p", got)
-	}
 
 	snap := s.SnapshotRuntimes()
 	if len(snap) != 2 {
@@ -55,10 +52,6 @@ func TestRuntimeSetRegisterUnregister(t *testing.T) {
 	s.UnregisterRuntime(zidB, nil)
 	if got := s.RuntimeFor(zidB); got != nil {
 		t.Errorf("force-Unregister(B) failed: %p", got)
-	}
-
-	if got := s.AnyRuntime(); got != nil {
-		t.Errorf("AnyRuntime after empty = %p, want nil", got)
 	}
 }
 

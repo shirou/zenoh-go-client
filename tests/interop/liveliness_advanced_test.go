@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -15,7 +16,7 @@ import (
 // The router must replay the alive token as a Put Sample even though
 // the subscriber missed the original declare.
 func TestLivelinessHistoryReplay(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/live/history"
 
@@ -24,7 +25,7 @@ func TestLivelinessHistoryReplay(t *testing.T) {
 	defer tok.close(t)
 	tok.waitFor(t, readyMarker, readyTimeout)
 	// Let the router register the token before the subscriber declares.
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	session := openGoSession(t)
 	defer session.Close()
@@ -72,7 +73,7 @@ func TestLivelinessHistoryReplay(t *testing.T) {
 // channel close. Without that terminator the caller would have no way
 // to know "all alive tokens delivered".
 func TestLivelinessGetTerminates(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		tokenKey = "interop/live/get/alpha"
@@ -91,7 +92,7 @@ func TestLivelinessGetTerminates(t *testing.T) {
 		t.Fatalf("DeclareToken: %v", err)
 	}
 	defer tok.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	asker := openGoSession(t)
 	defer asker.Close()
@@ -128,7 +129,7 @@ loop:
 // graceful undeclare — zenohd detects the dropped TCP connection and
 // revokes the token on the router side.
 func TestLivelinessTokenDeclarerKill(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/live/kill"
 
@@ -144,7 +145,7 @@ func TestLivelinessTokenDeclarerKill(t *testing.T) {
 		t.Fatalf("DeclareSubscriber: %v", err)
 	}
 	defer sub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	tok := startPython(t, "python_liveliness_token.py", "--key", key)
 	defer tok.close(t)

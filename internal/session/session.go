@@ -24,7 +24,7 @@ type Session struct {
 	userClose chan struct{}
 	closeOnce sync.Once
 
-	// logger is the session-scoped logger. Tests override via OptionLogger.
+	// logger is the session-scoped logger.
 	logger *slog.Logger
 
 	// stats counts traffic on every link of the session, unicast and
@@ -102,15 +102,6 @@ func (s *Session) finaliseUnmatchedQuery(requestID uint32) {
 
 // Option configures a Session at construction time.
 type Option func(*Session)
-
-// WithLogger overrides the default logger.
-func WithLogger(logger *slog.Logger) Option {
-	return func(s *Session) {
-		if logger != nil {
-			s.logger = logger
-		}
-	}
-}
 
 // WithMultiRuntime marks the session as hosting multiple parallel
 // runtimes (peer mode). The single-runtime state-machine guards in
@@ -195,19 +186,6 @@ func (s *Session) SnapshotRuntimes() []*Runtime {
 		out = append(out, rt)
 	}
 	return out
-}
-
-// AnyRuntime returns one currently-live Runtime, or nil if none. For
-// client-mode hot paths that only need "the" runtime; in peer mode the
-// choice between multiple runtimes is non-deterministic — callers that
-// care use ForEachRuntime instead.
-func (s *Session) AnyRuntime() *Runtime {
-	s.runtimesMu.RLock()
-	defer s.runtimesMu.RUnlock()
-	for _, rt := range s.runtimes {
-		return rt
-	}
-	return nil
 }
 
 // State returns the current lifecycle state.

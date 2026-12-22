@@ -261,11 +261,6 @@ func (o *Orchestrator) runAcceptLoop(ln link.Listener) {
 // resulting Runtime. On any failure the link is closed and we return so
 // the accept loop can take the next one.
 func (o *Orchestrator) handleAccepted(lnk link.Link) {
-	cfg := handshake.DefaultAcceptConfig()
-	cfg.ZID = o.cfg.ZID
-	cfg.WhatAmI = o.cfg.WhatAmI
-	cfg.UsrPwd = o.cfg.UsrPwd
-	cfg.EnableCompression = o.cfg.Compression
 	if err := o.inner.BeginHandshake(); err != nil {
 		_ = lnk.Close()
 		return
@@ -274,7 +269,7 @@ func (o *Orchestrator) handleAccepted(lnk link.Link) {
 	// would keep this goroutine (and therefore Close, which waits for
 	// peerWG) blocked indefinitely.
 	ctx, cancel := o.dialContext(handshakeTimeout)
-	result, err := handshake.DoResponder(ctx, lnk, cfg)
+	result, err := handshake.DoResponder(ctx, lnk, o.handshakeConfig())
 	cancel()
 	if err != nil {
 		// A refused login is worth an operator's attention; other
@@ -342,22 +337,14 @@ func (o *Orchestrator) dialOneAndRun(ctx context.Context, endpoint string, expec
 		_ = lnk.Close()
 		return nil, err
 	}
-	hcfg := handshake.DefaultConfig()
-	hcfg.ZID = o.cfg.ZID
-	hcfg.WhatAmI = o.cfg.WhatAmI
+	hcfg := o.handshakeConfig()
 	hcfg.ExpectedZID = expectedZID
-	hcfg.UsrPwd = o.cfg.UsrPwd
-	hcfg.EnableCompression = o.cfg.Compression
 	result, err := o.runInitiatorHandshake(ctx, true, lnk, hcfg)
 	if err != nil {
 		_ = lnk.Close()
 		return nil, fmt.Errorf("handshake: %w", err)
 	}
-	rt, err := o.startRuntimeForPeer(lnk, result, true)
-	if err != nil {
-		return nil, err
-	}
-	return rt, nil
+	return o.startRuntimeForPeer(lnk, result, true)
 }
 
 // startRuntimeForPeer wires up the Runtime, applies the duplicate-

@@ -42,21 +42,11 @@ func DialFirst(ctx context.Context, endpoints []string, cfg LinkConfig) (Link, e
 			break
 		}
 
-		loc, err := locator.Parse(ep)
-		if err != nil {
-			attempts = append(attempts, fmt.Errorf("parse %q: %w", ep, err))
-			continue
-		}
-		d := DialerFor(loc.Scheme)
-		if d == nil {
-			attempts = append(attempts, fmt.Errorf("%s: no dialer for scheme %q", ep, loc.Scheme))
-			continue
-		}
-		link, err := d.Dial(ctx, loc, cfg)
+		link, err := DialOne(ctx, ep, cfg)
 		if err == nil {
 			return link, nil
 		}
-		attempts = append(attempts, fmt.Errorf("%s: %w", ep, err))
+		attempts = append(attempts, err)
 	}
 	return nil, fmt.Errorf("dialer: all endpoints failed: %w", errors.Join(attempts...))
 }

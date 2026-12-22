@@ -15,127 +15,55 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// peerListenAddr binds a tcp/127.0.0.1:0 socket, reads the resolved port
-// out of it, and closes the socket so the test peer can re-bind it. Used
-// to discover a free port before bringing up two co-operating peer
-// sessions.
-func peerListenAddr(t *testing.T) string {
+// openMutualPeers opens two peers that listen and dial each other, and
+// waits until each has exactly one link: mutual dial races can briefly
+// install both directions.
+func openMutualPeers(t *testing.T) (a, b *Session) {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	epA, epB := "tcp/"+peerListenAddr(t), "tcp/"+peerListenAddr(t)
+	config := func(zid, listen, dial string) Config {
+		return Config{
+			Mode:            ModePeer,
+			ZID:             zid,
+			ListenEndpoints: []string{listen},
+			Endpoints:       []string{dial},
+			Scouting:        noScouting,
+		}
 	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
-}
-
-// TestPeerModeMutualConnect spins up two peer-mode sessions, each
-// listening on a free port and dialling the other. After a short stabili-
-// sation window each side must have one Runtime registered for the other,
-// matching the duplicate-connection tiebreak rule (canonical link only).
-func TestPeerModeMutualConnect(t *testing.T) {
-	addrA := peerListenAddr(t)
-	addrB := peerListenAddr(t)
-
-	cfgA := Config{
-		Mode:            ModePeer,
-		ZID:             "0a0a0a0a0a0a0a0a",
-		ListenEndpoints: []string{"tcp/" + addrA},
-		Endpoints:       []string{"tcp/" + addrB},
-	}
-	cfgB := Config{
-		Mode:            ModePeer,
-		ZID:             "0b0b0b0b0b0b0b0b",
-		ListenEndpoints: []string{"tcp/" + addrB},
-		Endpoints:       []string{"tcp/" + addrA},
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
 	var (
-		sA, sB *Session
-		errA   error
-		errB   error
-		wg     sync.WaitGroup
+		errA, errB error
+		wg         sync.WaitGroup
 	)
-	wg.Go(func() { sA, errA = Open(ctx, cfgA) })
-	wg.Go(func() { sB, errB = Open(ctx, cfgB) })
+	wg.Go(func() { a, errA = tryOpen(config("0a0a0a0a0a0a0a0a", epA, epB)) })
+	wg.Go(func() { b, errB = tryOpen(config("0b0b0b0b0b0b0b0b", epB, epA)) })
 	wg.Wait()
-	if errA != nil {
-		t.Fatalf("Open(A): %v", errA)
-	}
-	if errB != nil {
-		t.Fatalf("Open(B): %v", errB)
-	}
-	defer sA.Close()
-	defer sB.Close()
-
-	// Wait for both sides to converge to exactly one runtime entry per
-	// peer. Mutual dial races can briefly install both directions.
-	if err := waitForCondition(2*time.Second, func() bool {
-		return countRuntimes(sA) == 1 && countRuntimes(sB) == 1
-	}); err != nil {
-		t.Fatalf("convergence: A=%d B=%d", countRuntimes(sA), countRuntimes(sB))
-	}
-
-	// Each session knows the other's ZID via the registry.
-	if !hasPeerZID(sA, sB.ZId()) {
-		t.Errorf("session A has no runtime for B (zid=%s)", sB.ZId())
-	}
-	if !hasPeerZID(sB, sA.ZId()) {
-		t.Errorf("session B has no runtime for A (zid=%s)", sA.ZId())
-	}
-}
-
-// TestPeerModePeersZId asserts that PeersZId returns the partner peer
-// after both sessions have converged.
-func TestPeerModePeersZId(t *testing.T) {
-	addrA := peerListenAddr(t)
-	addrB := peerListenAddr(t)
-	cfgA := Config{
-		Mode:            ModePeer,
-		ZID:             "a1a1a1a1a1a1a1a1",
-		ListenEndpoints: []string{"tcp/" + addrA},
-		Endpoints:       []string{"tcp/" + addrB},
-	}
-	cfgB := Config{
-		Mode:            ModePeer,
-		ZID:             "b2b2b2b2b2b2b2b2",
-		ListenEndpoints: []string{"tcp/" + addrB},
-		Endpoints:       []string{"tcp/" + addrA},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	var (
-		sA, sB *Session
-		errA   error
-		errB   error
-		wg     sync.WaitGroup
-	)
-	wg.Go(func() { sA, errA = Open(ctx, cfgA) })
-	wg.Go(func() { sB, errB = Open(ctx, cfgB) })
-	wg.Wait()
+	t.Cleanup(func() {
+		for _, s := range []*Session{a, b} {
+			if s != nil {
+				_ = s.Close()
+			}
+		}
+	})
 	if errA != nil || errB != nil {
 		t.Fatalf("Open: A=%v B=%v", errA, errB)
 	}
-	defer sA.Close()
-	defer sB.Close()
+	waitRuntimes(t, a, 1)
+	waitRuntimes(t, b, 1)
+	return a, b
+}
 
-	if err := waitForCondition(2*time.Second, func() bool {
-		return len(sA.PeersZId()) == 1 && len(sB.PeersZId()) == 1
-	}); err != nil {
-		t.Fatalf("PeersZId did not converge: A=%v B=%v", sA.PeersZId(), sB.PeersZId())
-	}
-	if got := sA.PeersZId()[0]; got.String() != sB.ZId().String() {
-		t.Errorf("A.PeersZId = %v, want %v", got, sB.ZId())
-	}
-	if got := sB.PeersZId()[0]; got.String() != sA.ZId().String() {
-		t.Errorf("B.PeersZId = %v, want %v", got, sA.ZId())
-	}
-	if len(sA.RoutersZId()) != 0 {
-		t.Errorf("A.RoutersZId = %v, want empty", sA.RoutersZId())
+// TestPeerModeMutualConnect: two peers dialling each other settle on one
+// link, as the duplicate-connection tiebreak rule demands, and each
+// reports the other as its only peer.
+func TestPeerModeMutualConnect(t *testing.T) {
+	a, b := openMutualPeers(t)
+	for _, tc := range []struct{ s, other *Session }{{a, b}, {b, a}} {
+		if got := tc.s.PeersZId(); len(got) != 1 || !got[0].Equal(tc.other.ZId()) {
+			t.Errorf("%v: PeersZId = %v, want [%v]", tc.s.ZId(), got, tc.other.ZId())
+		}
+		if got := tc.s.RoutersZId(); len(got) != 0 {
+			t.Errorf("%v: RoutersZId = %v, want empty", tc.s.ZId(), got)
+		}
 	}
 }
 
@@ -191,46 +119,7 @@ func TestPeerModeCloseLeaks(t *testing.T) {
 		// other tests in this package; ignore those.
 		goleak.IgnoreTopFunction("github.com/shirou/zenoh-go-client/zenoh.Closure[...].Attach.func1"),
 	)
-	addrA := peerListenAddr(t)
-	addrB := peerListenAddr(t)
-	cfgA := Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tcp/" + addrA},
-		Endpoints:       []string{"tcp/" + addrB},
-		Scouting: ScoutingConfig{
-			MulticastMode: MulticastOff, // keep test focused; scouting separately covered
-		},
-	}
-	cfgB := Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tcp/" + addrB},
-		Endpoints:       []string{"tcp/" + addrA},
-		Scouting: ScoutingConfig{
-			MulticastMode: MulticastOff,
-		},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	var (
-		sA, sB *Session
-		errA   error
-		errB   error
-		wg     sync.WaitGroup
-	)
-	wg.Go(func() { sA, errA = Open(ctx, cfgA) })
-	wg.Go(func() { sB, errB = Open(ctx, cfgB) })
-	wg.Wait()
-	if errA != nil || errB != nil {
-		t.Fatalf("Open: A=%v B=%v", errA, errB)
-	}
-
-	if err := waitForCondition(2*time.Second, func() bool {
-		return countRuntimes(sA) == 1 && countRuntimes(sB) == 1
-	}); err != nil {
-		t.Fatalf("convergence failed")
-	}
-
+	sA, sB := openMutualPeers(t)
 	if err := sA.Close(); err != nil {
 		t.Errorf("Close(A): %v", err)
 	}
@@ -260,15 +149,13 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 		Endpoints: []string{group},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	sA, err := Open(ctx, cfgA)
+	// goleak runs before cleanup, so close the sessions by defer.
+	sA, err := tryOpen(cfgA)
 	if err != nil {
 		t.Fatalf("Open(A): %v", err)
 	}
 	defer sA.Close()
-	sB, err := Open(ctx, cfgB)
+	sB, err := tryOpen(cfgB)
 	if err != nil {
 		t.Fatalf("Open(B): %v", err)
 	}
@@ -303,11 +190,8 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 	}
 	defer sub.Drop()
 
-	// Give D_SUBSCRIBER (re-)flooding a moment to settle. With Step 6
-	// in place, B's Subscriber registration broadcasts D_SUBSCRIBER,
-	// and A's OnPeerJoin replays its own (none yet) — but the matching
-	// path on A doesn't gate Put delivery; multicast pub/sub flooding
-	// reaches B regardless.
+	// Give the D_SUBSCRIBER that B broadcasts a moment to settle. Put
+	// delivery does not depend on it: a multicast Put floods the group.
 	time.Sleep(150 * time.Millisecond)
 
 	putKE, err := NewKeyExpr("demo/multi/topic")
@@ -332,36 +216,14 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 }
 
 func TestScoutedDialRejectsZIDMismatch(t *testing.T) {
-	addrB := peerListenAddr(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	noScout := ScoutingConfig{MulticastMode: MulticastOff}
-	sB, err := Open(ctx, Config{
-		Mode:            ModePeer,
-		ZID:             "0b0b0b0b0b0b0b0b",
-		ListenEndpoints: []string{"tcp/" + addrB},
-		Scouting:        noScout,
-	})
-	if err != nil {
-		t.Fatalf("Open(B): %v", err)
-	}
-	defer sB.Close()
-	sA, err := Open(ctx, Config{
-		Mode:            ModePeer,
-		ZID:             "0a0a0a0a0a0a0a0a",
-		ListenEndpoints: []string{"tcp/" + peerListenAddr(t)},
-		Scouting:        noScout,
-	})
-	if err != nil {
-		t.Fatalf("Open(A): %v", err)
-	}
-	defer sA.Close()
+	epB := "tcp/" + peerListenAddr(t)
+	sB := openPeer(t, epB, Config{ZID: "0b0b0b0b0b0b0b0b"})
+	sA := openPeer(t, "tcp/"+peerListenAddr(t), Config{ZID: "0a0a0a0a0a0a0a0a"})
 
 	stale := scout.Hello{
 		WhatAmI:  wire.WhatAmIPeer,
 		ZID:      wire.ZenohID{Bytes: []byte{0x0e, 0x0e}},
-		Locators: []string{"tcp/" + addrB},
+		Locators: []string{epB},
 	}
 	sA.orch.DialDiscoveredPeer(stale)
 	if n := countRuntimes(sA); n != 0 {
@@ -376,54 +238,14 @@ func TestScoutedDialRejectsZIDMismatch(t *testing.T) {
 	}
 }
 
-func countRuntimes(s *Session) int {
-	return len(s.inner.SnapshotRuntimes())
-}
-
-func hasPeerZID(s *Session, peer Id) bool {
-	wireID := peer.ToWireID()
-	for _, rt := range s.inner.SnapshotRuntimes() {
-		if got := rt.PeerZIDBytes(); fmt.Sprintf("%x", got) == fmt.Sprintf("%x", wireID.Bytes) {
-			return true
-		}
-	}
-	return false
-}
-
-func waitForCondition(timeout time.Duration, cond func() bool) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return nil
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if cond() {
-		return nil
-	}
-	return fmt.Errorf("condition not met within %s", timeout)
-}
-
 // TestPeerModeCloseWithSilentInboundClient covers a client that connects
 // to a peer's listener and never sends INIT SYN. Close must abort the
 // pending responder handshake rather than wait out the accept timeout.
 func TestPeerModeCloseWithSilentInboundClient(t *testing.T) {
 	addr := peerListenAddr(t)
-	cfg := Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tcp/" + addr},
-		Scouting:        ScoutingConfig{MulticastMode: MulticastOff},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	s, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-
+	s := openPeer(t, "tcp/"+addr, Config{})
 	conn, err := net.Dial("tcp", addr)
 	if err != nil {
-		_ = s.Close()
 		t.Fatalf("dial listener: %v", err)
 	}
 	defer conn.Close()

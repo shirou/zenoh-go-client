@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -55,7 +56,7 @@ func TestOpenContextAlreadyDone(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	cfg := zenoh.NewConfig().WithEndpoint(hostEndpoint)
+	cfg := zenoh.NewConfig().WithEndpoint(zenohtest.HostEndpoint)
 	sess, err := zenoh.Open(ctx, cfg)
 	if sess != nil {
 		_ = sess.Close()
@@ -69,7 +70,7 @@ func TestOpenContextAlreadyDone(t *testing.T) {
 // the Put entry path: a pre-cancelled ctx must yield ctx.Err() without
 // touching the outbound queue.
 func TestPutWithContextRejectsCancelled(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	session := openGoSession(t)
 	defer session.Close()
@@ -95,7 +96,7 @@ func TestPutWithContextRejectsCancelled(t *testing.T) {
 // the test proves the ctx cancel path — not the happy path — drives the
 // channel closed.
 func TestGetWithContextCancelClosesReplies(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	session := openGoSession(t)
 	defer session.Close()
@@ -126,7 +127,7 @@ func TestGetWithContextCancelClosesReplies(t *testing.T) {
 // TestGetWithContextAlreadyDone covers the entry guard for Get, matching
 // the Put/Delete tests above.
 func TestGetWithContextAlreadyDone(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	session := openGoSession(t)
 	defer session.Close()

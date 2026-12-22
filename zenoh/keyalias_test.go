@@ -1,7 +1,6 @@
 package zenoh
 
 import (
-	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -9,13 +8,7 @@ import (
 
 func nextKeyLog(t *testing.T, router *mockRouter) string {
 	t.Helper()
-	select {
-	case e := <-router.keyLog:
-		return e
-	case <-time.After(3 * time.Second):
-		t.Fatal("router saw no further D_KEYEXPR / U_KEYEXPR / PUSH / REQUEST")
-		return ""
-	}
+	return receive(t, router.keyLog, "further D_KEYEXPR / U_KEYEXPR / PUSH / REQUEST")
 }
 
 // expectAliasDeclared reads a D_KEYEXPR for key and returns its id.
@@ -94,17 +87,7 @@ func TestPublisherSendsFullKeyOnUndeclaredLink(t *testing.T) {
 }
 
 func TestDisableKeyAliases(t *testing.T) {
-	router := newMockRouter(t)
-	t.Cleanup(router.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	cfg.DisableKeyAliases = true
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sess.Close() })
+	router, sess := openMockSession(t, func(cfg *Config) { cfg.DisableKeyAliases = true })
 
 	ke, _ := NewKeyExpr("demo/alias/disabled")
 	pub, err := sess.DeclarePublisher(ke, nil)
@@ -132,7 +115,7 @@ func TestQuerierNamesKeyByAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectKeyLog(t, router, fmt.Sprintf("REQUEST %d/1/", id))
-	req := <-router.requests
+	req := receive(t, router.requests, "REQUEST")
 	router.injectResponseFinal(t, req.requestID)
 	for range replies {
 	}
@@ -200,18 +183,7 @@ func TestPublisherDroppedDuringOwnPut(t *testing.T) {
 
 // A new link has none of our aliases until replay declares them again.
 func TestAliasRedeclaredAfterReconnect(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	cfg.ReconnectInitial = 20 * time.Millisecond
-	cfg.ReconnectMax = 40 * time.Millisecond
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t, fastReconnect)
 
 	ke, _ := NewKeyExpr("demo/alias/reconnect")
 	pub, err := sess.DeclarePublisher(ke, nil)
@@ -236,26 +208,7 @@ func TestAliasRedeclaredAfterReconnect(t *testing.T) {
 // peer declared its publisher is caught up by replay.
 func TestAliasesBetweenGoPeers(t *testing.T) {
 	endpoint := "tcp/" + peerListenAddr(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	peer, err := Open(ctx, Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{endpoint},
-		Scouting:        ScoutingConfig{MulticastMode: MulticastOff},
-	})
-	if err != nil {
-		t.Fatalf("Open(peer): %v", err)
-	}
-	defer peer.Close()
-
-	client, err := Open(ctx, Config{Endpoints: []string{endpoint}})
-	if err != nil {
-		t.Fatalf("Open(client): %v", err)
-	}
-	defer client.Close()
-	if err := waitForCondition(2*time.Second, func() bool { return countRuntimes(peer) == 1 }); err != nil {
-		t.Fatalf("peer never registered the client link: %v", err)
-	}
+	client, peer := openClientPeer(t, endpoint, Config{}, Config{})
 	toPeer, _ := NewKeyExpr("demo/alias/to-peer")
 	atPeer := make(chan string, 4)
 	sub, err := peer.DeclareSubscriber(toPeer, Closure[Sample]{
@@ -315,11 +268,7 @@ func TestAliasesBetweenGoPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer peerPub.Drop()
-	late, err := Open(ctx, Config{Endpoints: []string{endpoint}})
-	if err != nil {
-		t.Fatalf("Open(late client): %v", err)
-	}
-	defer late.Close()
+	late := mustOpen(t, Config{Endpoints: []string{endpoint}})
 	atLate := make(chan string, 4)
 	lsub, err := late.DeclareSubscriber(fromPeer, Closure[Sample]{
 		Call: func(s Sample) { atLate <- s.KeyExpr().String() },
@@ -328,9 +277,7 @@ func TestAliasesBetweenGoPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer lsub.Drop()
-	if err := waitForCondition(2*time.Second, func() bool { return countRuntimes(peer) == 2 }); err != nil {
-		t.Fatalf("peer never registered the late client: %v", err)
-	}
+	waitRuntimes(t, peer, 2)
 	if err := waitForCondition(2*time.Second, func() bool {
 		for _, rt := range peer.snapshotAllRuntimes() {
 			if !rt.HasAlias(peerPub.alias.alias) {
@@ -349,12 +296,7 @@ func TestAliasesBetweenGoPeers(t *testing.T) {
 
 func expectSampleKey(t *testing.T, got <-chan string, want string) {
 	t.Helper()
-	select {
-	case k := <-got:
-		if k != want {
-			t.Errorf("sample on %q, want %q", k, want)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("no sample on %s", want)
+	if k := receive(t, got, "sample on "+want); k != want {
+		t.Errorf("sample on %q, want %q", k, want)
 	}
 }

@@ -2,7 +2,6 @@ package zenoh
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"encoding/json"
 	"testing"
@@ -13,27 +12,7 @@ import (
 // and with compression the wire bytes come out smaller than the messages,
 // which shows they are counted after compression.
 func TestStatsClientToPeer(t *testing.T) {
-	addr := peerListenAddr(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	peer, err := Open(ctx, Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tcp/" + addr},
-		Scouting:        ScoutingConfig{MulticastMode: MulticastOff},
-		Compression:     true,
-	})
-	if err != nil {
-		t.Fatalf("Open(peer): %v", err)
-	}
-	defer peer.Close()
-	client, err := Open(ctx, Config{Endpoints: []string{"tcp/" + addr}, Compression: true})
-	if err != nil {
-		t.Fatalf("Open(client): %v", err)
-	}
-	defer client.Close()
-	if err := waitForCondition(2*time.Second, func() bool { return countRuntimes(peer) == 1 }); err != nil {
-		t.Fatalf("peer never registered the client link: %v", err)
-	}
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{Compression: true}, Config{Compression: true})
 
 	got := make(chan struct{}, 1)
 	ke, err := NewKeyExpr("demo/stats")
@@ -52,11 +31,7 @@ func TestStatsClientToPeer(t *testing.T) {
 		if err := client.Put(ke, NewZBytes(payload), opts); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
-		select {
-		case <-got:
-		case <-time.After(3 * time.Second):
-			t.Fatal("subscriber did not receive the Put")
-		}
+		receive(t, got, "sample")
 	}
 
 	payload := bytes.Repeat([]byte(`{"temp":21.5}`), 2_000)

@@ -1,7 +1,6 @@
 package wire
 
 import (
-	"reflect"
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -199,7 +198,13 @@ func TestLayerMessageRoundtrip(t *testing.T) {
 		}
 		t.Cover(longCookie(c.msg, "INIT"), 0.5, "an INIT cookie over 255 bytes")
 		t.Cover(longCookie(c.msg, "OPEN"), 0.5, "an OPEN cookie over 255 bytes")
-		checkLayerRoundtrip(t, c, trailer)
+		checkRoundtrip(t, c.msg, func(r *codec.Reader) (codec.Encoder, error) {
+			h, err := r.DecodeHeader()
+			if err != nil {
+				return nil, err
+			}
+			return c.decode(r, h)
+		}, trailer)
 	}, pbt.CheckCoverage())
 }
 
@@ -213,33 +218,4 @@ func longCookie(m codec.Encoder, label string) bool {
 		return label == "OPEN" && len(m.Cookie) > 255
 	}
 	return false
-}
-
-func checkLayerRoundtrip(t pbt.TB, c layerCase, trailer []byte) {
-	t.Helper()
-	w := codec.NewWriter(64)
-	if err := c.msg.EncodeTo(w); err != nil {
-		t.Errorf("EncodeTo(%+v): %v", c.msg, err)
-		return
-	}
-	encoded := len(w.Bytes())
-	w.AppendBytes(trailer)
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Errorf("%s header: %v", c.label, err)
-		return
-	}
-	got, err := c.decode(r, h)
-	if err != nil {
-		t.Errorf("decode of %s: %v (bytes % x)", c.label, err, w.Bytes()[:encoded])
-		return
-	}
-	if diff := wireDiff(reflect.ValueOf(c.msg), reflect.ValueOf(got), "msg"); diff != "" {
-		t.Errorf("%s round trip: %s", c.label, diff)
-		return
-	}
-	if r.Len() != len(trailer) {
-		t.Errorf("decoding %s left %d bytes, want the %d-byte trailer", c.label, r.Len(), len(trailer))
-	}
 }

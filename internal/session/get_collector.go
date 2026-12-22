@@ -21,9 +21,6 @@ type InboundReply struct {
 	Err           *wire.ErrBody
 }
 
-// IsErr reports whether this is an ERR reply rather than a data reply.
-func (r InboundReply) IsErr() bool { return r.Err != nil }
-
 // getCollector tracks an in-flight Get: the channel where replies are
 // pushed and a signal for final termination.
 type getCollector struct {

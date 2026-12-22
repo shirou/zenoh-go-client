@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -18,7 +19,7 @@ import (
 // the test's value is catching regressions that break the operation
 // entirely (timeouts, OOM) or by orders of magnitude.
 func TestScaleDeclarePublishers(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 	benchDeclare(t, "pub",
 		func(session *zenoh.Session, i int) (dropper, error) {
 			ke, err := zenoh.NewKeyExpr(fmt.Sprintf("scale/pub/%d", i))
@@ -37,7 +38,7 @@ func TestScaleDeclarePublishers(t *testing.T) {
 // Subscribers. Handler is a no-op closure; we're measuring declare, not
 // delivery.
 func TestScaleDeclareSubscribers(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 	benchDeclare(t, "sub",
 		func(session *zenoh.Session, i int) (dropper, error) {
 			ke, err := zenoh.NewKeyExpr(fmt.Sprintf("scale/sub/%d", i))
@@ -108,7 +109,7 @@ func benchDeclare(t *testing.T, noun string, decl func(*zenoh.Session, int) (dro
 // under CongestionControl=Block is expected to deliver all samples, but
 // the loose bound accommodates GitHub runner variance.
 func TestScaleCrossPublish(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		nPublishers     = 100
@@ -151,7 +152,7 @@ func TestScaleCrossPublish(t *testing.T) {
 	})
 
 	// 100 D_SUBSCRIBER messages need a longer breather than the single-sub case.
-	time.Sleep(subPropagationDelay * 5)
+	time.Sleep(zenohtest.SubPropagationDelay * 5)
 
 	pubs := make([]*zenoh.Publisher, nPublishers)
 	for i := 0; i < nPublishers; i++ {
@@ -171,7 +172,7 @@ func TestScaleCrossPublish(t *testing.T) {
 		}
 	})
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	block := &zenoh.PutOptions{
 		CongestionControl: zenoh.CongestionControlBlock,
@@ -225,7 +226,7 @@ func TestScaleCrossPublish(t *testing.T) {
 // filter-correctness check (noiseHits==0) still holds even if the
 // router survives only long enough to process part of the noise.
 func TestScaleSparseSubscription(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		targetKey    = "scale/sparse/target"
@@ -262,7 +263,7 @@ func TestScaleSparseSubscription(t *testing.T) {
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	block := &zenoh.PutOptions{
 		CongestionControl: zenoh.CongestionControlBlock,
@@ -325,7 +326,7 @@ func TestScaleSparseSubscription(t *testing.T) {
 // Baseline measurement only — no pass/fail threshold beyond "all messages
 // arrive within the grace period".
 func TestScaleHighFrequencyThroughput(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		key       = "scale/highfreq"
@@ -363,7 +364,7 @@ func TestScaleHighFrequencyThroughput(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	block := &zenoh.PutOptions{
 		CongestionControl: zenoh.CongestionControlBlock,

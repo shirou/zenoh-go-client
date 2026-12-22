@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -21,7 +22,7 @@ import (
 // Subtests run in parallel — each opens its own sessions and uses a
 // size-derived key so cross-talk is impossible.
 func TestLargePayloadRoundTrip(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	cases := []struct {
 		name string
@@ -68,7 +69,7 @@ func runLargePayloadRoundTrip(t *testing.T, size int) {
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	payload := make([]byte, size)
 	// Pseudo-random fill so a buggy reassembly that emits zeros or

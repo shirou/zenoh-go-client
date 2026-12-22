@@ -2,6 +2,7 @@ package link
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -32,15 +33,14 @@ func TestOpenUnicastOnly(t *testing.T) {
 // multicast group on 127.0.0.1 with EnableSend + EnableListen + loopback
 // on (the default) so the listen socket sees what the send socket emits.
 func TestOpenSendListenLoopback(t *testing.T) {
+	// Port 0 confuses some OSes for multicast, so pick a port that is
+	// unlikely to be in use.
+	port := 17460 + int(time.Now().UnixNano()%200)
 	plan := MulticastPlan{
-		Group:        "224.0.0.225:0",
+		Group:        fmt.Sprintf("224.0.0.225:%d", port),
 		EnableSend:   true,
 		EnableListen: true,
 	}
-	// Ports of zero confuse some OSes for multicast; pick a range-safe
-	// random-ish port. Re-bind on collision.
-	port := 17460 + int(time.Now().UnixNano()%200)
-	plan.Group = "224.0.0.225:" + itoa(port)
 
 	s, err := OpenMulticast(plan)
 	if err != nil {
@@ -130,23 +130,4 @@ func TestOpenInvalidGroup(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error from malformed group")
 	}
-}
-
-func itoa(n int) string {
-	return formatPort(uint16(n))
-}
-
-func formatPort(p uint16) string {
-	const digits = "0123456789"
-	if p == 0 {
-		return "0"
-	}
-	var buf [5]byte
-	i := len(buf)
-	for p > 0 {
-		i--
-		buf[i] = digits[p%10]
-		p /= 10
-	}
-	return string(buf[i:])
 }

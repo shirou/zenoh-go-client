@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -23,7 +24,7 @@ import (
 // Key Expr"); when that happens subsequent subtests skip instead of
 // cascading spurious failures.
 func TestStartupOrdering(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	patterns := []struct {
 		name string
@@ -41,7 +42,7 @@ func TestStartupOrdering(t *testing.T) {
 	}
 	for _, p := range patterns {
 		t.Run(p.name, func(t *testing.T) {
-			requireZenohd(t)
+			zenohtest.RequireZenohd(t)
 			p.run(t)
 		})
 	}
@@ -85,7 +86,7 @@ func runPublisherBeforeSubscriber(t *testing.T) {
 	}
 	// Give the router a moment so the pre-sub sample cannot be in flight
 	// by the time DeclareSubscriber completes.
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	ch := make(chan zenoh.Sample, 4)
 	sub, err := subSession.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
@@ -96,7 +97,7 @@ func runPublisherBeforeSubscriber(t *testing.T) {
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	if err := pub.Put(zenoh.NewZBytesFromString("after-sub"), nil); err != nil {
 		t.Fatalf("post-sub Put: %v", err)
@@ -143,7 +144,7 @@ func runSubscriberBeforePublisher(t *testing.T) {
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	pub, err := pubSession.DeclarePublisher(ke, nil)
 	if err != nil {
@@ -151,7 +152,7 @@ func runSubscriberBeforePublisher(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	if err := pub.Put(zenoh.NewZBytesFromString("sample"), nil); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -188,13 +189,13 @@ func runQueryableBeforeGet(t *testing.T) {
 	}
 	defer qbl.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	replies, err := getSession.Get(ke, nil)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
 	}
-	payloads := collectPayloads(t, replies, 3*time.Second)
+	payloads := zenohtest.CollectPayloads(t, replies, 3*time.Second)
 	if !slices.Contains(payloads, "reply") {
 		t.Errorf("replies=%v, want one %q", payloads, "reply")
 	}
@@ -226,7 +227,7 @@ func runGetBeforeQueryable(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 
-	payloads := collectPayloads(t, replies, 4*time.Second)
+	payloads := zenohtest.CollectPayloads(t, replies, 4*time.Second)
 	if len(payloads) != 0 {
 		t.Errorf("received %d replies before Queryable existed: %v", len(payloads), payloads)
 	}
@@ -271,7 +272,7 @@ func runTokenBeforeLivelinessSub(t *testing.T, history bool) {
 	defer tok.Drop()
 
 	// Let the router register the token before the subscriber declares.
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	// Capacity 4 so any mistaken multi-event replay surfaces as a test
 	// failure rather than silently dropping on a full channel.
@@ -331,7 +332,7 @@ func runTokenBeforeLivelinessGet(t *testing.T) {
 	}
 	defer tok.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -361,33 +362,5 @@ loop:
 	}
 	if !slices.Contains(keys, key) {
 		t.Errorf("Liveliness.Get keys=%v, want one containing %q", keys, key)
-	}
-}
-
-// collectPayloads drains a Get reply channel and returns payload bytes in
-// arrival order. Errors on reply are logged but not fatal; a missing
-// RESPONSE_FINAL within timeout is fatal.
-func collectPayloads(t *testing.T, ch <-chan zenoh.Reply, timeout time.Duration) []string {
-	t.Helper()
-	deadline := time.After(timeout)
-	var out []string
-	for {
-		select {
-		case r, ok := <-ch:
-			if !ok {
-				return out
-			}
-			s, hasSample := r.Sample()
-			if !hasSample {
-				if _, _, isErr := r.Err(); isErr {
-					t.Logf("err reply ignored")
-				}
-				continue
-			}
-			out = append(out, string(s.Payload().Bytes()))
-		case <-deadline:
-			t.Fatalf("reply channel did not close within %v; got %v", timeout, out)
-			return out
-		}
 	}
 }

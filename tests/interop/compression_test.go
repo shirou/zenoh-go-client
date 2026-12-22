@@ -4,10 +4,10 @@ package interop
 
 import (
 	"bytes"
-	"context"
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -18,7 +18,7 @@ import (
 // zenohd both read our compressed batches and wrote compressed ones we
 // could read.
 func TestGoCompressedPublisherThroughZenohd(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/compression"
 	payload := bytes.Repeat([]byte(`{"temp":21.5,"unit":"C"},`), 4_000) // ~100 KB
@@ -29,14 +29,7 @@ func TestGoCompressedPublisherThroughZenohd(t *testing.T) {
 
 	open := func() *zenoh.Session {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		cfg := zenoh.NewConfig().WithEndpoint(hostEndpoint)
-		cfg.Compression = true
-		s, err := zenoh.Open(ctx, cfg)
-		if err != nil {
-			t.Fatalf("Open: %v", err)
-		}
+		s := openGoSession(t, func(c *zenoh.Config) { c.Compression = true })
 		if info := s.LinkInfo(); info == nil || !info.CompressionEnabled {
 			t.Fatalf("LinkInfo = %+v, want compression negotiated with zenohd", info)
 		}
@@ -60,7 +53,7 @@ func TestGoCompressedPublisherThroughZenohd(t *testing.T) {
 	}
 	defer s.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 	if err := pub.Put(ke, zenoh.NewZBytes(payload), nil); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

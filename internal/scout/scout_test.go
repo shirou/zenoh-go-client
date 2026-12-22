@@ -3,6 +3,7 @@ package scout
 import (
 	"context"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -11,21 +12,10 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// fakeResponder answers SCOUT with a HELLO on the same UDP socket.
-// It returns the local address to feed into Options.UnicastAddresses.
-type fakeResponder struct {
-	t        *testing.T
-	conn     *net.UDPConn
-	hello    []byte
-	respond  func(req *wire.Scout) bool // gate; return false to suppress reply
-	received chan *wire.Scout
-}
-
-func newFakeResponder(t *testing.T, hello *wire.Hello, respond func(*wire.Scout) bool) *fakeResponder {
-	return newFakeResponderOn(t, "udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0}, hello, respond)
-}
-
-func newFakeResponderOn(t *testing.T, network string, laddr *net.UDPAddr, hello *wire.Hello, respond func(*wire.Scout) bool) *fakeResponder {
+// startResponder answers each SCOUT it receives on laddr with hello, until
+// the test ends. It returns the address to feed into
+// Options.UnicastAddresses.
+func startResponder(t *testing.T, network string, laddr *net.UDPAddr, hello *wire.Hello) string {
 	t.Helper()
 	conn, err := net.ListenUDP(network, laddr)
 	if err != nil {
@@ -35,76 +25,49 @@ func newFakeResponderOn(t *testing.T, network string, laddr *net.UDPAddr, hello 
 	if err := hello.EncodeTo(w); err != nil {
 		t.Fatalf("encode HELLO: %v", err)
 	}
-	body := append([]byte(nil), w.Bytes()...)
 
-	return &fakeResponder{
-		t:        t,
-		conn:     conn,
-		hello:    body,
-		respond:  respond,
-		received: make(chan *wire.Scout, 8),
-	}
-}
-
-func (r *fakeResponder) addr() string { return r.conn.LocalAddr().String() }
-
-func (r *fakeResponder) run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		<-ctx.Done()
-		_ = r.conn.SetReadDeadline(time.Now())
+		buf := make([]byte, 2048)
+		for {
+			n, src, err := conn.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			r := codec.NewReader(buf[:n])
+			h, err := r.DecodeHeader()
+			if err != nil || h.ID != wire.IDScoutScout {
+				continue
+			}
+			if _, err := wire.DecodeScout(r, h); err != nil {
+				continue
+			}
+			_, _ = conn.WriteToUDP(w.Bytes(), src)
+		}
 	})
-	defer wg.Wait()
-	defer r.conn.Close()
-
-	buf := make([]byte, 2048)
-	for {
-		n, src, err := r.conn.ReadFromUDP(buf)
-		if err != nil {
-			return
-		}
-		rd := codec.NewReader(buf[:n])
-		h, err := rd.DecodeHeader()
-		if err != nil || h.ID != wire.IDScoutScout {
-			continue
-		}
-		s, err := wire.DecodeScout(rd, h)
-		if err != nil {
-			continue
-		}
-		r.received <- s
-		if r.respond != nil && !r.respond(s) {
-			continue
-		}
-		_, _ = r.conn.WriteToUDP(r.hello, src)
-	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		wg.Wait()
+	})
+	return conn.LocalAddr().String()
 }
 
-func makeZID(b byte) wire.ZenohID {
-	return wire.ZenohID{Bytes: []byte{b, b + 1, b + 2, b + 3}}
+func startResponder4(t *testing.T, hello *wire.Hello) string {
+	t.Helper()
+	return startResponder(t, "udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, hello)
 }
 
-func TestRun_DeliversUnicastHello(t *testing.T) {
-	responderZID := makeZID(0x10)
-	resp := newFakeResponder(t, &wire.Hello{
-		Version:  wire.ProtoVersion,
-		WhatAmI:  wire.WhatAmIRouter,
-		ZID:      responderZID,
-		Locators: []string{"tcp/127.0.0.1:7447"},
-	}, nil)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go resp.run(ctx)
-	t.Cleanup(cancel)
-
+// runScout scouts addrs long enough to send several SCOUTs and returns the
+// HELLOs delivered.
+func runScout(t *testing.T, self wire.ZenohID, addrs ...string) []Hello {
+	t.Helper()
 	var mu sync.Mutex
 	var got []Hello
-	err := Run(ctx, Options{
-		UnicastAddresses: []string{resp.addr()},
-		Interval:         50 * time.Millisecond,
-		Timeout:          500 * time.Millisecond,
+	err := Run(t.Context(), Options{
+		UnicastAddresses: addrs,
+		ZID:              self,
+		Interval:         30 * time.Millisecond,
+		Timeout:          250 * time.Millisecond,
 	}, func(h Hello) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -113,9 +76,25 @@ func TestRun_DeliversUnicastHello(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-
 	mu.Lock()
 	defer mu.Unlock()
+	return got
+}
+
+func makeZID(b byte) wire.ZenohID {
+	return wire.ZenohID{Bytes: []byte{b, b + 1, b + 2, b + 3}}
+}
+
+func TestRun_DeliversUnicastHello(t *testing.T) {
+	responderZID := makeZID(0x10)
+	addr := startResponder4(t, &wire.Hello{
+		Version:  wire.ProtoVersion,
+		WhatAmI:  wire.WhatAmIRouter,
+		ZID:      responderZID,
+		Locators: []string{"tcp/127.0.0.1:7447"},
+	})
+
+	got := runScout(t, wire.ZenohID{}, addr)
 	if len(got) != 1 {
 		t.Fatalf("want 1 HELLO, got %d: %+v", len(got), got)
 	}
@@ -131,93 +110,50 @@ func TestRun_DeliversUnicastHello(t *testing.T) {
 }
 
 func TestRun_DedupesByZID(t *testing.T) {
-	resp := newFakeResponder(t, &wire.Hello{
+	addr := startResponder4(t, &wire.Hello{
 		Version:  wire.ProtoVersion,
 		WhatAmI:  wire.WhatAmIPeer,
 		ZID:      makeZID(0x20),
 		Locators: []string{"tcp/127.0.0.1:7500"},
-	}, nil)
+	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go resp.run(ctx)
-	t.Cleanup(cancel)
-
-	var count int
-	err := Run(ctx, Options{
-		UnicastAddresses: []string{resp.addr()},
-		Interval:         30 * time.Millisecond, // multiple SCOUTs within timeout
-		Timeout:          250 * time.Millisecond,
-	}, func(Hello) { count++ })
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("expected dedup to 1 delivery, got %d", count)
+	got := runScout(t, wire.ZenohID{}, addr)
+	if len(got) != 1 {
+		t.Fatalf("expected dedup to 1 delivery, got %d", len(got))
 	}
 }
 
 func TestRun_SelfSuppression(t *testing.T) {
 	selfZID := makeZID(0x30)
-	resp := newFakeResponder(t, &wire.Hello{
+	addr := startResponder4(t, &wire.Hello{
 		Version:  wire.ProtoVersion,
 		WhatAmI:  wire.WhatAmIClient,
 		ZID:      selfZID, // responder impersonates our own ZID
 		Locators: []string{"tcp/127.0.0.1:9999"},
-	}, nil)
+	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go resp.run(ctx)
-	t.Cleanup(cancel)
-
-	var count int
-	err := Run(ctx, Options{
-		UnicastAddresses: []string{resp.addr()},
-		ZID:              selfZID,
-		Interval:         30 * time.Millisecond,
-		Timeout:          200 * time.Millisecond,
-	}, func(Hello) { count++ })
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("expected self-suppression, got %d deliveries", count)
+	got := runScout(t, selfZID, addr)
+	if len(got) != 0 {
+		t.Fatalf("expected self-suppression, got %d deliveries", len(got))
 	}
 }
 
 func TestRun_SynthesizesLocatorFromSource(t *testing.T) {
-	resp := newFakeResponder(t, &wire.Hello{
+	addr := startResponder4(t, &wire.Hello{
 		Version: wire.ProtoVersion,
 		WhatAmI: wire.WhatAmIRouter,
 		ZID:     makeZID(0x40),
 		// No locators → receiver should synthesize one from the src addr.
-	}, nil)
+	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go resp.run(ctx)
-	t.Cleanup(cancel)
-
-	var got Hello
-	err := Run(ctx, Options{
-		UnicastAddresses: []string{resp.addr()},
-		Interval:         30 * time.Millisecond,
-		Timeout:          200 * time.Millisecond,
-	}, func(h Hello) { got = h })
-	if err != nil {
-		t.Fatalf("Run: %v", err)
+	got := runScout(t, wire.ZenohID{}, addr)
+	if len(got) != 1 {
+		t.Fatalf("want 1 HELLO, got %d: %+v", len(got), got)
 	}
-	if len(got.Locators) != 1 {
-		t.Fatalf("want 1 synthesized locator, got %v", got.Locators)
-	}
-	// Source address is the responder's conn.LocalAddr (the listener),
-	// not resp.addr() literally — but both point to 127.0.0.1 on the
-	// ephemeral port. The responder writes back on the same socket, so
-	// the source on our side matches resp.addr().
-	want := "udp/" + resp.addr()
-	if got.Locators[0] != want {
-		t.Errorf("synthesized locator = %q, want %q", got.Locators[0], want)
+	// The responder replies from the socket it listens on, so its listen
+	// address is the source we see.
+	if want := []string{"udp/" + addr}; !slices.Equal(got[0].Locators, want) {
+		t.Errorf("synthesized locators = %q, want %q", got[0].Locators, want)
 	}
 }
 
@@ -276,67 +212,35 @@ func TestRun_DedupAcrossSockets(t *testing.T) {
 		ZID:      sharedZID,
 		Locators: []string{"tcp/127.0.0.1:7447"},
 	}
-	r1 := newFakeResponder(t, hello, nil)
-	r2 := newFakeResponder(t, hello, nil)
+	r1 := startResponder4(t, hello)
+	r2 := startResponder4(t, hello)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go r1.run(ctx)
-	go r2.run(ctx)
-	t.Cleanup(cancel)
-
-	var mu sync.Mutex
-	var count int
-	err := Run(ctx, Options{
-		UnicastAddresses: []string{r1.addr(), r2.addr()},
-		Interval:         30 * time.Millisecond,
-		Timeout:          200 * time.Millisecond,
-	}, func(Hello) {
-		mu.Lock()
-		count++
-		mu.Unlock()
-	})
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("expected 1 delivery despite two responders, got %d", count)
+	got := runScout(t, wire.ZenohID{}, r1, r2)
+	if len(got) != 1 {
+		t.Fatalf("expected 1 delivery despite two responders, got %d", len(got))
 	}
 }
 
 // TestRun_IPv6Unicast exercises the v6 send/receive path. Skipped when the
 // runtime does not have working IPv6 loopback (CI runners sometimes don't).
 func TestRun_IPv6Unicast(t *testing.T) {
-	probe, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: 0})
+	probe, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
 	if err != nil {
 		t.Skipf("IPv6 not available: %v", err)
 	}
 	_ = probe.Close()
 
 	responderZID := makeZID(0x60)
-	resp := newFakeResponderOn(t, "udp6", &net.UDPAddr{IP: net.IPv6loopback, Port: 0}, &wire.Hello{
+	addr := startResponder(t, "udp6", &net.UDPAddr{IP: net.IPv6loopback}, &wire.Hello{
 		Version:  wire.ProtoVersion,
 		WhatAmI:  wire.WhatAmIRouter,
 		ZID:      responderZID,
 		Locators: []string{"tcp/[::1]:7447"},
-	}, nil)
+	})
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	go resp.run(ctx)
-	t.Cleanup(cancel)
-
-	var got Hello
-	err = Run(ctx, Options{
-		UnicastAddresses: []string{resp.addr()},
-		Interval:         30 * time.Millisecond,
-		Timeout:          200 * time.Millisecond,
-	}, func(h Hello) { got = h })
-	if err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if !got.ZID.Equal(responderZID) {
-		t.Fatalf("got ZID = %x, want %x", got.ZID.Bytes, responderZID.Bytes)
+	got := runScout(t, wire.ZenohID{}, addr)
+	if len(got) != 1 || !got[0].ZID.Equal(responderZID) {
+		t.Fatalf("got %+v, want one HELLO from %x", got, responderZID.Bytes)
 	}
 }
 

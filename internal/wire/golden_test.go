@@ -142,11 +142,47 @@ func TestGoldenInterestFinalByteLength(t *testing.T) {
 	}
 }
 
-// TestGoldenQoSExtBlockingPublish — QoS extension z64 payload for a Block
-// congestion control, Data priority PUSH. D=1, prio=5 → low byte 0x0D.
-func TestGoldenQoSExtBlockingPublish(t *testing.T) {
-	q := QoS{Priority: QoSPriorityData, DontDrop: true}
-	if got := q.EncodeZ64(); got != 0x0D {
-		t.Errorf("QoS z64 = %#x, want 0x0D", got)
+// TestGoldenFrameHeader pins the FRAME header byte: R is bit 5, bit 6 is
+// reserved and Z is bit 7.
+func TestGoldenFrameHeader(t *testing.T) {
+	ext := []codec.Extension{{Header: codec.ExtHeader{ID: 0x1, Encoding: codec.ExtEncUnit}}}
+	for _, tc := range []struct {
+		frame Frame
+		want  byte
+	}{
+		{Frame{}, 0x05},
+		{Frame{Reliable: true}, 0x25},
+		{Frame{Extensions: ext}, 0x85},
+		{Frame{Reliable: true, Extensions: ext}, 0xA5},
+	} {
+		w := codec.NewWriter(8)
+		if err := tc.frame.EncodeTo(w); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.Bytes()[0]; got != tc.want {
+			t.Errorf("%+v: header = %#x, want %#x", tc.frame, got, tc.want)
+		}
+	}
+}
+
+// TestGoldenQoSExt pins the bits of the QoS extension's value and checks
+// that every combination of them decodes to what was encoded.
+func TestGoldenQoSExt(t *testing.T) {
+	for _, tc := range []struct {
+		qos  QoS
+		want uint64
+	}{
+		{QoS{Priority: QoSPriorityData, DontDrop: true}, 0x0D},
+		{QoS{Priority: QoSPriorityInteractiveHigh, Express: true}, 0x12},
+		{QoS{Priority: QoSPriorityControl, DontDropFirst: true}, 0x20},
+	} {
+		if got := tc.qos.EncodeZ64(); got != tc.want {
+			t.Errorf("%+v: z64 = %#x, want %#x", tc.qos, got, tc.want)
+		}
+	}
+	for v := range uint64(1 << 6) {
+		if got := DecodeQoSZ64(v).EncodeZ64(); got != v {
+			t.Errorf("z64 %#x decodes to %+v, which encodes to %#x", v, DecodeQoSZ64(v), got)
+		}
 	}
 }

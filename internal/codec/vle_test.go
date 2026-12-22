@@ -3,6 +3,7 @@ package codec
 import (
 	"bytes"
 	"errors"
+	"math"
 	"testing"
 )
 
@@ -44,9 +45,11 @@ func TestEncodeZ64Golden(t *testing.T) {
 	}
 }
 
+// TestDecodeZ64Golden appends one byte to each vector: it belongs to the
+// next field, even after a 9th byte that has bit 7 set.
 func TestDecodeZ64Golden(t *testing.T) {
 	for _, g := range vleGolden {
-		r := NewReader(g.expected)
+		r := NewReader(append(bytes.Clone(g.expected), 0x01))
 		got, err := r.DecodeZ64()
 		if err != nil {
 			t.Fatalf("DecodeZ64(% x): %v", g.expected, err)
@@ -54,8 +57,8 @@ func TestDecodeZ64Golden(t *testing.T) {
 		if got != g.v {
 			t.Errorf("DecodeZ64(% x) = %d, want %d", g.expected, got, g.v)
 		}
-		if r.Len() != 0 {
-			t.Errorf("DecodeZ64 left %d bytes unread", r.Len())
+		if r.Len() != 1 {
+			t.Errorf("DecodeZ64(% x) left %d bytes unread, want the 1 appended", g.expected, r.Len())
 		}
 	}
 }
@@ -86,19 +89,18 @@ func TestDecodeZ16Overflow(t *testing.T) {
 	}
 }
 
-func TestDecodeZ64NinthByteTerminates(t *testing.T) {
-	// The 9th byte is consumed raw — even with bit 7 set it terminates the
-	// zint, and any following byte belongs to the next field.
-	r := NewReader([]byte{0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01})
-	v, err := r.DecodeZ64()
-	if err != nil {
-		t.Fatalf("DecodeZ64: %v", err)
+// TestDecodeMaxValues: the largest value of each narrower type is not an
+// overflow.
+func TestDecodeMaxValues(t *testing.T) {
+	w := NewWriter(8)
+	w.EncodeZ32(math.MaxUint32)
+	w.EncodeZ16(math.MaxUint16)
+	r := NewReader(w.Bytes())
+	if v, err := r.DecodeZ32(); err != nil || v != math.MaxUint32 {
+		t.Errorf("DecodeZ32 = %#x, %v; want %#x", v, err, uint32(math.MaxUint32))
 	}
-	if v != 1<<63 {
-		t.Errorf("DecodeZ64 = %#x, want %#x", v, uint64(1)<<63)
-	}
-	if r.Len() != 1 {
-		t.Errorf("expected 1 trailing byte left unread, got %d", r.Len())
+	if v, err := r.DecodeZ16(); err != nil || v != math.MaxUint16 {
+		t.Errorf("DecodeZ16 = %#x, %v; want %#x", v, err, math.MaxUint16)
 	}
 }
 
@@ -106,22 +108,6 @@ func TestDecodeZ64Truncated(t *testing.T) {
 	r := NewReader([]byte{0x80}) // continuation bit set but no follow-up
 	if _, err := r.DecodeZ64(); !errors.Is(err, ErrUnexpectedEOF) {
 		t.Errorf("expected ErrUnexpectedEOF, got %v", err)
-	}
-}
-
-func TestRoundtripZ32(t *testing.T) {
-	values := []uint32{0, 1, 127, 128, 16383, 16384, 0x12345, 0xFFFFFFFF}
-	for _, v := range values {
-		w := NewWriter(5)
-		w.EncodeZ32(v)
-		r := NewReader(w.Bytes())
-		got, err := r.DecodeZ32()
-		if err != nil {
-			t.Fatalf("DecodeZ32: %v", err)
-		}
-		if got != v {
-			t.Errorf("roundtrip %d: got %d", v, got)
-		}
 	}
 }
 

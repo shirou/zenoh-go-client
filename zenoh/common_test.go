@@ -119,27 +119,6 @@ func TestIdZero(t *testing.T) {
 	if zero.Len() != 0 {
 		t.Errorf("zero Id len = %d, want 0", zero.Len())
 	}
-}
-
-func TestIdWireIDRoundtrip(t *testing.T) {
-	id, _ := NewIdFromBytes([]byte{1, 2, 3, 4, 5, 6, 7, 8})
-	wid := id.ToWireID()
-	if len(wid.Bytes) != 8 {
-		t.Errorf("ToWireID bytes len = %d", len(wid.Bytes))
-	}
-	// Mutate the wire bytes; original Id must be unaffected (defensive copy).
-	wid.Bytes[0] = 0xFF
-	if id.Bytes()[0] != 1 {
-		t.Error("ToWireID should copy bytes; mutation leaked back to Id")
-	}
-
-	round := IdFromWireID(wid)
-	if round.Len() != 8 || round.Bytes()[0] != 0xFF {
-		t.Errorf("IdFromWireID: got %v", round.Bytes())
-	}
-
-	// Zero roundtrip
-	var zero Id
 	if !IdFromWireID(zero.ToWireID()).IsZero() {
 		t.Error("zero Id roundtrip should stay zero")
 	}
@@ -158,13 +137,6 @@ func TestCloseReasonError(t *testing.T) {
 	}
 }
 
-func TestErrNotImplemented(t *testing.T) {
-	var err error = ErrNotImplemented
-	if !errors.Is(err, ErrNotImplemented) {
-		t.Error("errors.Is should match ErrNotImplemented")
-	}
-}
-
 // TestSentinelCodesDistinct ensures each sentinel has a unique Code so that
 // errors.Is with the Code-based comparison doesn't conflate them.
 func TestSentinelCodesDistinct(t *testing.T) {
@@ -175,7 +147,9 @@ func TestSentinelCodesDistinct(t *testing.T) {
 		ErrPayloadTooLarge,
 		ErrAllEndpointsFailed,
 		ErrSessionClosed,
+		ErrInvalidKeyExpr,
 		ErrSessionNotReady,
+		ErrInvalidPriority,
 	}
 	seen := map[int]string{}
 	for _, s := range sentinels {

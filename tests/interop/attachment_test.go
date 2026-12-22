@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -41,7 +42,7 @@ func requireGoAttachment(t *testing.T, att zenoh.ZBytes, ok bool, want string) {
 }
 
 func TestGoPutAttachmentPySub(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 	const key = "interop/att/go2py"
 
 	sub := startPython(t, "python_sub.py", "--key", key, "--count", "2")
@@ -51,7 +52,7 @@ func TestGoPutAttachmentPySub(t *testing.T) {
 	session := openGoSession(t)
 	defer session.Close()
 	ke, _ := zenoh.NewKeyExpr(key)
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	if err := session.Put(ke, zenoh.NewZBytesFromString("v"), &zenoh.PutOptions{
 		Attachment: zenoh.NewZBytesFromString("put-att"), HasAttachment: true,
@@ -78,7 +79,7 @@ func TestGoPutAttachmentPySub(t *testing.T) {
 }
 
 func TestPyPutAttachmentGoSub(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 	const key = "interop/att/py2go"
 
 	session := openGoSession(t)
@@ -102,7 +103,7 @@ func TestPyPutAttachmentGoSub(t *testing.T) {
 	pub := startPython(t, "python_pub.py", "--key", key, "--attachment", "py-att")
 	defer pub.close(t)
 	pub.waitFor(t, readyMarker, readyTimeout)
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 	pub.signalGo(t)
 
 	select {
@@ -116,7 +117,7 @@ func TestPyPutAttachmentGoSub(t *testing.T) {
 }
 
 func TestPyDeleteAttachmentGoSub(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 	const key = "interop/att/py2go/del"
 
 	session := openGoSession(t)
@@ -140,7 +141,7 @@ func TestPyDeleteAttachmentGoSub(t *testing.T) {
 	pub := startPython(t, "python_pub.py", "--key", key, "--delete", "--attachment", "py-del-att")
 	defer pub.close(t)
 	pub.waitFor(t, readyMarker, readyTimeout)
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 	pub.signalGo(t)
 
 	select {
@@ -159,7 +160,7 @@ func TestPyDeleteAttachmentGoSub(t *testing.T) {
 // Each reply kind gets its own key: the default consolidation keeps one
 // reply per key.
 func TestGoGetAttachmentPyQueryable(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 	for _, tc := range []struct {
 		name   string
 		pyArgs []string
@@ -177,7 +178,7 @@ func TestGoGetAttachmentPyQueryable(t *testing.T) {
 
 			session := openGoSession(t)
 			defer session.Close()
-			time.Sleep(subPropagationDelay)
+			time.Sleep(zenohtest.SubPropagationDelay)
 
 			ke, _ := zenoh.NewKeyExpr(key)
 			replies, err := session.Get(ke, &zenoh.GetOptions{
@@ -232,7 +233,7 @@ func drainReplyAttachments(t *testing.T, replies <-chan zenoh.Reply, kind zenoh.
 }
 
 func TestPyGetAttachmentGoQueryable(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 	for _, tc := range []struct {
 		name  string
 		reply func(q *zenoh.Query, ke zenoh.KeyExpr, opts *zenoh.QueryReplyOptions) error
@@ -271,7 +272,7 @@ func TestPyGetAttachmentGoQueryable(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer qbl.Drop()
-			time.Sleep(subPropagationDelay)
+			time.Sleep(zenohtest.SubPropagationDelay)
 
 			get := startPython(t, "python_get.py", "--key", key, "--attachment", "py-query-att")
 			defer get.close(t)

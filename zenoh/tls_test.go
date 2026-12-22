@@ -13,11 +13,11 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/testutil"
 )
 
-// writeTestCerts generates a CA, server and client certificate for
-// 127.0.0.1 into a temp dir and returns the dir and the PEM material.
-func writeTestCerts(t *testing.T) (string, *testutil.TLSCerts) {
+// writeTestCerts generates a CA, server and client certificate for host
+// into a temp dir and returns the dir and the PEM material.
+func writeTestCerts(t *testing.T, host string) (string, *testutil.TLSCerts) {
 	t.Helper()
-	certs, err := testutil.GenerateTLSCerts("127.0.0.1")
+	certs, err := testutil.GenerateTLSCerts(host)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,6 +26,17 @@ func writeTestCerts(t *testing.T) (string, *testutil.TLSCerts) {
 		t.Fatal(err)
 	}
 	return dir, certs
+}
+
+// tlsListenConfig returns the settings of a peer listening with the server
+// certificate in dir. With mtls it demands a client certificate.
+func tlsListenConfig(dir string, mtls bool) Config {
+	return Config{TLS: TLSConfig{
+		RootCACertificate: filepath.Join(dir, testutil.TLSCAFile),
+		ListenCertificate: filepath.Join(dir, testutil.TLSServerCertFile),
+		ListenPrivateKey:  filepath.Join(dir, testutil.TLSServerKeyFile),
+		EnableMTLS:        mtls,
+	}}
 }
 
 // TestInsertJSON5TLS writes each transport/link/tls key on its own and
@@ -100,7 +111,7 @@ func TestOpenIgnoresTLSGapsOfUnusedSide(t *testing.T) {
 // TestOpenSkipsTLSMaterialOfUnusedSide: a client can reuse a router's
 // config even though the router's key files are not on its host.
 func TestOpenSkipsTLSMaterialOfUnusedSide(t *testing.T) {
-	dir, _ := writeTestCerts(t)
+	dir, _ := writeTestCerts(t, "127.0.0.1")
 	missing := filepath.Join(dir, "not-on-this-host.pem")
 	tlsCfg := TLSConfig{
 		RootCACertificate:  filepath.Join(dir, testutil.TLSCAFile),
@@ -131,7 +142,7 @@ func TestOpenSkipsTLSMaterialOfUnusedSide(t *testing.T) {
 // TestOpenRejectsUnusableTLS checks that TLS problems a session would
 // otherwise hit only in a background dial or listen loop fail Open.
 func TestOpenRejectsUnusableTLS(t *testing.T) {
-	dir, certs := writeTestCerts(t)
+	dir, certs := writeTestCerts(t, "127.0.0.1")
 	ca := filepath.Join(dir, testutil.TLSCAFile)
 	emptyFile := filepath.Join(dir, "empty.pem")
 	if err := os.WriteFile(emptyFile, nil, 0o644); err != nil {
@@ -200,116 +211,29 @@ func TestOpenRejectsUnusableTLS(t *testing.T) {
 // peer-mode session over mutual TLS, with the listener's material given as
 // files and the client's as base64, the two forms rust configs use.
 func TestTLSClientToPeer(t *testing.T) {
-	dir, certs := writeTestCerts(t)
-	addr := peerListenAddr(t)
-	b64 := func(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
-
-	peerCfg := Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tls/" + addr},
-		// Keep routers or peers elsewhere on the network out of the test.
-		Scouting: ScoutingConfig{MulticastMode: MulticastOff},
-		TLS: TLSConfig{
-			RootCACertificate: filepath.Join(dir, testutil.TLSCAFile),
-			ListenCertificate: filepath.Join(dir, testutil.TLSServerCertFile),
-			ListenPrivateKey:  filepath.Join(dir, testutil.TLSServerKeyFile),
-			EnableMTLS:        true,
-		},
-	}
-	clientCfg := Config{
-		Endpoints: []string{"tls/" + addr},
-		TLS: TLSConfig{
-			RootCACertificateBase64:  b64(certs.CA),
-			ConnectCertificateBase64: b64(certs.ClientCert),
-			ConnectPrivateKeyBase64:  b64(certs.ClientKey),
-			EnableMTLS:               true,
-		},
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	peer, err := Open(ctx, peerCfg)
-	if err != nil {
-		t.Fatalf("Open(peer): %v", err)
-	}
-	defer peer.Close()
-
-	client, err := Open(ctx, clientCfg)
-	if err != nil {
-		t.Fatalf("Open(client): %v", err)
-	}
-	defer client.Close()
-
-	// A peer with no link yet refuses declarations, so subscribe once the
-	// client's link is installed on the peer side.
-	if err := waitForCondition(2*time.Second, func() bool { return countRuntimes(peer) == 1 }); err != nil {
-		t.Fatalf("peer never registered the client link: %v", err)
-	}
-	got := make(chan string, 1)
-	ke, err := NewKeyExpr("demo/tls/**")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sub, err := peer.DeclareSubscriber(ke, Closure[Sample]{
-		Call: func(s Sample) { got <- string(s.Payload().Bytes()) },
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Drop()
-
-	info := client.LinkInfo()
-	if info == nil || !strings.HasPrefix(info.RemoteLocator, "tls/") {
-		t.Errorf("client LinkInfo = %+v, want a tls/ remote locator", info)
-	}
-
-	putKE, err := NewKeyExpr("demo/tls/topic")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := client.Put(putKE, NewZBytesFromString("over-tls"), nil); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	select {
-	case v := <-got:
-		if v != "over-tls" {
-			t.Errorf("payload = %q", v)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("subscriber did not receive the Put sent over TLS")
-	}
+	dir, certs := writeTestCerts(t, "127.0.0.1")
+	b64 := base64.StdEncoding.EncodeToString
+	endpoint := "tls/" + peerListenAddr(t)
+	client, peer := openClientPeer(t, endpoint, Config{TLS: TLSConfig{
+		RootCACertificateBase64:  b64(certs.CA),
+		ConnectCertificateBase64: b64(certs.ClientCert),
+		ConnectPrivateKeyBase64:  b64(certs.ClientKey),
+		EnableMTLS:               true,
+	}}, tlsListenConfig(dir, true))
+	checkRemoteLocator(t, client, endpoint)
+	checkPuts(t, client, peer, []byte("over-tls"))
 }
 
 // TestTLSClientRejectedWithoutCertificate checks that a peer demanding
 // mutual TLS refuses a client that has none, so Open fails instead of
 // connecting.
 func TestTLSClientRejectedWithoutCertificate(t *testing.T) {
-	dir, _ := writeTestCerts(t)
-	addr := peerListenAddr(t)
-	ca := filepath.Join(dir, testutil.TLSCAFile)
-
-	peer, err := Open(context.Background(), Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tls/" + addr},
-		// Keep routers or peers elsewhere on the network out of the test.
-		Scouting: ScoutingConfig{MulticastMode: MulticastOff},
-		TLS: TLSConfig{
-			RootCACertificate: ca,
-			ListenCertificate: filepath.Join(dir, testutil.TLSServerCertFile),
-			ListenPrivateKey:  filepath.Join(dir, testutil.TLSServerKeyFile),
-			EnableMTLS:        true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("Open(peer): %v", err)
-	}
-	defer peer.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	client, err := Open(ctx, Config{
-		Endpoints: []string{"tls/" + addr},
-		TLS:       TLSConfig{RootCACertificate: ca},
+	dir, _ := writeTestCerts(t, "127.0.0.1")
+	endpoint := "tls/" + peerListenAddr(t)
+	openPeer(t, endpoint, tlsListenConfig(dir, true))
+	client, err := tryOpen(Config{
+		Endpoints: []string{endpoint},
+		TLS:       TLSConfig{RootCACertificate: filepath.Join(dir, testutil.TLSCAFile)},
 	})
 	if err == nil {
 		_ = client.Close()
@@ -321,43 +245,24 @@ func TestTLSClientRejectedWithoutCertificate(t *testing.T) {
 // SkipNameVerification really verifies the server name: the peer's
 // certificate names only example.test, not the 127.0.0.1 being dialed.
 func TestTLSNameVerificationViaOpen(t *testing.T) {
-	certs, err := testutil.GenerateTLSCerts("example.test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := certs.WriteFiles(dir); err != nil {
-		t.Fatal(err)
-	}
-	addr := peerListenAddr(t)
-	ca := filepath.Join(dir, testutil.TLSCAFile)
-	peer, err := Open(context.Background(), Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tls/" + addr},
-		Scouting:        ScoutingConfig{MulticastMode: MulticastOff},
-		TLS: TLSConfig{
-			ListenCertificate: filepath.Join(dir, testutil.TLSServerCertFile),
-			ListenPrivateKey:  filepath.Join(dir, testutil.TLSServerKeyFile),
-		},
-	})
-	if err != nil {
-		t.Fatalf("Open(peer): %v", err)
-	}
-	defer peer.Close()
+	dir, _ := writeTestCerts(t, "example.test")
+	endpoint := "tls/" + peerListenAddr(t)
+	openPeer(t, endpoint, tlsListenConfig(dir, false))
 
-	open := func(tc TLSConfig) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		s, err := Open(ctx, Config{Endpoints: []string{"tls/" + addr}, TLS: tc})
+	open := func(skip bool) error {
+		s, err := tryOpen(Config{Endpoints: []string{endpoint}, TLS: TLSConfig{
+			RootCACertificate:    filepath.Join(dir, testutil.TLSCAFile),
+			SkipNameVerification: skip,
+		}})
 		if err == nil {
 			_ = s.Close()
 		}
 		return err
 	}
-	if err := open(TLSConfig{RootCACertificate: ca}); err == nil {
+	if err := open(false); err == nil {
 		t.Error("default config connected to a server whose certificate names another host")
 	}
-	if err := open(TLSConfig{RootCACertificate: ca, SkipNameVerification: true}); err != nil {
+	if err := open(true); err != nil {
 		t.Errorf("SkipNameVerification: %v", err)
 	}
 }

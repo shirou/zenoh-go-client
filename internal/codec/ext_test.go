@@ -26,73 +26,12 @@ func TestExtHeaderPackUnpack(t *testing.T) {
 	}
 }
 
-func TestEncodeDecodeExtensionUnit(t *testing.T) {
-	w := NewWriter(4)
-	ext := Extension{Header: ExtHeader{ID: 0x1, Encoding: ExtEncUnit}}
-	if err := w.EncodeExtension(ext); err != nil {
-		t.Fatal(err)
-	}
-	r := NewReader(w.Bytes())
-	got, err := r.DecodeExtension()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Header.ID != 0x1 || got.Header.Encoding != ExtEncUnit {
-		t.Errorf("unexpected ext: %+v", got)
-	}
-	if r.Len() != 0 {
-		t.Errorf("%d bytes left unread", r.Len())
-	}
-}
-
-func TestEncodeDecodeExtensionZ64(t *testing.T) {
-	w := NewWriter(10)
-	ext := Extension{
-		Header: ExtHeader{ID: 0x7, Encoding: ExtEncZ64},
-		Z64:    1,
-	}
-	if err := w.EncodeExtension(ext); err != nil {
-		t.Fatal(err)
-	}
-	r := NewReader(w.Bytes())
-	got, err := r.DecodeExtension()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Z64 != 1 || got.Header.ID != 0x7 {
-		t.Errorf("got %+v", got)
-	}
-}
-
-func TestEncodeDecodeExtensionZBuf(t *testing.T) {
-	payload := []byte("hello")
-	w := NewWriter(16)
-	ext := Extension{
-		Header: ExtHeader{ID: 0x3, Encoding: ExtEncZBuf, Mandatory: true},
-		ZBuf:   payload,
-	}
-	if err := w.EncodeExtension(ext); err != nil {
-		t.Fatal(err)
-	}
-	r := NewReader(w.Bytes())
-	got, err := r.DecodeExtension()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got.ZBuf, payload) {
-		t.Errorf("ZBuf mismatch: got % x, want % x", got.ZBuf, payload)
-	}
-	if !got.Header.Mandatory {
-		t.Error("mandatory flag lost")
-	}
-}
-
 func TestExtensionChain(t *testing.T) {
 	w := NewWriter(32)
 	chain := []Extension{
 		{Header: ExtHeader{ID: 0x1, Encoding: ExtEncUnit}},
 		{Header: ExtHeader{ID: 0x2, Encoding: ExtEncZ64}, Z64: 42},
-		{Header: ExtHeader{ID: 0x3, Encoding: ExtEncZBuf}, ZBuf: []byte("xyz")},
+		{Header: ExtHeader{ID: 0x3, Encoding: ExtEncZBuf, Mandatory: true}, ZBuf: []byte("xyz")},
 	}
 	if err := w.EncodeExtensions(chain); err != nil {
 		t.Fatal(err)
@@ -106,8 +45,15 @@ func TestExtensionChain(t *testing.T) {
 		t.Fatalf("got %d extensions, want 3", len(got))
 	}
 	// More flag recomputed: first two set, last cleared.
-	if !got[0].Header.More || !got[1].Header.More || got[2].Header.More {
-		t.Errorf("More flags wrong: %v", []bool{got[0].Header.More, got[1].Header.More, got[2].Header.More})
+	for i, e := range got {
+		want := chain[i].Header
+		want.More = i < len(chain)-1
+		if e.Header != want {
+			t.Errorf("header %d = %+v, want %+v", i, e.Header, want)
+		}
+	}
+	if r.Len() != 0 {
+		t.Errorf("%d bytes left unread", r.Len())
 	}
 	if got[1].Z64 != 42 {
 		t.Errorf("Z64 = %d", got[1].Z64)

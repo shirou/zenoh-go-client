@@ -330,13 +330,15 @@ func TestNetworkMessageRoundtrip(t *testing.T) {
 			t.Cover(v == c.label, c.pct, c.label)
 		}
 		t.Cover(isRestrictedInterest(m), 3, "restricted INTEREST")
-		checkNetworkRoundtrip(t, m, trailer)
+		checkRoundtrip(t, m, decodeNetworkMessage, trailer)
 		// Each entity kind is about 1% of the cases, too rare to settle
 		// its coverage within the 2,000 cases the default 100 checks allow.
 	}, pbt.CheckCoverage(), pbt.Checks(1000))
 }
 
-func checkNetworkRoundtrip(t pbt.TB, m codec.Encoder, trailer []byte) {
+// checkRoundtrip encodes m, decodes the bytes and compares the result with
+// m. The decoder must stop at the trailer that follows the message.
+func checkRoundtrip(t pbt.TB, m codec.Encoder, decode func(*codec.Reader) (codec.Encoder, error), trailer []byte) {
 	t.Helper()
 	w := codec.NewWriter(64)
 	if err := m.EncodeTo(w); err != nil {
@@ -346,7 +348,7 @@ func checkNetworkRoundtrip(t pbt.TB, m codec.Encoder, trailer []byte) {
 	encoded := len(w.Bytes())
 	w.AppendBytes(trailer)
 	r := codec.NewReader(w.Bytes())
-	got, err := decodeNetworkMessage(r)
+	got, err := decode(r)
 	if err != nil {
 		t.Errorf("decode of %T: %v (bytes % x)", m, err, w.Bytes()[:encoded])
 		return

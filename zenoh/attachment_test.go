@@ -1,27 +1,11 @@
 package zenoh
 
 import (
-	"context"
 	"testing"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
-
-func openMockSession(t *testing.T) (*mockRouter, *Session) {
-	t.Helper()
-	router := newMockRouter(t)
-	t.Cleanup(router.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	sess, err := Open(ctx, NewConfig().WithEndpoint("tcp/"+router.Addr()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sess.Close() })
-	return router, sess
-}
 
 func requireAttachmentExt(t *testing.T, exts []codec.Extension, id byte, want string) {
 	t.Helper()
@@ -37,17 +21,6 @@ func requireAttachmentExt(t *testing.T, exts []codec.Extension, id byte, want st
 	}
 }
 
-func receivePush(t *testing.T, router *mockRouter) inboundPush {
-	t.Helper()
-	select {
-	case p := <-router.pushes:
-		return p
-	case <-time.After(2 * time.Second):
-		t.Fatal("router did not see PUSH within 2s")
-		return inboundPush{}
-	}
-}
-
 func TestPutAndDeleteSendAttachment(t *testing.T) {
 	router, sess := openMockSession(t)
 	ke, _ := NewKeyExpr("demo/att")
@@ -57,7 +30,7 @@ func TestPutAndDeleteSendAttachment(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	p := receivePush(t, router)
+	p := receive(t, router.pushes, "PUSH")
 	if p.isDel {
 		t.Fatal("got DEL, want PUT")
 	}
@@ -68,7 +41,7 @@ func TestPutAndDeleteSendAttachment(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	p = receivePush(t, router)
+	p = receive(t, router.pushes, "PUSH")
 	if !p.isDel {
 		t.Fatal("got PUT, want DEL")
 	}
@@ -77,7 +50,7 @@ func TestPutAndDeleteSendAttachment(t *testing.T) {
 	if err := sess.Put(ke, NewZBytesFromString("v"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if p = receivePush(t, router); len(p.exts) != 0 {
+	if p = receive(t, router.pushes, "PUSH"); len(p.exts) != 0 {
 		t.Errorf("PUT without attachment carried extensions %+v", p.exts)
 	}
 
@@ -86,7 +59,7 @@ func TestPutAndDeleteSendAttachment(t *testing.T) {
 	if err := sess.Put(ke, NewZBytesFromString("v"), &PutOptions{HasAttachment: true}); err != nil {
 		t.Fatal(err)
 	}
-	requireAttachmentExt(t, receivePush(t, router).exts, wire.PutExtIDAttachment, "")
+	requireAttachmentExt(t, receive(t, router.pushes, "PUSH").exts, wire.PutExtIDAttachment, "")
 }
 
 func TestPublisherPerCallAttachmentOverridesDefault(t *testing.T) {
@@ -103,14 +76,14 @@ func TestPublisherPerCallAttachmentOverridesDefault(t *testing.T) {
 	if err := pub.Put(NewZBytesFromString("v"), nil); err != nil {
 		t.Fatal(err)
 	}
-	requireAttachmentExt(t, receivePush(t, router).exts, wire.PutExtIDAttachment, "default")
+	requireAttachmentExt(t, receive(t, router.pushes, "PUSH").exts, wire.PutExtIDAttachment, "default")
 
 	if err := pub.Put(NewZBytesFromString("v"), &PublisherOptions{
 		Attachment: NewZBytesFromString("per-call"), HasAttachment: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	requireAttachmentExt(t, receivePush(t, router).exts, wire.PutExtIDAttachment, "per-call")
+	requireAttachmentExt(t, receive(t, router.pushes, "PUSH").exts, wire.PutExtIDAttachment, "per-call")
 }
 
 func TestSubscriberReceivesAttachment(t *testing.T) {
@@ -122,11 +95,7 @@ func TestSubscriberReceivesAttachment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sub.Drop()
-	select {
-	case <-router.declared:
-	case <-time.After(2 * time.Second):
-		t.Fatal("D_SUBSCRIBER not observed")
-	}
+	receive(t, router.declared, "D_SUBSCRIBER")
 
 	router.inject(t, &wire.Push{
 		KeyExpr: wire.WireExpr{Suffix: "demo/a"},
@@ -146,12 +115,7 @@ func TestSubscriberReceivesAttachment(t *testing.T) {
 	ch := sub.Handler().(<-chan Sample)
 	var got []Sample
 	for len(got) < 3 {
-		select {
-		case s := <-ch:
-			got = append(got, s)
-		case <-time.After(2 * time.Second):
-			t.Fatalf("received %d samples, want 3", len(got))
-		}
+		got = append(got, receive(t, ch, "sample"))
 	}
 	if att, ok := got[0].Attachment(); !ok || att.String() != "remote-att" {
 		t.Errorf("first sample attachment = %q, %v; want remote-att, true", att.String(), ok)
@@ -176,11 +140,7 @@ func TestLocalSelfDeliveryCarriesAttachment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sub.Drop()
-	select {
-	case <-router.declared:
-	case <-time.After(2 * time.Second):
-		t.Fatal("D_SUBSCRIBER not observed")
-	}
+	receive(t, router.declared, "D_SUBSCRIBER")
 
 	putKE, _ := NewKeyExpr("demo/self/x")
 	if err := sess.Put(putKE, NewZBytesFromString("v"), &PutOptions{
@@ -194,13 +154,9 @@ func TestLocalSelfDeliveryCarriesAttachment(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"local-att", "local-del-att"} {
-		select {
-		case s := <-sub.Handler().(<-chan Sample):
-			if att, ok := s.Attachment(); !ok || att.String() != want {
-				t.Errorf("attachment = %q, %v; want %s, true", att.String(), ok, want)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatalf("own subscriber did not receive the sample with %s", want)
+		s := receive(t, sub.Handler().(<-chan Sample), "sample")
+		if att, ok := s.Attachment(); !ok || att.String() != want {
+			t.Errorf("attachment = %q, %v; want %s, true", att.String(), ok, want)
 		}
 	}
 }
@@ -214,12 +170,7 @@ func TestGetSendsAttachmentAndReadsReplyAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var req inboundRequest
-	select {
-	case req = <-router.requests:
-	case <-time.After(2 * time.Second):
-		t.Fatal("router did not see REQUEST")
-	}
+	req := receive(t, router.requests, "REQUEST")
 	requireAttachmentExt(t, req.bodyExts, wire.QueryExtIDAttachment, "query-att")
 
 	router.inject(t, &wire.Response{
@@ -255,12 +206,7 @@ func TestGetReadsDeleteReplyAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var req inboundRequest
-	select {
-	case req = <-router.requests:
-	case <-time.After(2 * time.Second):
-		t.Fatal("router did not see REQUEST")
-	}
+	req := receive(t, router.requests, "REQUEST")
 	router.inject(t, &wire.Response{
 		RequestID: req.requestID,
 		KeyExpr:   wire.WireExpr{Suffix: "demo/get/del"},
@@ -301,13 +247,9 @@ func TestQuerierGetSendsPerCallAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case req := <-router.requests:
-		requireAttachmentExt(t, req.bodyExts, wire.QueryExtIDAttachment, "querier-att")
-		router.injectResponseFinal(t, req.requestID)
-	case <-time.After(2 * time.Second):
-		t.Fatal("router did not see REQUEST")
-	}
+	req := receive(t, router.requests, "REQUEST")
+	requireAttachmentExt(t, req.bodyExts, wire.QueryExtIDAttachment, "querier-att")
+	router.injectResponseFinal(t, req.requestID)
 	for range replies {
 	}
 }
@@ -334,11 +276,7 @@ func TestQueryableReadsAttachmentAndRepliesWithOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer qbl.Drop()
-	select {
-	case <-router.declaredQ:
-	case <-time.After(2 * time.Second):
-		t.Fatal("D_QUERYABLE not observed")
-	}
+	receive(t, router.declaredQ, "D_QUERYABLE")
 
 	router.inject(t, &wire.Request{
 		RequestID: 7,
@@ -347,33 +285,21 @@ func TestQueryableReadsAttachmentAndRepliesWithOne(t *testing.T) {
 			wire.AttachmentExt(wire.QueryExtIDAttachment, []byte("query-att")),
 		}},
 	})
-	select {
-	case a := <-gotAtt:
-		if a != "query-att" {
-			t.Errorf("Query.Attachment = %q, want query-att", a)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("queryable handler not called")
+	a := receive(t, gotAtt, "query")
+	if a != "query-att" {
+		t.Errorf("Query.Attachment = %q, want query-att", a)
 	}
 	for _, want := range []struct {
 		id  byte
 		att string
 	}{{wire.PutExtIDAttachment, "reply-att"}, {wire.DelExtIDAttachment, "reply-del-att"}} {
-		select {
-		case res := <-router.responses:
-			requireAttachmentExt(t, res.replyExts, want.id, want.att)
-		case <-time.After(2 * time.Second):
-			t.Fatal("router did not see RESPONSE")
-		}
+		res := receive(t, router.responses, "RESPONSE")
+		requireAttachmentExt(t, res.replyExts, want.id, want.att)
 	}
 
 	router.injectRequest(t, 8, "demo/ping", "")
-	select {
-	case a := <-gotAtt:
-		if a != "<none>" {
-			t.Errorf("Query.Attachment = %q, want none", a)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("queryable handler not called for the second query")
+	a = receive(t, gotAtt, "query")
+	if a != "<none>" {
+		t.Errorf("Query.Attachment = %q, want none", a)
 	}
 }

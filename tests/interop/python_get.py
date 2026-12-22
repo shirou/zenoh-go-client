@@ -10,16 +10,18 @@ def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--key", required=True)
     p.add_argument("--attachment", default=None)
+    p.add_argument("--payload", default=None)
+    p.add_argument("--encoding", default=None)
     args = p.parse_args()
 
     with open_session() as session:
         emit(READY)
-        replies = (
-            session.get(args.key)
-            if args.attachment is None
-            else session.get(args.key, attachment=args.attachment)
-        )
-        for reply in replies:
+        options = {
+            name: value
+            for name in ("attachment", "payload", "encoding")
+            if (value := getattr(args, name)) is not None
+        }
+        for reply in session.get(args.key, **options):
             emit(reply_to_json(reply))
         emit(DONE)
     return 0

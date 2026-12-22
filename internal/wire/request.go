@@ -59,6 +59,16 @@ func TimeoutExt(ms uint64) codec.Extension {
 	return codec.NewZ64Ext(ReqExtIDTimeout, false, ms)
 }
 
+// Target returns the REQUEST's query target.
+func (m *Request) Target() QueryTarget {
+	for _, e := range m.Extensions {
+		if e.Header.ID == ReqExtIDQueryTarget && e.Header.Encoding == codec.ExtEncZ64 {
+			return QueryTarget(e.Z64)
+		}
+	}
+	return QueryTargetDefault
+}
+
 // Request is the REQUEST network message (ID 0x1C). Carries a QUERY body.
 //
 // Flags: N (Named suffix, bit 5) / M (Mapping, bit 6) / Z (extensions).

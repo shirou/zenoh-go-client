@@ -183,9 +183,8 @@ func TestGoPriorityOrderingTendency(t *testing.T) {
 	time.Sleep(zenohtest.SubPropagationDelay)
 
 	// Interleaved bursts — alternating high/low so both lanes stay filled
-	// while the writer drains. The payload tags which lane the sample came
-	// from because the public Sample type does not currently surface the
-	// QoS extension's priority.
+	// while the writer drains. The payload tags which lane the sample was
+	// sent on.
 	//
 	// Block congestion control is required for correctness, not just
 	// ordering: a best-effort burst this size lets zenohd legitimately

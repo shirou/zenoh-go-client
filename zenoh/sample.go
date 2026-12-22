@@ -1,5 +1,7 @@
 package zenoh
 
+import "github.com/shirou/zenoh-go-client/internal/wire"
+
 // SampleKind distinguishes a Put (new value) from a Delete (removal).
 type SampleKind uint8
 
@@ -22,7 +24,7 @@ func (k SampleKind) String() string {
 // Sample is what a subscriber receives on the inbound stream. It carries
 // the key expression the publisher used, the payload, and minimal metadata.
 //
-// Optional fields (timestamp, encoding) are exposed via accessors that
+// Optional fields (timestamp, encoding, ...) are exposed via accessors that
 // report whether they were present on the wire.
 type Sample struct {
 	keyExpr  KeyExpr
@@ -34,6 +36,9 @@ type Sample struct {
 	hasTS    bool
 	att      ZBytes
 	hasAtt   bool
+	qos      wire.QoS
+	src      SourceInfo
+	hasSrc   bool
 }
 
 // KeyExpr returns the key expression that addressed this sample.
@@ -53,3 +58,22 @@ func (s Sample) TimeStamp() (TimeStamp, bool) { return s.ts, s.hasTS }
 
 // Attachment returns the sample attachment and a bool indicating presence.
 func (s Sample) Attachment() (ZBytes, bool) { return s.att, s.hasAtt }
+
+// Priority returns the priority the sample was sent with.
+func (s Sample) Priority() Priority { return Priority(s.qos.Priority) }
+
+// CongestionControl returns the congestion control the sample was sent
+// with.
+func (s Sample) CongestionControl() CongestionControl {
+	if s.qos.DontDrop {
+		return CongestionControlBlock
+	}
+	return CongestionControlDrop
+}
+
+// IsExpress reports whether the sample was sent without batching.
+func (s Sample) IsExpress() bool { return s.qos.Express }
+
+// SourceInfo returns the source information the publisher attached and a
+// bool indicating presence.
+func (s Sample) SourceInfo() (SourceInfo, bool) { return s.src, s.hasSrc }

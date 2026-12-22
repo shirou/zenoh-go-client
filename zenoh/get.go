@@ -133,13 +133,41 @@ type GetOptions struct {
 	Timeout time.Duration
 
 	// Buffer is the reply-channel capacity; 0 → default 16. Overflow drops
-	// replies silently.
+	// replies silently. A negative Buffer queues replies without limit, so
+	// none is dropped; the caller must then read the channel until it
+	// closes, or cancel the context.
 	Buffer int
 
 	// Attachment is user metadata sent with the query (e.g. a W3C
 	// traceparent); the queryable reads it with Query.Attachment.
 	Attachment    ZBytes
 	HasAttachment bool
+
+	// Payload is sent with the query, together with its Encoding; the
+	// queryable reads them with Query.Payload and Query.Encoding. Setting
+	// only the encoding sends an empty payload.
+	Payload     ZBytes
+	HasPayload  bool
+	Encoding    Encoding
+	HasEncoding bool
+
+	// Priority, CongestionControl and IsExpress apply to the query and to
+	// its replies. The defaults are PriorityData, CongestionControlBlock
+	// and false.
+	Priority          Priority
+	HasPriority       bool
+	CongestionControl CongestionControl
+	HasCongestion     bool
+	IsExpress         bool
+
+	// AllowedDestination restricts which queryables get the query.
+	AllowedDestination Locality
+	// AcceptReplies says which keys replies may use. The default drops
+	// those on a key that does not intersect the query's.
+	AcceptReplies ReplyKeyExpr
+
+	SourceInfo    SourceInfo
+	HasSourceInfo bool
 
 	// cancelCtx is an optional extra cancellation source merged into the
 	// Get's context. Kept unexported so only code built with
@@ -151,6 +179,20 @@ type GetOptions struct {
 	// Querier.mergeGetOptions, for that querier's own key.
 	alias *session.LocalAlias
 }
+
+// ReplyKeyExpr says which keys a query accepts replies on.
+type ReplyKeyExpr uint8
+
+const (
+	ReplyKeyExprMatchingQuery ReplyKeyExpr = iota // keys that intersect the query's
+	ReplyKeyExprAny                               // any key
+
+	ReplyKeyExprDefault = ReplyKeyExprMatchingQuery
+)
+
+// anyKeyParameter is the query parameter that tells queryables about
+// ReplyKeyExprAny.
+const anyKeyParameter = "_anyke"
 
 // ConsolidationMode mirrors the zenoh-spec ConsolidationMode values.
 type ConsolidationMode uint8
@@ -165,6 +207,10 @@ const (
 // Get sends a REQUEST addressed to keyExpr and returns a channel that
 // yields each Reply until RESPONSE_FINAL (at which point the channel
 // closes). Equivalent to GetWithContext(context.Background(), …).
+//
+// The query reaches matching queryables of this session too, unless
+// opts.AllowedDestination says otherwise. In peer mode the channel closes
+// when every connected peer has answered.
 //
 // Client-side consolidation is applied in the translator according to
 // opts.Consolidation:
@@ -200,80 +246,65 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 		return nil, err
 	}
 
+	var o GetOptions
+	if opts != nil {
+		o = *opts
+	}
+	if o.HasPriority && !o.Priority.IsValid() {
+		return nil, ErrInvalidPriority
+	}
+	req, timeout, err := buildRequest(keyExpr, &o)
+	if err != nil {
+		return nil, err
+	}
+	reqID := s.inner.IDs().AllocRequestID()
+	req.RequestID = reqID
+
 	// Merge any unstable CancellationToken context so either source
 	// unblocks the Get. stop must be called when the Get finishes so the
 	// context.AfterFunc registration on the token doesn't leak.
 	stopCancelMerge := func() {}
-	if opts != nil && opts.cancelCtx != nil {
-		ctx, stopCancelMerge = mergeCancelContexts(ctx, opts.cancelCtx)
+	if o.cancelCtx != nil {
+		ctx, stopCancelMerge = mergeCancelContexts(ctx, o.cancelCtx)
 	}
 
-	reqID := s.inner.IDs().AllocRequestID()
+	rawCh := s.inner.RegisterGet(reqID, keyExpr.internalKeyExpr(), o.AcceptReplies == ReplyKeyExprAny, o.Buffer)
 	bufSize := 16
-	if opts != nil && opts.Buffer > 0 {
-		bufSize = opts.Buffer
+	if o.Buffer > 0 {
+		bufSize = o.Buffer
 	}
-	inboundCh := s.inner.RegisterGet(reqID, bufSize)
-	if opts != nil && opts.Budget > 0 {
-		inboundCh = budgetLimit(ctx, inboundCh, opts.Budget, bufSize)
+	inboundCh := rawCh
+	if o.Budget > 0 {
+		inboundCh = budgetLimit(ctx, rawCh, o.Budget, bufSize)
 	}
 
-	// Build and send REQUEST.
-	body := &wire.QueryBody{}
-	req := &wire.Request{
-		RequestID: reqID,
-		KeyExpr:   keyExpr.toWire(),
-		Body:      body,
+	cc := CongestionControlBlock
+	if o.HasCongestion {
+		cc = o.CongestionControl
 	}
-	var optTimeout time.Duration
-	if opts != nil {
-		if opts.HasConsolidation {
-			cm := wire.ConsolidationMode(opts.Consolidation)
-			body.Consolidation = &cm
-		}
-		body.Parameters = opts.Parameters
-		if opts.HasTarget {
-			req.Extensions = append(req.Extensions, wire.QueryTargetExt(wire.QueryTarget(opts.Target)))
-		}
-		if opts.Budget > 0 {
-			req.Extensions = append(req.Extensions, wire.BudgetExt(opts.Budget))
-		}
-		if opts.HasAttachment {
-			body.SetAttachment(opts.Attachment.unsafeBytes())
-		}
-		optTimeout = opts.Timeout
+	qos := session.SendQoS{QoS: messageQoS(o.Priority, o.HasPriority, cc, o.IsExpress)}
+	req.Extensions = append(req.Extensions, qos.Ext())
+	var aliased *wire.Request
+	if o.alias != nil {
+		a := *req
+		a.KeyExpr = aliasedWire(o.alias)
+		aliased = &a
 	}
-	timeout := effectiveQueryTimeout(optTimeout)
-	if timeout > 0 {
-		if ms := timeout.Milliseconds(); ms > 0 {
-			// Sub-millisecond durations would round to 0 and be confused
-			// with "unset", so only emit the Timeout extension when we
-			// have at least 1 ms to carry. The local cancel timer above
-			// still fires for sub-ms Timeouts; only the wire hint is
-			// suppressed.
-			//
-			// The wire value is the user-requested timeout plus a grace
-			// margin so the router's own cleanup (zenohd emits a synthetic
-			// "Timeout" ERR reply when its ext_timeout fires) typically
-			// lands after our local timer. Without the margin both sides
-			// race at the same nominal deadline and goroutine-wake jitter
-			// on busy hosts can let the router's ERR slip into the reply
-			// stream before our local cancel closes it.
-			req.Extensions = append(req.Extensions, wire.TimeoutExt(uint64(ms)+uint64(getTimeoutWireGrace.Milliseconds())))
-		}
-	}
-	var sendErr error
-	if opts != nil && opts.alias != nil {
-		aliased := *req
-		aliased.KeyExpr = aliasedWire(opts.alias)
-		sendErr = s.enqueueNetworkAliased(ctx, req, &aliased, opts.alias, wire.QoSPriorityData, true, false)
-	} else {
-		sendErr = s.enqueueNetwork(ctx, req, wire.QoSPriorityData, true, false)
-	}
-	if sendErr != nil {
+	if err := s.inner.SendRequest(ctx, req, aliased, o.alias, qos, session.Locality(o.AllowedDestination)); err != nil {
 		stopCancelMerge()
 		s.inner.CancelGet(reqID)
-		return nil, sendErr
+		return nil, mapSendErr(err)
+	}
+	if o.AllowedDestination != LocalityRemote {
+		local := session.QueryReceived{
+			RequestID:     reqID,
+			KeyExpr:       keyExpr.String(),
+			ParsedKeyExpr: keyExpr.internalKeyExpr(),
+			Target:        req.Target(),
+			QoS:           qos.QoS,
+		}
+		local.SetBody(req.Body)
+		s.inner.DispatchQuery(local)
 	}
 
 	// Spawn a translator goroutine: internal InboundReply → public Reply.
@@ -286,14 +317,73 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 		go s.runGetCancel(ctx, timeout, reqID, translatorExited)
 	}
 	mode := ConsolidationAuto
-	if opts != nil && opts.HasConsolidation {
-		mode = opts.Consolidation
+	if o.HasConsolidation {
+		mode = o.Consolidation
 	}
 	go func() {
 		defer stopCancelMerge()
 		runReplyTranslator(ctx, inboundCh, out, translatorExited, mode)
+		if o.Buffer < 0 {
+			// The translator may stop early (context, Budget), but an
+			// unlimited queue is only released once it is read to its end.
+			s.inner.CancelGet(reqID)
+			for range rawCh {
+			}
+		}
 	}()
 	return out, nil
+}
+
+// buildRequest returns the REQUEST for o, without its id and QoS, and the
+// Get's effective timeout (0 for none).
+func buildRequest(keyExpr KeyExpr, o *GetOptions) (*wire.Request, time.Duration, error) {
+	body := &wire.QueryBody{Parameters: o.Parameters}
+	if o.HasConsolidation {
+		cm := wire.ConsolidationMode(o.Consolidation)
+		body.Consolidation = &cm
+	}
+	if o.AcceptReplies == ReplyKeyExprAny {
+		if body.Parameters != "" {
+			body.Parameters += ";"
+		}
+		body.Parameters += anyKeyParameter
+	}
+	var err error
+	if body.Extensions, err = sourceInfoExt(o.SourceInfo, o.HasSourceInfo); err != nil {
+		return nil, 0, err
+	}
+	if o.HasPayload || o.HasEncoding {
+		if err := body.SetValue(o.Encoding.toWire(), o.Payload.unsafeBytes()); err != nil {
+			return nil, 0, err
+		}
+	}
+	if o.HasAttachment {
+		body.SetAttachment(o.Attachment.unsafeBytes())
+	}
+
+	req := &wire.Request{KeyExpr: keyExpr.toWire(), Body: body}
+	if o.HasTarget {
+		req.Extensions = append(req.Extensions, wire.QueryTargetExt(wire.QueryTarget(o.Target)))
+	}
+	if o.Budget > 0 {
+		req.Extensions = append(req.Extensions, wire.BudgetExt(o.Budget))
+	}
+	timeout := effectiveQueryTimeout(o.Timeout)
+	// Sub-millisecond durations would round to 0 and be confused with
+	// "unset", so only emit the Timeout extension when we have at least
+	// 1 ms to carry. The local cancel timer still fires for them.
+	//
+	// The wire value is the user-requested timeout plus a grace margin so
+	// the router's own cleanup (zenohd emits a synthetic "Timeout" ERR
+	// reply when its ext_timeout fires) typically lands after our local
+	// timer. Without the margin both sides race at the same nominal
+	// deadline and goroutine-wake jitter on busy hosts can let the
+	// router's ERR slip into the reply stream before our local cancel
+	// closes it.
+	if ms := timeout.Milliseconds(); ms > 0 {
+		req.Extensions = append(req.Extensions, wire.TimeoutExt(uint64(ms)+uint64(getTimeoutWireGrace.Milliseconds())))
+	}
+	return req, timeout, nil
 }
 
 // budgetLimit forwards at most n replies from src to a new channel and
@@ -525,7 +615,7 @@ func buildPublicReply(raw session.InboundReply) Reply {
 		return r
 	}
 	ps, _ := session.PushSampleFromBody(body)
-	ps.ParsedKeyExpr = raw.ParsedKeyExpr
+	ps.ParsedKeyExpr, ps.QoS = raw.ParsedKeyExpr, raw.QoS
 	r.sample, r.hasSample = buildSample(ps), true
 	return r
 }

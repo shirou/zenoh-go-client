@@ -19,6 +19,7 @@ type Subscriber struct {
 	session *Session
 	keyExpr KeyExpr
 	id      uint32
+	origin  Locality
 
 	// handle is whatever the Handler.Attach returned — typically a
 	// <-chan Sample for FifoChannel / RingChannel, nil for Closure.
@@ -27,14 +28,26 @@ type Subscriber struct {
 	dropped atomic.Bool
 }
 
-// DeclareSubscriber registers a subscriber on keyExpr. Incoming PUSH
-// messages that intersect this key are delivered to the given handler.
-func (s *Session) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample]) (*Subscriber, error) {
+// SubscriberOptions controls DeclareSubscriber.
+type SubscriberOptions struct {
+	// AllowedOrigin restricts which sessions the samples may come from.
+	AllowedOrigin Locality
+}
+
+// DeclareSubscriber registers a subscriber on keyExpr. Samples whose key
+// intersects it are delivered to the given handler. At most one opts is
+// used; without one, or with nil, the defaults apply.
+func (s *Session) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample], opts ...*SubscriberOptions) (*Subscriber, error) {
 	if s.closed.Load() {
 		return nil, ErrSessionClosed
 	}
 	if keyExpr.IsZero() {
 		return nil, ErrInvalidKeyExpr
+	}
+
+	origin := LocalityAny
+	if len(opts) > 0 && opts[0] != nil {
+		origin = opts[0].AllowedOrigin
 	}
 
 	deliver, handlerDrop, handle := handler.Attach()
@@ -44,20 +57,23 @@ func (s *Session) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample]) (*
 	internalDeliver := func(p session.PushSample) {
 		deliver(buildSample(p))
 	}
-	s.inner.RegisterSubscriber(id, keyExpr.internalKeyExpr(), internalDeliver)
+	s.inner.RegisterSubscriber(id, keyExpr.internalKeyExpr(), internalDeliver, session.Locality(origin))
 
 	// Emit D_SUBSCRIBER to the peer so the router starts forwarding PUSH
 	// messages matching this key.
-	if err := mapSendErr(s.inner.SendDeclareSubscriber(id, keyExpr.internalKeyExpr())); err != nil {
-		s.inner.UnregisterSubscriber(id)
-		handlerDrop()
-		return nil, fmt.Errorf("send D_SUBSCRIBER: %w", err)
+	if origin != LocalitySessionLocal {
+		if err := mapSendErr(s.inner.SendDeclareSubscriber(id, keyExpr.internalKeyExpr())); err != nil {
+			s.inner.UnregisterSubscriber(id)
+			handlerDrop()
+			return nil, fmt.Errorf("send D_SUBSCRIBER: %w", err)
+		}
 	}
 
 	return &Subscriber{
 		session: s,
 		keyExpr: keyExpr,
 		id:      id,
+		origin:  origin,
 		handle:  handle,
 		dropFn:  handlerDrop,
 	}, nil
@@ -65,6 +81,9 @@ func (s *Session) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample]) (*
 
 // KeyExpr returns the subscriber's bound key expression.
 func (s *Subscriber) KeyExpr() KeyExpr { return s.keyExpr }
+
+// Id returns the subscriber's network-wide id.
+func (s *Subscriber) Id() EntityGlobalId { return NewEntityGlobalId(s.session.zid, s.id) }
 
 // Handler returns the user-facing handle from the Handler.Attach call.
 // For FifoChannel/RingChannel this is a <-chan Sample; for Closure it is nil.
@@ -79,7 +98,9 @@ func (s *Subscriber) Drop() {
 	s.session.inner.UnregisterSubscriber(s.id)
 	// Best-effort U_SUBSCRIBER emission. If the link is already gone, the
 	// router cleaned up when our session dropped.
-	_ = s.session.inner.SendUndeclareSubscriber(s.id, s.keyExpr.internalKeyExpr())
+	if s.origin != LocalitySessionLocal {
+		_ = s.session.inner.SendUndeclareSubscriber(s.id, s.keyExpr.internalKeyExpr())
+	}
 	if s.dropFn != nil {
 		s.dropFn()
 	}
@@ -93,6 +114,7 @@ func buildSample(p session.PushSample) Sample {
 	out := Sample{
 		keyExpr: KeyExpr{inner: p.ParsedKeyExpr},
 		payload: NewZBytes(p.Payload),
+		qos:     p.QoS,
 	}
 	if p.Kind == wire.IDDataDel {
 		out.kind = SampleKindDelete
@@ -110,5 +132,6 @@ func buildSample(p session.PushSample) Sample {
 	if p.HasAttachment {
 		out.att, out.hasAtt = NewZBytes(p.Attachment), true
 	}
+	out.src, out.hasSrc = sourceInfoFromWire(p.SourceInfo)
 	return out
 }

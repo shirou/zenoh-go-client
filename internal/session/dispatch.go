@@ -34,7 +34,7 @@ func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) transport.Inbou
 			if err != nil {
 				return fmt.Errorf("dispatch REQUEST: %w", err)
 			}
-			return s.onRequest(req, aliases)
+			return s.onRequest(req, peerZID, aliases)
 		case wire.IDNetworkResponse:
 			res, err := wire.DecodeResponse(r, h)
 			if err != nil {
@@ -46,7 +46,7 @@ func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) transport.Inbou
 			if err != nil {
 				return fmt.Errorf("dispatch RESPONSE_FINAL: %w", err)
 			}
-			s.finaliseGet(rf.RequestID)
+			s.responderDone(rf.RequestID, string(peerZID.Bytes))
 			return nil
 		case wire.IDNetworkDeclare:
 			d, err := wire.DecodeDeclare(r, h)
@@ -70,46 +70,53 @@ func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) transport.Inbou
 	}
 }
 
-// onRequest routes an inbound REQUEST to every matching queryable. A
-// request that reaches no queryable is finalised immediately so the remote
-// querier completes instead of waiting for its timeout (rust session.rs
-// handle_query drops the Query right away, which sends the final).
-func (s *Session) onRequest(req *wire.Request, aliases *remoteAliases) error {
+// onRequest routes a REQUEST from the node srcZID to every matching
+// queryable. One that names no usable key is finished like one that
+// matches nothing.
+func (s *Session) onRequest(req *wire.Request, srcZID wire.ZenohID, aliases *remoteAliases) error {
+	qr := QueryReceived{
+		RequestID: req.RequestID,
+		Target:    req.Target(),
+		QoS:       wire.FindQoS(req.Extensions),
+		Requester: string(srcZID.Bytes),
+	}
 	full, ok := s.resolveKey(req.KeyExpr, aliases)
 	if !ok {
 		s.logger.Warn("dispatch REQUEST with unknown ExprId alias",
 			"scope", req.KeyExpr.Scope)
-		s.finaliseUnmatchedQuery(req.RequestID)
+		s.FinishQuery(&qr)
 		return nil
 	}
 	ke, err := keyexpr.New(full)
 	if err != nil {
 		// The message decoded cleanly, so the stream is still in sync. A
-		// key this client cannot parse (e.g. the $* DSL, which the grammar
-		// does not support yet) must not tear the link down — the rust
-		// client logs and continues (api/session.rs). Skip the message.
+		// key this client cannot parse must not tear the link down — the
+		// rust client logs and continues (api/session.rs). Skip the
+		// message.
 		s.logger.Warn("dispatch REQUEST: unsupported key; skipping", "key", full, "err", err)
-		s.finaliseUnmatchedQuery(req.RequestID)
+		s.FinishQuery(&qr)
 		return nil
 	}
-	qr := QueryReceived{
-		RequestID:     req.RequestID,
-		KeyExpr:       full,
-		ParsedKeyExpr: ke,
-	}
+	qr.KeyExpr, qr.ParsedKeyExpr = full, ke
 	if req.Body != nil {
-		qr.Parameters = req.Body.Parameters
-		if req.Body.Consolidation != nil {
-			qr.Consolidation = *req.Body.Consolidation
-		}
-		if att, ok := req.Body.Attachment(); ok {
-			qr.Attachment, qr.HasAttachment = bytes.Clone(att), true
-		}
+		qr.SetBody(req.Body)
+		qr.Attachment = bytes.Clone(qr.Attachment)
+		qr.Payload = bytes.Clone(qr.Payload)
+		qr.SourceInfo = wire.CloneSourceInfo(qr.SourceInfo)
 	}
-	if s.dispatchQuery(ke, qr) == 0 {
-		s.finaliseUnmatchedQuery(req.RequestID)
-	}
+	s.DispatchQuery(qr)
 	return nil
+}
+
+// SetBody fills the fields that come from the QUERY body. They alias b.
+func (q *QueryReceived) SetBody(b *wire.QueryBody) {
+	q.Parameters = b.Parameters
+	if b.Consolidation != nil {
+		q.Consolidation = *b.Consolidation
+	}
+	q.Attachment, q.HasAttachment = b.Attachment()
+	q.Encoding, q.Payload, q.HasPayload = b.Value()
+	q.SourceInfo = wire.FindSourceInfo(b.Extensions)
 }
 
 // onResponse routes a RESPONSE to the in-flight Get identified by RequestID.
@@ -120,26 +127,42 @@ func (s *Session) onRequest(req *wire.Request, aliases *remoteAliases) error {
 // (the in-flight Get's translator runs asynchronously).
 func (s *Session) onResponse(res *wire.Response, aliases *remoteAliases) error {
 	full, _ := s.resolveKey(res.KeyExpr, aliases)
-	reply := InboundReply{KeyExpr: full}
+	reply := InboundReply{KeyExpr: full, QoS: wire.FindQoS(res.Extensions)}
 	if ke, err := keyexpr.New(full); err == nil {
 		reply.ParsedKeyExpr = ke
 	}
-	switch body := res.Body.(type) {
+	if err := reply.setBody(res.Body); err != nil {
+		return fmt.Errorf("dispatch RESPONSE: %w", err)
+	}
+	switch {
+	case reply.Put != nil:
+		reply.Put = clonePutBody(reply.Put)
+	case reply.Del != nil:
+		reply.Del = cloneDelBody(reply.Del)
+	default:
+		reply.Err = cloneErrBody(reply.Err)
+	}
+	s.deliverReply(res.RequestID, reply)
+	return nil
+}
+
+// setBody stores body in the field of its kind, without copying it.
+func (r *InboundReply) setBody(body wire.ResponseBody) error {
+	switch body := body.(type) {
 	case *wire.ReplyBody:
 		switch inner := body.Inner.(type) {
 		case *wire.PutBody:
-			reply.Put = clonePutBody(inner)
+			r.Put = inner
 		case *wire.DelBody:
-			reply.Del = cloneDelBody(inner)
+			r.Del = inner
 		default:
-			return fmt.Errorf("dispatch RESPONSE: unknown reply inner type %T", body.Inner)
+			return fmt.Errorf("unknown reply inner type %T", body.Inner)
 		}
 	case *wire.ErrBody:
-		reply.Err = cloneErrBody(body)
+		r.Err = body
 	default:
-		return fmt.Errorf("dispatch RESPONSE: unknown body type %T", res.Body)
+		return fmt.Errorf("unknown body type %T", body)
 	}
-	s.deliverReply(res.RequestID, reply)
 	return nil
 }
 
@@ -264,8 +287,7 @@ func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, ki
 	}
 	ke, err := keyexpr.New(full)
 	if err != nil {
-		// Unsupported-but-valid-elsewhere keys (e.g. $* DSL) must not be
-		// link-fatal; skip the declaration like the rust client does.
+		// A key this client cannot parse must not be link-fatal; skip the declaration like the rust client does.
 		s.logger.Warn("dispatch: matching entity with unsupported key; skipping",
 			"kind", kind, "op", op, "key", full, "err", err)
 		return keyexpr.KeyExpr{}
@@ -365,6 +387,7 @@ func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID, aliases *rem
 		return fmt.Errorf("dispatch PUSH: unknown body type %T", p.Body)
 	}
 	sample.KeyExpr, sample.ParsedKeyExpr, sample.SourceZID = full, ke, srcZID
-	s.dispatchPush(ke, sample)
+	sample.QoS = wire.FindQoS(p.Extensions)
+	s.dispatchPush(ke, sample, false)
 	return nil
 }

@@ -53,7 +53,10 @@ func (p Priority) String() string {
 // IsValid reports whether the priority value fits in the 3-bit wire field (0..7).
 func (p Priority) IsValid() bool { return p <= PriorityBackground }
 
-// CongestionControl maps to the D bit of the QoS extension.
+// CongestionControl says what happens to a message when a link has no room
+// for it: Drop discards it after about a millisecond, Block makes the
+// sender wait. Routers on the way apply it too. It maps to the D bit of
+// the QoS extension.
 type CongestionControl uint8
 
 const (
@@ -71,6 +74,31 @@ func (c CongestionControl) String() string {
 		return "Block"
 	default:
 		return fmt.Sprintf("CongestionControl(%d)", uint8(c))
+	}
+}
+
+// Reliability selects the channel a message uses on each link. It does not
+// retransmit anything: over TCP both arrive, over a lossy link such as
+// UDP a receiver may skip lost best-effort messages. Independently of
+// CongestionControlBlock, a best-effort message may be dropped on
+// congestion.
+type Reliability uint8
+
+const (
+	ReliabilityBestEffort Reliability = iota
+	ReliabilityReliable
+
+	ReliabilityDefault = ReliabilityReliable
+)
+
+func (r Reliability) String() string {
+	switch r {
+	case ReliabilityBestEffort:
+		return "BestEffort"
+	case ReliabilityReliable:
+		return "Reliable"
+	default:
+		return fmt.Sprintf("Reliability(%d)", uint8(r))
 	}
 }
 
@@ -198,20 +226,3 @@ func (id Id) ToWireID() wire.ZenohID {
 func IdFromWireID(z wire.ZenohID) Id {
 	return Id{bytes: bytes.Clone(trimZIDBytes(z.Bytes))}
 }
-
-// TimeStamp is an HLC timestamp: NTP64 time + originating ZenohID.
-type TimeStamp struct {
-	ntp64 uint64
-	zid   Id
-}
-
-// NewTimeStamp constructs a TimeStamp from its wire fields.
-func NewTimeStamp(ntp64 uint64, zid Id) TimeStamp {
-	return TimeStamp{ntp64: ntp64, zid: zid}
-}
-
-// Time returns the raw NTP64 time (upper 32 bits seconds since 1900, lower 32 fractional).
-func (t TimeStamp) Time() uint64 { return t.ntp64 }
-
-// Id returns the originating ZenohID.
-func (t TimeStamp) Id() Id { return t.zid }

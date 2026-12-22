@@ -35,7 +35,7 @@ func scribble(buf []byte) {
 func TestOnRequestCopiesAttachment(t *testing.T) {
 	s := New()
 	got := make(chan QueryReceived, 1)
-	s.RegisterQueryable(1, mustKE(t, "demo/**"), func(q QueryReceived) { got <- q }, false)
+	s.RegisterQueryable(1, mustKE(t, "demo/**"), func(q QueryReceived) { got <- q }, false, LocalityAny)
 
 	buf, r, h := encodeToBuffer(t, &wire.Request{
 		RequestID: 3,
@@ -48,7 +48,7 @@ func TestOnRequestCopiesAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.onRequest(req, newRemoteAliases()); err != nil {
+	if err := s.onRequest(req, wire.ZenohID{Bytes: []byte{1}}, newRemoteAliases()); err != nil {
 		t.Fatal(err)
 	}
 	scribble(buf)
@@ -77,7 +77,7 @@ func TestOnResponseCopiesAttachment(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New()
-			replies := s.RegisterGet(5, 1)
+			replies := s.RegisterGet(5, mustKE(t, "demo/r"), false, 1)
 
 			buf, r, h := encodeToBuffer(t, &wire.Response{
 				RequestID: 5,

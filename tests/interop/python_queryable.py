@@ -1,6 +1,8 @@
 """Declare a queryable on --key. Each query receives one reply with --reply-payload.
 
 With --echo-attachment, each query also emits {"query_attachment": <base64|null>}.
+With --echo-value, each query also emits
+{"query_payload": <base64|null>, "query_encoding": <string|null>}.
 """
 
 import argparse
@@ -18,12 +20,19 @@ def main() -> int:
     p.add_argument("--reply-attachment", default=None)
     p.add_argument("--reply-delete", action="store_true", help="reply with a delete")
     p.add_argument("--echo-attachment", action="store_true")
+    p.add_argument("--echo-value", action="store_true")
     args = p.parse_args()
     reply_key = args.reply_key or args.key
 
     def on_query(query):
         if args.echo_attachment:
             emit(json.dumps({"query_attachment": encode_attachment(query.attachment)}))
+        if args.echo_value:
+            value = {
+                "query_payload": encode_attachment(query.payload),
+                "query_encoding": None if query.encoding is None else str(query.encoding),
+            }
+            emit(json.dumps(value))
         if args.reply_delete:
             query.reply_del(reply_key, attachment=args.reply_attachment)
         elif args.reply_attachment is None:

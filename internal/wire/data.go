@@ -214,14 +214,51 @@ func (q *QueryBody) SetAttachment(b []byte) {
 	q.Extensions = setAttachment(q.Extensions, QueryExtIDAttachment, b)
 }
 
-func isAttachment(e codec.Extension, id byte) bool {
+// QueryExtIDValue is the QUERY extension that holds the query's payload
+// and its encoding (zenoh-protocol zenoh/query.rs QueryBodyType). M=0.
+const QueryExtIDValue byte = 0x03
+
+// SetValue sets the payload the QUERY carries and its encoding. The body
+// of the extension is the encoding followed by the payload, which runs to
+// the end of the extension.
+func (q *QueryBody) SetValue(enc Encoding, payload []byte) error {
+	w := codec.NewWriter(8 + len(enc.Schema) + len(payload))
+	if err := enc.EncodeTo(w); err != nil {
+		return err
+	}
+	w.AppendBytes(payload)
+	q.Extensions = setZBufExt(q.Extensions, QueryExtIDValue, w.Bytes())
+	return nil
+}
+
+// Value returns the payload the QUERY carries and its encoding. ok is
+// false when it carries none, or a malformed one. payload aliases
+// q.Extensions.
+func (q *QueryBody) Value() (enc Encoding, payload []byte, ok bool) {
+	b, ok := findZBufExt(q.Extensions, QueryExtIDValue)
+	if !ok {
+		return Encoding{}, nil, false
+	}
+	r := codec.NewReader(b)
+	enc, err := DecodeEncoding(r)
+	if err != nil {
+		return Encoding{}, nil, false
+	}
+	return enc, r.Bytes(), true
+}
+
+func isZBufExt(e codec.Extension, id byte) bool {
 	return e.Header.ID == id && e.Header.Encoding == codec.ExtEncZBuf
 }
 
 func setAttachment(exts []codec.Extension, id byte, b []byte) []codec.Extension {
-	ext := AttachmentExt(id, b)
+	return setZBufExt(exts, id, b)
+}
+
+func setZBufExt(exts []codec.Extension, id byte, b []byte) []codec.Extension {
+	ext := codec.Extension{Header: codec.ExtHeader{ID: id, Encoding: codec.ExtEncZBuf}, ZBuf: b}
 	for i, e := range exts {
-		if isAttachment(e, id) {
+		if isZBufExt(e, id) {
 			exts[i] = ext
 			return exts
 		}
@@ -229,12 +266,18 @@ func setAttachment(exts []codec.Extension, id byte, b []byte) []codec.Extension 
 	return append(exts, ext)
 }
 
-// FindAttachment returns the body of the ZBuf extension with the given ID.
-// An extension with the same ID but another encoding is skipped, as the
-// reference matches on the whole header. The returned slice aliases exts.
+// FindAttachment returns the body of the attachment extension with the
+// given ID. The returned slice aliases exts.
 func FindAttachment(exts []codec.Extension, id byte) (b []byte, ok bool) {
+	return findZBufExt(exts, id)
+}
+
+// findZBufExt returns the body of the ZBuf extension with the given ID. An
+// extension with the same ID but another encoding is skipped, as the
+// reference matches on the whole header.
+func findZBufExt(exts []codec.Extension, id byte) (b []byte, ok bool) {
 	for _, e := range exts {
-		if isAttachment(e, id) {
+		if isZBufExt(e, id) {
 			return e.ZBuf, true
 		}
 	}

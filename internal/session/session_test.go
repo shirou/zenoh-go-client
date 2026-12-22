@@ -56,12 +56,13 @@ func TestIDAllocators(t *testing.T) {
 	s := New()
 	defer s.Close()
 
-	// Each allocator is independent.
+	// Entities of every kind share one sequence, since SourceInfo names
+	// them by number alone. Requests have their own.
 	if got := s.IDs().AllocSubsID(); got != 1 {
 		t.Errorf("first SubsID = %d, want 1", got)
 	}
-	if got := s.IDs().AllocQblsID(); got != 1 {
-		t.Errorf("first QblsID = %d, want 1", got)
+	if got := s.IDs().AllocQblsID(); got != 2 {
+		t.Errorf("QblsID after one SubsID = %d, want 2", got)
 	}
 	if got := s.IDs().AllocRequestID(); got != 1 {
 		t.Errorf("first RequestID = %d, want 1", got)

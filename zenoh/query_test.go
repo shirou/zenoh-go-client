@@ -1,0 +1,340 @@
+package zenoh
+
+import (
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/wire"
+)
+
+func mustKeyExpr(t *testing.T, s string) KeyExpr {
+	t.Helper()
+	ke, err := NewKeyExpr(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ke
+}
+
+func declareQueryable(t *testing.T, s *Session, key string, opts *QueryableOptions, h QueryHandler) *Queryable {
+	t.Helper()
+	q, err := s.DeclareQueryable(mustKeyExpr(t, key), h, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(q.Drop)
+	return q
+}
+
+// collect reads replies until the channel closes and returns the payloads
+// of the data replies in sorted order.
+func collect(t *testing.T, replies <-chan Reply) []string {
+	t.Helper()
+	var out []string
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case r, ok := <-replies:
+			if !ok {
+				slices.Sort(out)
+				return out
+			}
+			if s, ok := r.Sample(); ok {
+				out = append(out, s.Payload().String())
+			}
+		case <-deadline:
+			t.Fatalf("the Get did not finish; got %q so far", out)
+		}
+	}
+}
+
+// Every optional part of a query crosses a real link, and the reply comes
+// back with the query's QoS.
+func TestQueryCarriesValueSourceInfoAndQoS(t *testing.T) {
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
+	src := NewSourceInfo(NewEntityGlobalId(client.ZId(), 9), 1234)
+	replySrc := NewSourceInfo(NewEntityGlobalId(peer.ZId(), 3), 5)
+	ts := peer.NewTimestamp()
+	declareQueryable(t, peer, "demo/value", nil, func(q *Query) {
+		if p, ok := q.Payload(); !ok || p.String() != "question" {
+			t.Errorf("Payload = %q, %v", p, ok)
+		}
+		if e, ok := q.Encoding(); !ok || e.String() != "text/plain;utf-8" {
+			t.Errorf("Encoding = %v, %v", e, ok)
+		}
+		if si, ok := q.SourceInfo(); !ok || !si.Id().Equal(src.Id()) || si.Sn() != src.Sn() {
+			t.Errorf("SourceInfo = %+v, %v; want %+v", si, ok, src)
+		}
+		if q.Priority() != PriorityInteractiveHigh || q.CongestionControl() != CongestionControlBlock || q.IsExpress() {
+			t.Errorf("QoS = %v %v express=%v", q.Priority(), q.CongestionControl(), q.IsExpress())
+		}
+		if err := q.Reply(q.KeyExpr(), NewZBytesFromString("answer"), &QueryReplyOptions{
+			IsExpress: true, TimeStamp: ts, HasTimeStamp: true, SourceInfo: replySrc, HasSourceInfo: true,
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+
+	replies, err := client.Get(mustKeyExpr(t, "demo/value"), &GetOptions{
+		Payload: NewZBytesFromString("question"), HasPayload: true,
+		Encoding: NewEncodingFromString("text/plain;utf-8"), HasEncoding: true,
+		SourceInfo: src, HasSourceInfo: true,
+		Priority: PriorityInteractiveHigh, HasPriority: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := receive(t, replies, "reply")
+	s, ok := r.Sample()
+	if !ok || s.Payload().String() != "answer" {
+		t.Fatalf("reply = %+v", r)
+	}
+	if s.Priority() != PriorityInteractiveHigh || s.CongestionControl() != CongestionControlBlock || !s.IsExpress() {
+		t.Errorf("reply QoS = %v %v express=%v", s.Priority(), s.CongestionControl(), s.IsExpress())
+	}
+	if got, ok := s.TimeStamp(); !ok || got.Time() != ts.Time() || !got.Id().Equal(peer.ZId()) {
+		t.Errorf("reply timestamp = %+v, %v", got, ok)
+	}
+	if si, ok := s.SourceInfo(); !ok || !si.Id().Equal(replySrc.Id()) || si.Sn() != 5 {
+		t.Errorf("reply SourceInfo = %+v, %v", si, ok)
+	}
+	expectRepliesClosed(t, replies)
+}
+
+func TestQueryValuePresence(t *testing.T) {
+	router, sess := openMockSession(t)
+	ke := mustKeyExpr(t, "demo/value")
+	for _, tc := range []struct {
+		name    string
+		opts    *GetOptions
+		want    bool
+		enc     uint32
+		payload string
+	}{
+		{"none", nil, false, 0, ""},
+		{"payload only", &GetOptions{Payload: NewZBytesFromString("p"), HasPayload: true}, true, 0, "p"},
+		{"empty payload", &GetOptions{HasPayload: true}, true, 0, ""},
+		{"encoding only", &GetOptions{Encoding: Encoding{id: 7}, HasEncoding: true}, true, 7, ""},
+	} {
+		replies, err := sess.Get(ke, tc.opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := receive(t, router.requests, "REQUEST")
+		enc, payload, ok := (&wire.QueryBody{Extensions: req.bodyExts}).Value()
+		if ok != tc.want || enc.ID != tc.enc || string(payload) != tc.payload {
+			t.Errorf("%s: value = %+v, %q, %v", tc.name, enc, payload, ok)
+		}
+		// Get blocks on congestion by default, and says so.
+		if q := wire.FindQoS(req.extensions); q != (wire.QoS{Priority: wire.QoSPriorityData, DontDrop: true}) {
+			t.Errorf("%s: request QoS = %+v", tc.name, q)
+		}
+		router.injectResponseFinal(t, req.requestID)
+		expectRepliesClosed(t, replies)
+	}
+}
+
+// openLonePeer opens a peer that no other node is connected to.
+func openLonePeer(t *testing.T) *Session {
+	t.Helper()
+	return openPeer(t, "tcp/"+peerListenAddr(t), Config{})
+}
+
+func TestGetReachesQueryablesOfTheSameSession(t *testing.T) {
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
+	answer := func(s string) QueryHandler {
+		return func(q *Query) {
+			if err := q.Reply(q.KeyExpr(), NewZBytesFromString(s), nil); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	declareQueryable(t, client, "demo/both", nil, answer("local"))
+	declareQueryable(t, client, "demo/**", &QueryableOptions{AllowedOrigin: LocalityRemote}, answer("not for own queries"))
+	declareQueryable(t, peer, "demo/both", nil, answer("remote"))
+
+	for _, tc := range []struct {
+		dest Locality
+		want []string
+	}{
+		{LocalityAny, []string{"local", "remote"}},
+		{LocalitySessionLocal, []string{"local"}},
+		{LocalityRemote, []string{"remote"}},
+	} {
+		replies, err := client.Get(mustKeyExpr(t, "demo/both"), &GetOptions{
+			AllowedDestination: tc.dest, Consolidation: ConsolidationNone, HasConsolidation: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := collect(t, replies); !slices.Equal(got, tc.want) {
+			t.Errorf("%v: replies = %q, want %q", tc.dest, got, tc.want)
+		}
+	}
+}
+
+func TestSessionLocalTrafficNeedsNoLink(t *testing.T) {
+	s := openLonePeer(t)
+	ke := mustKeyExpr(t, "demo/local")
+	fifo := NewFifoChannel[Sample](4)
+	sub, err := s.DeclareSubscriber(ke, fifo, &SubscriberOptions{AllowedOrigin: LocalitySessionLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Drop()
+	if err := s.Put(ke, NewZBytesFromString("v"), &PutOptions{AllowedDestination: LocalitySessionLocal}); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, sub.Handler().(<-chan Sample), "sample").Payload().String(); got != "v" {
+		t.Errorf("payload = %q", got)
+	}
+
+	declareQueryable(t, s, "demo/local", &QueryableOptions{AllowedOrigin: LocalitySessionLocal}, func(q *Query) {
+		_ = q.ReplyErr(NewZBytesFromString("bad"), nil)
+	})
+	replies, err := s.Get(ke, &GetOptions{AllowedDestination: LocalitySessionLocal})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg, _, ok := receive(t, replies, "reply").Err(); !ok || msg.String() != "bad" {
+		t.Errorf("error reply = %q, %v", msg, ok)
+	}
+	expectRepliesClosed(t, replies)
+}
+
+func TestReplyKeyMustMatchTheQuery(t *testing.T) {
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
+	errs := make(chan error, 1)
+	other := mustKeyExpr(t, "demo/other")
+	declareQueryable(t, peer, "demo/key", nil, func(q *Query) {
+		errs <- q.Reply(other, NewZBytesFromString("x"), nil)
+	})
+	for _, tc := range []struct {
+		accept ReplyKeyExpr
+		params string
+		err    error
+		want   []string
+	}{
+		{ReplyKeyExprMatchingQuery, "", ErrReplyKeyMismatch, nil},
+		{ReplyKeyExprAny, "", nil, []string{"x"}},
+		{ReplyKeyExprAny, "a=1", nil, []string{"x"}},
+	} {
+		replies, err := client.Get(mustKeyExpr(t, "demo/key"), &GetOptions{AcceptReplies: tc.accept, Parameters: tc.params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := receive(t, errs, "Reply result"); !errors.Is(err, tc.err) {
+			t.Errorf("Reply = %v, want %v", err, tc.err)
+		}
+		if got := collect(t, replies); !slices.Equal(got, tc.want) {
+			t.Errorf("replies = %q, want %q", got, tc.want)
+		}
+	}
+}
+
+// The querier does not rely on the replier to check the key.
+func TestGetDropsRepliesOnOtherKeys(t *testing.T) {
+	router, sess := openMockSession(t)
+	replies, err := sess.Get(mustKeyExpr(t, "demo/a"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := receive(t, router.requests, "REQUEST")
+	router.injectReply(t, req.requestID, "demo/b", "wrong")
+	router.injectReply(t, req.requestID, "demo/a", "right")
+	router.injectResponseFinal(t, req.requestID)
+	if got := collect(t, replies); !slices.Equal(got, []string{"right"}) {
+		t.Errorf("replies = %q", got)
+	}
+}
+
+func TestSampleMetadata(t *testing.T) {
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
+	ke := mustKeyExpr(t, "demo/meta")
+	pub, err := client.DeclarePublisher(ke, &PublisherOptions{Priority: PriorityDataHigh, HasPriority: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pub.Drop()
+	src := NewSourceInfo(pub.Id(), 7)
+	ts := client.NewTimestamp()
+
+	for name, s := range map[string]*Session{"local": client, "remote": peer} {
+		sub, err := s.DeclareSubscriber(ke, NewFifoChannel[Sample](4))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sub.Drop()
+		ch := sub.Handler().(<-chan Sample)
+		if err := pub.Put(NewZBytesFromString("v"), &PublisherOptions{
+			CongestionControl: CongestionControlBlock, HasCongestion: true, IsExpress: true,
+			TimeStamp: ts, HasTimeStamp: true, SourceInfo: src, HasSourceInfo: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := receive(t, ch, name+" sample")
+		if got.Priority() != PriorityDataHigh || got.CongestionControl() != CongestionControlBlock || !got.IsExpress() {
+			t.Errorf("%s: QoS = %v %v express=%v", name, got.Priority(), got.CongestionControl(), got.IsExpress())
+		}
+		if g, ok := got.TimeStamp(); !ok || g.Time() != ts.Time() || !g.Id().Equal(client.ZId()) {
+			t.Errorf("%s: timestamp = %+v, %v", name, g, ok)
+		}
+		if si, ok := got.SourceInfo(); !ok || !si.Id().Equal(pub.Id()) || si.Sn() != 7 {
+			t.Errorf("%s: SourceInfo = %+v, %v", name, si, ok)
+		}
+
+		if err := pub.Delete(&PublisherOptions{SourceInfo: src, HasSourceInfo: true}); err != nil {
+			t.Fatal(err)
+		}
+		got = receive(t, ch, name+" delete")
+		if _, ok := got.SourceInfo(); !ok || got.Kind() != SampleKindDelete || got.CongestionControl() != CongestionControlDrop {
+			t.Errorf("%s: delete = %+v", name, got)
+		}
+	}
+}
+
+// A sample from a publisher that sets nothing has the protocol defaults.
+func TestSampleDefaultQoS(t *testing.T) {
+	router, sess := openMockSession(t)
+	sub, err := sess.DeclareSubscriber(mustKeyExpr(t, "demo/**"), NewFifoChannel[Sample](4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Drop()
+	receive(t, router.declared, "D_SUBSCRIBER")
+	router.inject(t, &wire.Push{KeyExpr: wire.WireExpr{Suffix: "demo/a"}, Body: &wire.PutBody{},
+		Extensions: []codec.Extension{}})
+	got := receive(t, sub.Handler().(<-chan Sample), "sample")
+	if got.Priority() != PriorityDefault || got.CongestionControl() != CongestionControlDrop || got.IsExpress() {
+		t.Errorf("QoS = %v %v express=%v", got.Priority(), got.CongestionControl(), got.IsExpress())
+	}
+	if _, ok := got.SourceInfo(); ok {
+		t.Error("the sample reports a SourceInfo it did not carry")
+	}
+}
+
+func TestNewTimestamp(t *testing.T) {
+	s := openLonePeer(t)
+	before := time.Now()
+	prev := s.NewTimestamp()
+	if d := prev.SystemTime().Sub(before); d < -time.Microsecond || d > time.Second {
+		t.Errorf("timestamp is %v away from the system clock", d)
+	}
+	if !prev.Id().Equal(s.ZId()) {
+		t.Errorf("Id = %v, want %v", prev.Id(), s.ZId())
+	}
+	for range 1000 {
+		next := s.NewTimestamp()
+		if next.Time() <= prev.Time() {
+			t.Fatalf("timestamp %d follows %d", next.Time(), prev.Time())
+		}
+		prev = next
+	}
+	at := time.Unix(1_700_000_000, 999_999_999)
+	if d := at.Sub(NewTimeStamp(ntp64(at), s.ZId()).SystemTime()); d < 0 || d > time.Nanosecond {
+		t.Errorf("NTP64 round trip is off by %v", d)
+	}
+}

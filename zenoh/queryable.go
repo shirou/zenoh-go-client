@@ -15,14 +15,18 @@ type Queryable struct {
 	session *Session
 	keyExpr KeyExpr
 	id      uint32
+	origin  Locality
 	dropFn  func()
 	dropped atomic.Bool
 }
 
-// QueryableOptions controls queryable declaration. Only Complete is
-// implemented currently (via the QueryableInfo extension).
+// QueryableOptions controls queryable declaration.
 type QueryableOptions struct {
+	// Complete says the queryable knows every key its key expression
+	// covers. QueryTargetAllComplete queries only reach such queryables.
 	Complete bool
+	// AllowedOrigin restricts which sessions the queries may come from.
+	AllowedOrigin Locality
 }
 
 // QueryHandler is what DeclareQueryable takes: a synchronous callback
@@ -74,23 +78,29 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 			// The dropped delivery still owes its share of the request's
 			// completion, or the final is never sent and the remote
 			// querier hangs for its full timeout.
-			s.finishQuery(qr)
+			s.inner.FinishQuery(&qr)
 		}
 	}
-	complete := opts != nil && opts.Complete
-	s.inner.RegisterQueryable(id, keyExpr.internalKeyExpr(), deliverFn, complete)
+	var o QueryableOptions
+	if opts != nil {
+		o = *opts
+	}
+	s.inner.RegisterQueryable(id, keyExpr.internalKeyExpr(), deliverFn, o.Complete, session.Locality(o.AllowedOrigin))
 
-	if err := mapSendErr(s.inner.SendDeclareQueryable(id, keyExpr.internalKeyExpr(), complete)); err != nil {
-		s.inner.UnregisterQueryable(id)
-		close(inQ)
-		<-done
-		return nil, err
+	if o.AllowedOrigin != LocalitySessionLocal {
+		if err := mapSendErr(s.inner.SendDeclareQueryable(id, keyExpr.internalKeyExpr(), o.Complete)); err != nil {
+			s.inner.UnregisterQueryable(id)
+			close(inQ)
+			<-done
+			return nil, err
+		}
 	}
 
 	return &Queryable{
 		session: s,
 		keyExpr: keyExpr,
 		id:      id,
+		origin:  o.AllowedOrigin,
 		dropFn: func() {
 			close(inQ)
 			<-done
@@ -101,13 +111,18 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 // KeyExpr returns the queryable's bound key expression.
 func (q *Queryable) KeyExpr() KeyExpr { return q.keyExpr }
 
+// Id returns the queryable's network-wide id.
+func (q *Queryable) Id() EntityGlobalId { return NewEntityGlobalId(q.session.zid, q.id) }
+
 // Drop undeclares the queryable and stops its dispatcher goroutine.
 func (q *Queryable) Drop() {
 	if !q.dropped.CompareAndSwap(false, true) {
 		return
 	}
 	q.session.inner.UnregisterQueryable(q.id)
-	_ = q.session.inner.SendUndeclareQueryable(q.id, q.keyExpr.internalKeyExpr())
+	if q.origin != LocalitySessionLocal {
+		_ = q.session.inner.SendUndeclareQueryable(q.id, q.keyExpr.internalKeyExpr())
+	}
 	if q.dropFn != nil {
 		q.dropFn()
 	}
@@ -120,7 +135,7 @@ func (q *Queryable) Drop() {
 // failure can't prevent the RESPONSE_FINAL from being attempted and can't
 // kill the dispatcher goroutine for subsequent queries.
 func (s *Session) runQueryHandler(handler QueryHandler, qr session.QueryReceived) {
-	query := buildQuery(s, qr)
+	query := &Query{session: s, raw: qr}
 
 	// User handler — panics surface as ERR reply.
 	func() {
@@ -137,21 +152,7 @@ func (s *Session) runQueryHandler(handler QueryHandler, qr session.QueryReceived
 	}()
 
 	// Completion accounting in its own recover boundary.
-	safeCall(func() { s.finishQuery(qr) })
-}
-
-// finishQuery marks one delivery of the request as handled and emits
-// RESPONSE_FINAL when it was the last outstanding one. A query dispatched
-// to several overlapping queryables must produce exactly one final — the
-// router closes the request on the first final it sees and would discard
-// the remaining queryables' replies.
-func (s *Session) finishQuery(qr session.QueryReceived) {
-	if !qr.QueryDone() {
-		return
-	}
-	if err := s.sendResponseFinal(qr.RequestID); err != nil {
-		slog.Default().Warn("zenoh: RESPONSE_FINAL send failed", "err", err)
-	}
+	safeCall(func() { s.inner.FinishQuery(&qr) })
 }
 
 // safeCall runs f with a recover() boundary that logs any panic. Used on

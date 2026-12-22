@@ -20,6 +20,14 @@ type QuerierOptions struct {
 	// Timeout is the default per-Get timeout; 0 = the 10 s session
 	// default, negative = unbounded (see GetOptions.Timeout).
 	Timeout time.Duration
+
+	Priority           Priority
+	HasPriority        bool
+	CongestionControl  CongestionControl
+	HasCongestion      bool
+	IsExpress          bool
+	AllowedDestination Locality
+	AcceptReplies      ReplyKeyExpr
 }
 
 // QuerierGetOptions overrides a subset of the Querier's defaults for one
@@ -36,6 +44,12 @@ type QuerierGetOptions struct {
 	Buffer           int
 	Attachment       ZBytes
 	HasAttachment    bool
+	Payload          ZBytes
+	HasPayload       bool
+	Encoding         Encoding
+	HasEncoding      bool
+	SourceInfo       SourceInfo
+	HasSourceInfo    bool
 }
 
 // Querier is a handle that expresses a long-lived interest in a set of
@@ -85,6 +99,9 @@ func (s *Session) DeclareQuerier(keyExpr KeyExpr, opts *QuerierOptions) (*Querie
 // KeyExpr returns the querier's bound key expression.
 func (q *Querier) KeyExpr() KeyExpr { return q.keyExpr }
 
+// Id returns the querier's network-wide id.
+func (q *Querier) Id() EntityGlobalId { return NewEntityGlobalId(q.session.zid, q.interestID) }
+
 // Get issues a REQUEST using the Querier's key expression. Overrides in
 // callOpts (if any) take precedence over the Querier's defaults.
 func (q *Querier) Get(callOpts *QuerierGetOptions) (<-chan Reply, error) {
@@ -124,13 +141,25 @@ func (q *Querier) mergeGetOptions(call *QuerierGetOptions, alias *session.LocalA
 		Target:           q.opts.Target,
 		HasTarget:        q.opts.HasTarget,
 		Timeout:          q.opts.Timeout,
-		alias:            alias,
+
+		Priority:           q.opts.Priority,
+		HasPriority:        q.opts.HasPriority,
+		CongestionControl:  q.opts.CongestionControl,
+		HasCongestion:      q.opts.HasCongestion,
+		IsExpress:          q.opts.IsExpress,
+		AllowedDestination: q.opts.AllowedDestination,
+		AcceptReplies:      q.opts.AcceptReplies,
+
+		alias: alias,
 	}
 	if call == nil {
 		return out
 	}
 	out.Parameters = call.Parameters
 	out.Attachment, out.HasAttachment = call.Attachment, call.HasAttachment
+	out.Payload, out.HasPayload = call.Payload, call.HasPayload
+	out.Encoding, out.HasEncoding = call.Encoding, call.HasEncoding
+	out.SourceInfo, out.HasSourceInfo = call.SourceInfo, call.HasSourceInfo
 	if call.HasConsolidation {
 		out.Consolidation, out.HasConsolidation = call.Consolidation, true
 	}
@@ -143,7 +172,7 @@ func (q *Querier) mergeGetOptions(call *QuerierGetOptions, alias *session.LocalA
 	if call.Budget > 0 {
 		out.Budget = call.Budget
 	}
-	if call.Buffer > 0 {
+	if call.Buffer != 0 {
 		out.Buffer = call.Buffer
 	}
 	return out

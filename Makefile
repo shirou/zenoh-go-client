@@ -1,4 +1,4 @@
-.PHONY: all build test vet fmt lint clean interop interop-stress interop-fault interop-chain interop-certs interop-certs-clean
+.PHONY: all build test vet fmt lint vuln clean interop interop-stress interop-fault interop-chain interop-certs interop-certs-clean
 
 # Build tag conventions for tests/interop/:
 #   interop           — default interop suite, runs against default compose
@@ -29,6 +29,13 @@ fmt:
 lint:
 	@test -z "$$(gofmt -l .)" || ( echo "Code is not formatted. Run 'make fmt'"; exit 1 )
 	go tool -modfile=golangci-lint.mod golangci-lint run ./...
+
+# Reports known vulnerabilities that this module can reach, including those
+# in the standard library of the Go version in use. Its own mod file is for
+# the same reason as golangci-lint's. Update it with:
+#   go get -tool -modfile=govulncheck.mod golang.org/x/vuln/cmd/govulncheck@latest
+vuln:
+	go tool -modfile=govulncheck.mod govulncheck -tags zenoh_unstable ./...
 
 clean:
 	go clean ./...

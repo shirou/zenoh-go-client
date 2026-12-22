@@ -8,7 +8,7 @@
 # defaults to zenohd2 via ZENOH_ENDPOINTS so messages traverse the chain.
 services:
   zenohd1:
-    image: eclipse/zenoh:1.0.0
+    image: eclipse/zenoh:${ZENOHD_VERSION:-1.0.0}
     command:
       - "--no-multicast-scouting"
       - "-l=tcp/0.0.0.0:7447"
@@ -27,7 +27,7 @@ services:
       retries: 15
 
   zenohd2:
-    image: eclipse/zenoh:1.0.0
+    image: eclipse/zenoh:${ZENOHD_VERSION:-1.0.0}
     command:
       - "--no-multicast-scouting"
       - "-l=tcp/0.0.0.0:7447"

@@ -95,15 +95,14 @@ func TestMulticastDispatchSkipsOneMessage(t *testing.T) {
 		}).EncodeTo(w); err != nil {
 			t.Fatal(err)
 		}
-		dispatch := s.MulticastDispatcher()
-		src := &MulticastPeerEntry{ZID: wire.ZenohID{Bytes: []byte{5}}, aliases: newRemoteAliases()}
+		dispatch := s.multicastDispatcherForPeer(wire.ZenohID{Bytes: []byte{5}})
 		r := codec.NewReader(w.Bytes())
 		for r.Len() > 0 {
 			h, err := r.DecodeHeader()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := dispatch(src, h, r); err != nil {
+			if err := dispatch(h, r); err != nil {
 				t.Fatalf("%T: dispatch: %v", msg, err)
 			}
 		}

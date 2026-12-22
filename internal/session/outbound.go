@@ -6,6 +6,7 @@ import (
 	goruntime "runtime"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/session/mcast"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -24,7 +25,7 @@ var (
 type Message = codec.Encoder
 
 // AddMulticastRuntime registers rt so the outbound fan-out reaches it.
-func (s *Session) AddMulticastRuntime(rt *MulticastRuntime) {
+func (s *Session) AddMulticastRuntime(rt *mcast.Runtime) {
 	s.multicastMu.Lock()
 	s.multicastRuntimes = append(s.multicastRuntimes, rt)
 	s.multicastMu.Unlock()
@@ -33,13 +34,13 @@ func (s *Session) AddMulticastRuntime(rt *MulticastRuntime) {
 // SnapshotMulticastRuntimes returns every registered multicast runtime.
 // Empty when the session has no UDP-multicast endpoint, or after
 // CloseMulticastRuntimes.
-func (s *Session) SnapshotMulticastRuntimes() []*MulticastRuntime {
+func (s *Session) SnapshotMulticastRuntimes() []*mcast.Runtime {
 	s.multicastMu.Lock()
 	defer s.multicastMu.Unlock()
 	if len(s.multicastRuntimes) == 0 {
 		return nil
 	}
-	out := make([]*MulticastRuntime, len(s.multicastRuntimes))
+	out := make([]*mcast.Runtime, len(s.multicastRuntimes))
 	copy(out, s.multicastRuntimes)
 	return out
 }
@@ -192,7 +193,7 @@ func (s *Session) Broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 // case multicast emission would be a pure duplicate. An empty peer
 // table is treated as "no overlap" (we still want to emit so freshly
 // joining peers see DECLAREs).
-func multicastFullyOverlapsUnicast(mrt *MulticastRuntime, unicastPeers map[string]struct{}) bool {
+func multicastFullyOverlapsUnicast(mrt *mcast.Runtime, unicastPeers map[string]struct{}) bool {
 	peers := mrt.Table().Snapshot()
 	if len(peers) == 0 {
 		return false

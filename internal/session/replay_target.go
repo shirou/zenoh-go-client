@@ -4,7 +4,7 @@ import "github.com/shirou/zenoh-go-client/internal/transport"
 
 // EntityReplayTarget is the subset of a runtime that the entity-replay
 // path needs: a way to enqueue a single transport.OutboundItem. Both
-// *Runtime and *MulticastRuntime implement it.
+// *Runtime and *mcast.Runtime implement it.
 //
 // The replay loop only needs to know whether each individual send made
 // it onto the runtime's queue. A returned `false` means the runtime has

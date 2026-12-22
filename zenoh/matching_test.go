@@ -1,66 +1,23 @@
 package zenoh
 
 import (
-	"context"
 	"testing"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// injectEntityDeclare emits a D_SUBSCRIBER / D_QUERYABLE / D_TOKEN. When
-// interestID != 0 the DECLARE carries it (current-snapshot path);
-// otherwise it's the passive fanout path.
-func (m *mockRouter) injectEntityDeclare(t *testing.T, kind byte, interestID, entityID uint32, keyExpr string) {
-	t.Helper()
-	m.inject(t, &wire.Declare{
-		InterestID:    interestID,
-		HasInterestID: interestID != 0,
-		Body: &wire.DeclareEntity{
-			Kind:     kind,
-			EntityID: entityID,
-			KeyExpr:  wire.WireExpr{Scope: 0, Suffix: keyExpr},
-		},
-	})
-}
-
-// injectEntityUndeclare emits a U_SUBSCRIBER / U_QUERYABLE / U_TOKEN.
-func (m *mockRouter) injectEntityUndeclare(t *testing.T, kind byte, entityID uint32, keyExpr string) {
-	t.Helper()
-	m.inject(t, &wire.Declare{
-		Body: &wire.UndeclareEntity{
-			Kind:     kind,
-			EntityID: entityID,
-			WireExpr: wire.WireExpr{Scope: 0, Suffix: keyExpr},
-		},
-	})
-}
-
 // waitMatching receives the next MatchingStatus on ch or fails the test.
 func waitMatching(t *testing.T, ch <-chan MatchingStatus, want bool) {
 	t.Helper()
-	select {
-	case got := <-ch:
-		if got.Matching != want {
-			t.Fatalf("MatchingStatus = %v, want Matching=%v", got, want)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for Matching=%v", want)
+	got := receive(t, ch, "MatchingStatus")
+	if got.Matching != want {
+		t.Fatalf("MatchingStatus = %v, want Matching=%v", got, want)
 	}
 }
 
 func TestPublisherInterestSentOnDeclare(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/foo")
 	pub, err := sess.DeclarePublisher(ke, nil)
@@ -69,64 +26,36 @@ func TestPublisherInterestSentOnDeclare(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	select {
-	case obs := <-router.interests:
-		if obs.mode != wire.InterestModeCurrentFuture {
-			t.Errorf("mode = %v, want CurrentFuture", obs.mode)
-		}
-		if !obs.filter.Subscribers || !obs.filter.KeyExprs {
-			t.Errorf("filter = %+v, want K+S", obs.filter)
-		}
-		if obs.key != "demo/foo" {
-			t.Errorf("restricted key = %q, want demo/foo", obs.key)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("did not observe publisher INTEREST")
+	obs := receive(t, router.interests, "INTEREST")
+	if obs.mode != wire.InterestModeCurrentFuture {
+		t.Errorf("mode = %v, want CurrentFuture", obs.mode)
+	}
+	if !obs.filter.Subscribers || !obs.filter.KeyExprs {
+		t.Errorf("filter = %+v, want K+S", obs.filter)
+	}
+	if obs.key != "demo/foo" {
+		t.Errorf("restricted key = %q, want demo/foo", obs.key)
 	}
 }
 
 func TestPublisherInterestFinalOnDrop(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/foo")
 	pub, _ := sess.DeclarePublisher(ke, nil)
 
 	// Drain the CurrentFuture interest.
-	<-router.interests
+	receive(t, router.interests, "INTEREST")
 	pub.Drop()
 
-	select {
-	case obs := <-router.interests:
-		if !obs.final {
-			t.Errorf("expected INTEREST Final, got %+v", obs)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("did not observe INTEREST Final")
+	obs := receive(t, router.interests, "INTEREST")
+	if !obs.final {
+		t.Errorf("expected INTEREST Final, got %+v", obs)
 	}
 }
 
 func TestMatchingListener_InitialSnapshotDelivery(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/foo")
 	pub, err := sess.DeclarePublisher(ke, nil)
@@ -135,7 +64,7 @@ func TestMatchingListener_InitialSnapshotDelivery(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	obs := <-router.interests
+	obs := receive(t, router.interests, "INTEREST")
 	fifo := NewFifoChannel[MatchingStatus](8)
 	listener, err := pub.DeclareMatchingListener(fifo)
 	if err != nil {
@@ -156,22 +85,12 @@ func TestMatchingListener_InitialSnapshotDelivery(t *testing.T) {
 }
 
 func TestMatchingListener_NoCurrentThenArrival(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/foo")
 	pub, _ := sess.DeclarePublisher(ke, nil)
 	defer pub.Drop()
-	obs := <-router.interests
+	obs := receive(t, router.interests, "INTEREST")
 
 	listener, _ := pub.DeclareMatchingListener(NewFifoChannel[MatchingStatus](8))
 	defer listener.Drop()
@@ -186,21 +105,12 @@ func TestMatchingListener_NoCurrentThenArrival(t *testing.T) {
 }
 
 func TestMatchingListener_MultiplePerPublisher(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	sess, err := Open(ctx, NewConfig().WithEndpoint("tcp/"+router.Addr()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/foo")
 	pub, _ := sess.DeclarePublisher(ke, nil)
 	defer pub.Drop()
-	obs := <-router.interests
+	obs := receive(t, router.interests, "INTEREST")
 
 	a, _ := pub.DeclareMatchingListener(NewFifoChannel[MatchingStatus](4))
 	defer a.Drop()
@@ -215,16 +125,7 @@ func TestMatchingListener_MultiplePerPublisher(t *testing.T) {
 }
 
 func TestQuerierMatchingListener(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	sess, err := Open(ctx, NewConfig().WithEndpoint("tcp/"+router.Addr()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/bar")
 	q, err := sess.DeclareQuerier(ke, nil)
@@ -233,7 +134,7 @@ func TestQuerierMatchingListener(t *testing.T) {
 	}
 	defer q.Drop()
 
-	obs := <-router.interests
+	obs := receive(t, router.interests, "INTEREST")
 	if !obs.filter.Queryables {
 		t.Fatalf("querier interest filter = %+v, want Queryables", obs.filter)
 	}
@@ -247,21 +148,12 @@ func TestQuerierMatchingListener(t *testing.T) {
 }
 
 func TestMatchingListener_GetMatchingStatus(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	sess, err := Open(ctx, NewConfig().WithEndpoint("tcp/"+router.Addr()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	ke, _ := NewKeyExpr("demo/foo")
 	pub, _ := sess.DeclarePublisher(ke, nil)
 	defer pub.Drop()
-	obs := <-router.interests
+	obs := receive(t, router.interests, "INTEREST")
 
 	got, err := pub.GetMatchingStatus()
 	if err != nil || got.Matching {

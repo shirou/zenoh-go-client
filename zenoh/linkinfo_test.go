@@ -1,25 +1,12 @@
 package zenoh
 
 import (
-	"context"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestSessionLinkInfo(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sess.Close()
+	router, sess := openMockSession(t)
 
 	info := sess.LinkInfo()
 	if info == nil {
@@ -61,16 +48,7 @@ func TestSessionLinkInfo(t *testing.T) {
 }
 
 func TestSessionLinkInfoNilAfterClose(t *testing.T) {
-	router := newMockRouter(t)
-	defer router.Close()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, sess := openMockSession(t)
 	if sess.LinkInfo() == nil {
 		t.Fatal("expected LinkInfo before Close")
 	}

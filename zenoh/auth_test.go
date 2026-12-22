@@ -105,15 +105,7 @@ func TestUsrPwdConfigRedactsPassword(t *testing.T) {
 
 	// A Session keeps its Config in an unexported field, where fmt does
 	// not call String.
-	addr := peerListenAddr(t)
-	c.Mode = ModePeer
-	c.ListenEndpoints = []string{"tcp/" + addr}
-	c.Scouting = ScoutingConfig{MulticastMode: MulticastOff}
-	s, err := Open(context.Background(), c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
+	s := openPeer(t, "tcp/"+peerListenAddr(t), c)
 	if s.cfg.Auth.UsrPwd.Password != "" {
 		t.Error("Session keeps the password in its stored Config")
 	}
@@ -122,24 +114,13 @@ func TestUsrPwdConfigRedactsPassword(t *testing.T) {
 // TestUsrPwdClientToPeer opens client sessions against a peer that
 // requires user/password authentication.
 func TestUsrPwdClientToPeer(t *testing.T) {
-	addr := peerListenAddr(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	peer, err := Open(ctx, Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tcp/" + addr},
-		Scouting:        ScoutingConfig{MulticastMode: MulticastOff},
-		Auth:            AuthConfig{UsrPwd: UsrPwdConfig{DictionaryFile: writeDictionary(t, "alice:secret\n")}},
+	endpoint := "tcp/" + peerListenAddr(t)
+	openPeer(t, endpoint, Config{
+		Auth: AuthConfig{UsrPwd: UsrPwdConfig{DictionaryFile: writeDictionary(t, "alice:secret\n")}},
 	})
-	if err != nil {
-		t.Fatalf("Open(peer): %v", err)
-	}
-	defer peer.Close()
 
 	open := func(u UsrPwdConfig) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		s, err := Open(ctx, Config{Endpoints: []string{"tcp/" + addr}, Auth: AuthConfig{UsrPwd: u}})
+		s, err := tryOpen(Config{Endpoints: []string{endpoint}, Auth: AuthConfig{UsrPwd: u}})
 		if err == nil {
 			s.Close()
 		}
@@ -156,16 +137,12 @@ func TestUsrPwdClientToPeer(t *testing.T) {
 	}
 
 	// A peer dials with the same credentials; scouted dials share this path.
-	dialer, err := Open(ctx, Config{
+	dialer := mustOpen(t, Config{
 		Mode:      ModePeer,
-		Endpoints: []string{"tcp/" + addr},
-		Scouting:  ScoutingConfig{MulticastMode: MulticastOff},
+		Endpoints: []string{endpoint},
+		Scouting:  noScouting,
 		Auth:      AuthConfig{UsrPwd: UsrPwdConfig{User: "alice", Password: "secret"}},
 	})
-	if err != nil {
-		t.Fatalf("Open(peer dialer): %v", err)
-	}
-	defer dialer.Close()
 	if err := waitForCondition(2*time.Second, func() bool { return len(dialer.PeersZId()) == 1 }); err != nil {
 		t.Errorf("authenticated peer dial did not connect: %v", err)
 	}

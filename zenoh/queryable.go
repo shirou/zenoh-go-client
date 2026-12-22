@@ -56,9 +56,7 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 
 	// Dispatcher goroutine: deliver QueryReceived → handler, auto-final.
 	inQ := make(chan session.QueryReceived, 32)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	wait := goDispatcher(func() {
 		defer func() {
 			if r := recover(); r != nil {
 				slog.Default().Error("zenoh: queryable dispatcher panicked",
@@ -68,7 +66,7 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 		for qr := range inQ {
 			s.runQueryHandler(handler, qr)
 		}
-	}()
+	})
 
 	deliverFn := func(qr session.QueryReceived) {
 		select {
@@ -91,7 +89,7 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 		if err := mapSendErr(s.inner.SendDeclareQueryable(id, keyExpr.internalKeyExpr(), o.Complete)); err != nil {
 			s.inner.UnregisterQueryable(id)
 			close(inQ)
-			<-done
+			wait()
 			return nil, err
 		}
 	}
@@ -103,7 +101,7 @@ func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *
 		origin:  o.AllowedOrigin,
 		dropFn: func() {
 			close(inQ)
-			<-done
+			wait()
 		},
 	}, nil
 }
@@ -114,7 +112,9 @@ func (q *Queryable) KeyExpr() KeyExpr { return q.keyExpr }
 // Id returns the queryable's network-wide id.
 func (q *Queryable) Id() EntityGlobalId { return NewEntityGlobalId(q.session.zid, q.id) }
 
-// Drop undeclares the queryable and stops its dispatcher goroutine.
+// Drop undeclares the queryable and stops its dispatcher goroutine. It waits
+// until the queries received so far are handled, unless the handler itself
+// calls it. Further calls return at once.
 func (q *Queryable) Drop() {
 	if !q.dropped.CompareAndSwap(false, true) {
 		return

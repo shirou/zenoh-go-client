@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/zenoh"
@@ -105,7 +106,7 @@ type AdvancedPublisher struct {
 
 	heartbeat *zenoh.Publisher // nil without heartbeats
 	stop      chan struct{}
-	stopOnce  sync.Once
+	dropped   atomic.Bool
 	wg        sync.WaitGroup
 }
 
@@ -220,10 +221,8 @@ func (p *AdvancedPublisher) Delete(opts *AdvancedPublisherPutOptions) error {
 func (p *AdvancedPublisher) publish(isDelete bool, payload zenoh.ZBytes, opts *AdvancedPublisherPutOptions) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	select {
-	case <-p.stop:
+	if p.dropped.Load() {
 		return zenoh.ErrAlreadyDropped
-	default:
 	}
 
 	o := p.defaults
@@ -271,22 +270,23 @@ func (p *AdvancedPublisher) DeclareMatchingListener(handler zenoh.Handler[zenoh.
 }
 
 // Drop undeclares the publisher and forgets its cache. Safe to call
-// multiple times.
+// multiple times; only the first call waits until all has ended.
 func (p *AdvancedPublisher) Drop() {
-	p.stopOnce.Do(func() {
-		close(p.stop)
-		p.wg.Wait()
-		if p.heartbeat != nil {
-			p.heartbeat.Drop()
-		}
-		if p.token != nil {
-			p.token.Drop()
-		}
-		if p.cache != nil {
-			p.cache.drop()
-		}
-		if p.pub != nil {
-			p.pub.Drop()
-		}
-	})
+	if !p.dropped.CompareAndSwap(false, true) {
+		return
+	}
+	close(p.stop)
+	p.wg.Wait()
+	if p.heartbeat != nil {
+		p.heartbeat.Drop()
+	}
+	if p.token != nil {
+		p.token.Drop()
+	}
+	if p.cache != nil {
+		p.cache.drop()
+	}
+	if p.pub != nil {
+		p.pub.Drop()
+	}
 }

@@ -28,7 +28,7 @@ jobs:
           check-latest: true
           cache-dependency-path: |
             go.sum
-            golangci-lint.sum
+            tools/golangci-lint/go.sum
       - run: make lint
 
   # Multicast Scout against a host-networked zenohd. Separate job so a failure

@@ -1,4 +1,4 @@
-module github.com/shirou/zenoh-go-client/golangci-lint
+module github.com/shirou/zenoh-go-client/tools/golangci-lint
 
 go 1.26.0
 

@@ -23,19 +23,16 @@ fmt:
 
 # golangci-lint covers go vet and staticcheck. gofmt runs on its own because
 # golangci-lint skips files that are not built for the host, such as ws_js.go.
-# golangci-lint has its own mod file so that its dependencies stay out of
-# go.mod. Update it with:
-#   go get -tool -modfile=golangci-lint.mod github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest
+# The modules under tools/ keep the dependencies of the tools out of go.mod.
+# Dependabot updates them.
 lint:
 	@test -z "$$(gofmt -l .)" || ( echo "Code is not formatted. Run 'make fmt'"; exit 1 )
-	go tool -modfile=golangci-lint.mod golangci-lint run ./...
+	go tool -modfile=tools/golangci-lint/go.mod golangci-lint run ./...
 
 # Reports known vulnerabilities that this module can reach, including those
-# in the standard library of the Go version in use. Its own mod file is for
-# the same reason as golangci-lint's. Update it with:
-#   go get -tool -modfile=govulncheck.mod golang.org/x/vuln/cmd/govulncheck@latest
+# in the standard library of the Go version in use.
 vuln:
-	go tool -modfile=govulncheck.mod govulncheck -tags zenoh_unstable ./...
+	go tool -modfile=tools/govulncheck/go.mod govulncheck -tags zenoh_unstable ./...
 
 clean:
 	go clean ./...

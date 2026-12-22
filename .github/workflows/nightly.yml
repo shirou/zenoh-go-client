@@ -28,7 +28,7 @@ jobs:
           check-latest: true
           cache-dependency-path: |
             go.sum
-            govulncheck.sum
+            tools/govulncheck/go.sum
       - run: make vuln
 
   interop-stress:

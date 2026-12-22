@@ -371,3 +371,82 @@ func TestAutocanonizeOracleCatchesMutant(t *testing.T) {
 		t.Fatalf("expected a failure mentioning %q, got %q", want, rec.errs)
 	}
 }
+
+// The generators above leave `$*` out: its reference model needs concrete
+// chunks of several characters, which would make the walk over whole keys
+// too large. The property below covers it one chunk at a time.
+
+// refChunkMatches reports whether the concrete text belongs to the set
+// the chunk pattern denotes.
+func refChunkMatches(pattern, text string) bool {
+	if rest, ok := strings.CutPrefix(pattern, subWild); ok {
+		for i := 0; i <= len(text); i++ {
+			if refChunkMatches(rest, text[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if pattern == "" || text == "" {
+		return pattern == text
+	}
+	return pattern[0] == text[0] && refChunkMatches(pattern[1:], text[1:])
+}
+
+// genSubWildChunk draws a chunk with at least one literal character.
+var genSubWildChunk = pbt.Map(
+	pbt.SliceOfN(pbt.SampledFrom([]string{"a", "b", subWild}), 1, 5),
+	func(atoms []string) KeyExpr {
+		s := strings.Join(atoms, "")
+		if strings.Trim(s, subWild) == "" {
+			s += "a"
+		}
+		k, err := Autocanonize(s)
+		if err != nil {
+			panic(err)
+		}
+		return k
+	},
+)
+
+func TestSubChunkWildcardMatchesReference(t *testing.T) {
+	pbt.Check(t, func(t *pbt.T) {
+		a := genSubWildChunk.Draw(t, "a")
+		b := genSubWildChunk.Draw(t, "b")
+		literals := func(k KeyExpr) int {
+			return len(strings.ReplaceAll(k.String(), subWild, ""))
+		}
+		// A text longer than this repeats a character both sides match
+		// with `$*`. "c" stands for every character no pattern has.
+		bound := literals(a) + literals(b) + 1
+		intersects, includes := false, true
+		level := []string{""}
+		for range bound {
+			next := make([]string, 0, 3*len(level))
+			for _, prefix := range level {
+				for _, c := range refAlphabet {
+					text := prefix + c
+					next = append(next, text)
+					inA, inB := refChunkMatches(a.String(), text), refChunkMatches(b.String(), text)
+					intersects = intersects || inA && inB
+					includes = includes && (inA || !inB)
+				}
+			}
+			level = next
+			if len(level) > 3000 { // enough for patterns this short
+				break
+			}
+		}
+		t.Cover(intersects && a != b, 10, "intersecting")
+		t.Cover(!intersects, 10, "disjoint")
+		if got := a.Intersects(b); got != intersects {
+			t.Errorf("Intersects(%q, %q) = %v, want %v", a, b, got, intersects)
+		}
+		if got := b.Intersects(a); got != intersects {
+			t.Errorf("Intersects(%q, %q) = %v, want %v", b, a, got, intersects)
+		}
+		if got := a.Includes(b); got != includes {
+			t.Errorf("Includes(%q, %q) = %v, want %v", a, b, got, includes)
+		}
+	}, pbt.CheckCoverage())
+}

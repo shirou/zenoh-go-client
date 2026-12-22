@@ -22,6 +22,10 @@ func TestNewCanonical(t *testing.T) {
 		"a/*/b",
 		"a/*/**",
 		"**",
+		"sensor$*",
+		"a/$*b/c",
+		"a$*b$*c",
+		"a/@adv/pub",
 	}
 	for _, s := range good {
 		if _, err := New(s); err != nil {
@@ -39,7 +43,13 @@ func TestNewRejectsMalformed(t *testing.T) {
 		"a/#/b",
 		"a/?/b",
 		"a/$/b",
-		"a**", // partial-chunk wildcard not supported
+		"a/$*/b", // not canonical (need *)
+		"a$*$*",  // not canonical (need a$*)
+		"$$**",
+		"a$**",
+		"*$*",
+		"a$b",
+		"a**", // partial-chunk wildcard is spelled $*
 		"**a", // same
 		"a*b",
 		"**/**", // not canonical
@@ -73,6 +83,10 @@ func TestAutocanonize(t *testing.T) {
 		{"**/**/*", "*/**"},
 		{"**/*/**/**", "*/**"},
 		{"a/**/*/b", "a/*/**/b"},
+		// Collapse `$*` runs, and a chunk that is only `$*`:
+		{"a$*$*$*b", "a$*b"},
+		{"$*/a", "*/a"},
+		{"**/$*$*", "*/**"},
 		// Strip empty chunks from slack paths:
 		{"a//b", "a/b"},
 		{"/a/b", "a/b"},
@@ -117,6 +131,27 @@ func TestIntersects(t *testing.T) {
 		{"*/a", "a/*", true}, // matches "a/a"
 		{"**", "**", true},
 		{"**", "a/b/c/d", true},
+		// Partial-chunk wildcard
+		{"sensor$*", "sensor", true},
+		{"sensor$*", "sensor12", true},
+		{"sensor$*", "sens", false},
+		{"sensor$*", "sensor1/x", false},
+		{"a$*b", "a1b", true},
+		{"a$*b", "ab", true},
+		{"a$*a", "a", false},
+		{"a$*", "$*b", true},
+		{"a$*c", "$*b$*", true},
+		{"a$*c", "b$*", false},
+		{"x/a$*/**", "**/ab/c", true},
+		// No wildcard matches a verbatim chunk
+		{"a/**", "a/@adv/pub", false},
+		{"**", "@adv", false},
+		{"a/*", "a/@adv", false},
+		{"$*v", "@adv", false},
+		{"a/**/c", "a/@x/c", false},
+		{"**/@adv/**", "a/b/@adv/pub/x", true},
+		{"a/**/@adv/**", "a/@adv", true},
+		{"a/@adv/*", "a/@adv/pub", true},
 	}
 	for _, c := range cases {
 		a := mustNew(t, c.a)
@@ -157,6 +192,19 @@ func TestIncludes(t *testing.T) {
 		// Different heads
 		{"*/b", "a/b", true},
 		{"a/b", "*/b", false},
+		// Partial-chunk wildcard
+		{"a$*", "ab", true},
+		{"a$*", "a", true},
+		{"a$*a", "a", false},
+		{"*", "a$*", true},
+		{"a$*", "*", false},
+		{"a$*", "ab$*c", true},
+		{"$*b$*", "a$*b", true},
+		// No wildcard matches a verbatim chunk
+		{"**", "a/@adv", false},
+		{"*", "@adv", false},
+		{"**/@adv", "a/@adv", true},
+		{"**/@adv", "@x/@adv", false},
 	}
 	for _, c := range cases {
 		big := mustNew(t, c.bigger)

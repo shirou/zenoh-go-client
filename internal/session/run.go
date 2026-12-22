@@ -196,7 +196,7 @@ func (s *Session) BeginHandshake() error {
 }
 
 // EnterReconnecting transitions Active → Reconnecting. Called by the
-// public zenoh-layer reconnect orchestrator once a Runtime's Done channel
+// reconnect orchestrator once a Runtime's Done channel
 // closes without user intent.
 func (s *Session) EnterReconnecting() error {
 	if s.state.CAS(StateActive, StateReconnecting) {
@@ -343,7 +343,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	//   4. close rt.done
 	//
 	// outQ is intentionally never closed. The writer exits on rt.stop, and
-	// external senders (Put / sendFarewellClose) bail on LinkClosed in their
+	// external senders (Put / BroadcastFarewellClose) bail on LinkClosed in their
 	// own selects. Closing outQ would race against in-flight sends — the Go
 	// race detector flags a close concurrent with a chan-send even when the
 	// send arms a LinkClosed branch, so leaving outQ open keeps the contract

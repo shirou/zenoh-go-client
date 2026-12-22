@@ -20,7 +20,7 @@ type Session struct {
 	ids   idAllocators
 
 	// userClose is closed by Session.Close and signals the reconnect
-	// orchestrator (in the public zenoh layer) that no further Runtime
+	// orchestrator (package orchestrator) that no further Runtime
 	// should be started. Per-runtime goroutines select on Runtime.stop,
 	// not on this channel.
 	userClose chan struct{}
@@ -71,8 +71,8 @@ type Session struct {
 
 	// runtimes tracks every live Runtime, keyed by the peer's ZenohID.
 	// In client mode this holds at most one entry; peer mode holds one
-	// entry per established remote peer. The hot path (Put/Declare) goes
-	// through ForEachRuntime which read-locks once.
+	// entry per established remote peer. The hot path (Put/Declare)
+	// takes a copy with SnapshotRuntimes, which read-locks once.
 	runtimesMu sync.RWMutex
 	runtimes   map[string]*Runtime
 
@@ -234,7 +234,7 @@ func (s *Session) IDs() *idAllocators { return &s.ids }
 
 // Close signals end-of-life to any reconnect orchestrator watching this
 // session. It does NOT drain per-runtime goroutines — that is the current
-// Runtime's responsibility; the public zenoh layer waits for both.
+// Runtime's responsibility; the orchestrator waits for both.
 // Idempotent.
 func (s *Session) Close() error {
 	s.closeOnce.Do(func() {

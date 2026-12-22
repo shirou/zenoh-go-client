@@ -11,10 +11,8 @@ import (
 // Subscriber is a receiver bound to a key expression. Construct via
 // Session.DeclareSubscriber.
 //
-// Always call Drop when done. Forgetting to Drop leaks the dispatcher
-// goroutine(s) owned by the Handler (Closure keeps one running per
-// subscriber; Fifo/Ring leak the delivery channel). There is no finalizer
-// fallback — Drop is mandatory.
+// Always call Drop when done: samples keep arriving until then, even if the
+// Subscriber is no longer referenced.
 type Subscriber struct {
 	session *Session
 	keyExpr KeyExpr
@@ -89,8 +87,8 @@ func (s *Subscriber) Id() EntityGlobalId { return NewEntityGlobalId(s.session.zi
 // For FifoChannel/RingChannel this is a <-chan Sample; for Closure it is nil.
 func (s *Subscriber) Handler() any { return s.handle }
 
-// Drop undeclares the subscriber and releases its dispatcher goroutine.
-// Safe to call multiple times; subsequent calls are no-ops.
+// Drop undeclares the subscriber and closes the channel of a FifoChannel or
+// RingChannel. Safe to call multiple times; subsequent calls are no-ops.
 func (s *Subscriber) Drop() {
 	if !s.dropped.CompareAndSwap(false, true) {
 		return

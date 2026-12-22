@@ -35,8 +35,8 @@ func EncodeStreamBatch(w io.Writer, batch []byte) error {
 	return nil
 }
 
-// ReadStreamBatch reads a length-prefixed batch. It returns a slice aliasing
-// the provided buf; caller must size buf to at least MaxBatchSize.
+// ReadStreamBatch reads a length-prefixed batch into buf and returns its
+// length; caller must size buf to at least MaxBatchSize.
 //
 // On io.EOF from the length prefix read the function returns io.EOF; partial
 // reads of the length or body yield io.ErrUnexpectedEOF.

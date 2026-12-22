@@ -94,8 +94,8 @@ type matchingListener struct {
 // interest_id. A single mutex serialises inbound declare events and
 // listener attach/detach so deliveries observe a consistent snapshot.
 //
-// The per-(peer, entityID) declarations set on each entry replaces an
-// earlier aggregate counter that inflated on multicast JOIN re-floods.
+// Each entry holds a set of (peer, entityID) declarations rather than a
+// count, which multicast JOIN re-floods would inflate.
 // The entries of a peer that goes away without U_* are removed by
 // forgetPeerMatching, or by ResetMatching when a client reconnects.
 type matchingRegistry struct {

@@ -18,9 +18,9 @@ type FragmentSink func(*wire.Fragment) error
 //   - M=1 on every fragment except the last
 //   - seq_num shares the FRAME sequence space of the same lane
 type Fragmenter struct {
-	// MaxBodySize is the upper bound on each FRAGMENT body (not including
-	// the header + seq_num + extension overhead). Callers derive it from
-	// the negotiated batch_size minus per-message overhead.
+	// MaxBodySize is the upper bound on each whole FRAGMENT message, that is,
+	// the negotiated batch size. Fragment subtracts the overhead of header,
+	// seq_num and extensions itself.
 	MaxBodySize int
 	// SNMask wraps each per-fragment sequence number at the negotiated
 	// FrameSN resolution. 0 means unbounded (full 64-bit).

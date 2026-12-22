@@ -90,15 +90,11 @@ func UnpackExtHeader(b byte) ExtHeader {
 
 // Extension is a decoded extension TLV: header + body.
 //
-// Body holds:
-//
-//	Unit → nil
-//	Z64  → raw VLE bytes (typically re-decoded by the caller with DecodeZ64)
-//	ZBuf → the <u8;z32> payload (without the length prefix)
+// A Unit extension has no body and uses neither Z64 nor ZBuf.
 type Extension struct {
 	Header ExtHeader
 	Z64    uint64 // valid when Header.Encoding == ExtEncZ64
-	ZBuf   []byte // valid when Header.Encoding == ExtEncZBuf
+	ZBuf   []byte // valid when Header.Encoding == ExtEncZBuf; without the length prefix
 }
 
 // NewZ64Ext builds a Z64-encoded extension with the given ID, M flag, and

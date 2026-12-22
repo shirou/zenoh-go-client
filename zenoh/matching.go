@@ -7,17 +7,14 @@ import (
 )
 
 // MatchingStatus reports whether at least one remote entity matches a
-// Publisher's or Querier's key expression. Mirrors zenoh-go's field shape
-// (single `Matching` bool) so the same callers apply to both APIs.
+// Publisher's or Querier's key expression.
 type MatchingStatus struct {
 	Matching bool
 }
 
 // MatchingListener is the handle returned by DeclareMatchingListener.
-// Drop / Undeclare detach the listener without tearing down the
-// underlying Publisher / Querier INTEREST; the listener stops receiving
-// deliveries but the matching count continues to track for any other
-// listener (and for GetMatchingStatus).
+// Drop and Undeclare end its notifications; other listeners and
+// GetMatchingStatus are not affected.
 type MatchingListener struct {
 	session    *Session
 	interestID uint32
@@ -37,6 +34,7 @@ func (m *MatchingListener) Undeclare() error {
 	return nil
 }
 
+// Drop is Undeclare without a result.
 func (m *MatchingListener) Drop() { m.detach() }
 
 func (m *MatchingListener) detach() {
@@ -50,9 +48,9 @@ func (m *MatchingListener) detach() {
 }
 
 // DeclareMatchingListener registers a handler that receives a
-// MatchingStatus delivery after the Publisher's initial INTEREST
-// snapshot completes and on every subsequent transition between "zero
-// matching subscribers" and "at least one matching subscriber".
+// MatchingStatus once the existing subscribers are known, and then on every
+// transition between "zero matching subscribers" and "at least one matching
+// subscriber".
 //
 // The returned *MatchingListener must be retained and Dropped when no
 // longer needed; a dropped Publisher automatically invalidates every
@@ -71,9 +69,9 @@ func (p *Publisher) DeclareBackgroundMatchingListener(closure Closure[MatchingSt
 }
 
 // GetMatchingStatus reads the current matching-subscribers flag
-// synchronously. Before the initial snapshot has completed it reports
-// Matching=false; callers that need "true as soon as the router
-// confirms" should prefer a MatchingListener.
+// synchronously. It covers the subscribers known so far, so it may still be
+// false shortly after the declaration although one exists; a
+// MatchingListener reports only once the existing ones are known.
 func (p *Publisher) GetMatchingStatus() (MatchingStatus, error) {
 	return getMatchingStatus(p.session, p.interestID)
 }

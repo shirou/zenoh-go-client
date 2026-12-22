@@ -57,10 +57,8 @@ func (s *Session) Put(keyExpr KeyExpr, payload ZBytes, opts *PutOptions) error {
 	return s.PutWithContext(context.Background(), keyExpr, payload, opts)
 }
 
-// PutWithContext is Put with a caller-supplied context. The context is
-// checked before enqueue and, when the outbound queue is momentarily
-// full, while waiting for a slot — so a slow consumer cannot pin the
-// caller forever.
+// PutWithContext is Put with a caller-supplied context, which bounds the wait
+// for a link that has no room for the sample.
 func (s *Session) PutWithContext(ctx context.Context, keyExpr KeyExpr, payload ZBytes, opts *PutOptions) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
@@ -140,10 +138,10 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	if err != nil {
 		return err
 	}
-	// The session dispatches to its own matching subscribers itself.
-	// zenohd's egress_filter prevents the wire roundtrip from re-firing
-	// them; in peer-multicast our LoopbackDisabled+self-ZID guards do the
-	// same.
+	// The session dispatches to its own matching subscribers itself. The
+	// sample does not come back to them: zenohd's egress_filter holds it
+	// back, and the multicast runtime drops FRAMEs from our own address,
+	// which it never enters in its peer table.
 	if dest != LocalityRemote {
 		dispatchLocalPush(s, keyExpr, body, qos.QoS, stack)
 	}
@@ -161,9 +159,7 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 
 // dispatchLocalPush builds a PushSample from the same body bytes the
 // wire side carries and feeds it to the inner session's local
-// subscriber registry. The source is our own ZID — used by the matching
-// dedup if a remote subscriber path later observes a same-(srcZID,id)
-// U_SUBSCRIBER from us.
+// subscriber registry.
 func dispatchLocalPush(s *Session, keyExpr KeyExpr, body wire.PushBody, qos wire.QoS, stack *wire.TimestampStack) {
 	sample, ok := session.PushSampleFromBody(body)
 	if !ok {

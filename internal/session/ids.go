@@ -2,12 +2,12 @@ package session
 
 import "sync/atomic"
 
-// idAllocators holds the per-session entity ID allocators described in
-// docs/internal-design.md §7. All are monotonically increasing 32-bit and
-// start at 1 for debug friendliness. Entities (subscribers, queryables,
-// tokens, and the INTERESTs that stand for publishers and queriers) share
-// one, so that an id names one entity of the session in SourceInfo. ExprIds are not here: they are reused
-// once released, see AcquireLocalAlias.
+// idAllocators holds the per-session entity ID allocators. All are
+// monotonically increasing 32-bit and start at 1 for debug friendliness.
+// Entities (subscribers, queryables, tokens, and the INTERESTs that stand for
+// publishers and queriers) share one, so that an id names one entity of the
+// session in SourceInfo. ExprIds are not here: they are reused once released,
+// see AcquireLocalAlias.
 type idAllocators struct {
 	nextEntityID  atomic.Uint32
 	nextRequestID atomic.Uint32

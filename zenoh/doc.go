@@ -2,11 +2,13 @@
 //
 // It mirrors the public API of eclipse-zenoh/zenoh-go (which is a cgo binding
 // to zenoh-c) but is implemented natively in Go. It speaks the Zenoh 1.0
-// wire protocol (version 0x09) directly to a zenoh router or peer.
+// protocol directly to a zenoh router or peer.
 //
 // # Scope
 //
-// Initial implementation supports Client mode over TCP unicast.
+// A session is a client of a router or a peer among peers; it cannot act as
+// a router. It connects over TCP, TLS, Unix domain sockets and WebSocket, and
+// peers also over UDP multicast. The README lists what is not implemented.
 //
 // # Thread safety
 //

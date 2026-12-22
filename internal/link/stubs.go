@@ -32,7 +32,7 @@ var stubListenSchemes = []locator.Scheme{
 	locator.SchemeWSS,
 }
 
-// stubDialer is a zero-sized Dialer that fails every Dial with ErrNotImplemented.
+// stubDialer fails every Dial.
 type stubDialer locator.Scheme
 
 func (d stubDialer) Scheme() locator.Scheme { return locator.Scheme(d) }
@@ -41,8 +41,7 @@ func (d stubDialer) Dial(ctx context.Context, loc locator.Locator, _ LinkConfig)
 	return nil, fmt.Errorf("link: scheme %q dialer not yet implemented", d)
 }
 
-// stubListenerFactory fails Listen with ErrNotImplemented so callers can
-// detect the scheme without crashing on a missing factory.
+// stubListenerFactory fails every Listen.
 type stubListenerFactory locator.Scheme
 
 func (f stubListenerFactory) Scheme() locator.Scheme { return locator.Scheme(f) }

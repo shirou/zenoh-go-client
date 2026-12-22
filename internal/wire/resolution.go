@@ -60,7 +60,7 @@ func (r Resolution) Mask(f Field) uint64 {
 }
 
 // NewResolution builds a Resolution byte from FSN and RID width codes
-// (0=8-bit, 1=16-bit, 2=32-bit, 3=64-bit).
+// (0 to 3; see the table above).
 func NewResolution(fsnCode, ridCode uint8) Resolution {
 	return Resolution((ridCode&0b11)<<2 | (fsnCode & 0b11))
 }

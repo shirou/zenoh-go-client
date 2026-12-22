@@ -28,15 +28,17 @@ func sessionModeToWire(m SessionMode) wire.WhatAmI {
 	}
 }
 
-// Session is the client's connection to a zenoh router or peer. Session
-// values are safe for concurrent use.
+// Session is a client's connection to a router or peer, or a peer's
+// connections to other nodes. Session values are safe for concurrent use.
 //
 // A Session survives transient link failures: when the current link drops
-// without Close having been called, an internal orchestrator re-dials the
-// configured endpoints with exponential backoff and, on success, replays
-// every live declaration (subscribers, queryables, liveliness tokens) on
-// the fresh link. Outbound calls made during the gap return
-// ErrSessionNotReady rather than blocking.
+// without Close having been called, it dials the configured endpoints again
+// with exponential backoff and, on success, restores every live declaration
+// (subscribers, queryables, liveliness tokens) on the new link.
+//
+// Without a link, a client's calls that send to other nodes return
+// ErrSessionNotReady rather than blocking. In peer mode they succeed and
+// reach nobody, since a peer may have no other node to talk to.
 type Session struct {
 	cfg    Config
 	inner  *session.Session
@@ -49,18 +51,17 @@ type Session struct {
 }
 
 // Open dials the first reachable endpoint in cfg.Endpoints, then
-// cfg.OneOfEndpoints, completes the INIT/OPEN handshake, and starts the
-// session's goroutines. The returned Session remains usable across
-// subsequent link failures — the reconnect orchestrator restores declared
-// entities automatically.
+// cfg.OneOfEndpoints, and returns once the session with the remote node is
+// established. The returned Session survives later link failures; see Session.
 //
 // ctx bounds both the dial and the handshake, so a router that accepts the
 // TCP connection but never answers makes Open fail once ctx is done.
 //
-// In peer mode (cfg.Mode == ModePeer) Open additionally binds every
-// listen endpoint and starts an outbound dial loop per connect endpoint
-// and per group of cfg.OneOfEndpoints, returning once the listeners are
-// bound. Outbound dials retry in the background.
+// In peer mode (cfg.Mode == ModePeer) Open returns once every listen endpoint
+// is bound. It connects to each endpoint and to each group of
+// cfg.OneOfEndpoints in the background, and retries until that succeeds. A
+// udp/ endpoint is a multicast group instead, which Open joins once: a failure
+// is only logged.
 func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Mode == ModeRouter {
 		return nil, fmt.Errorf("zenoh.Open: router mode is not yet implemented")
@@ -154,14 +155,12 @@ func peerScoutConfig(cfg Config, zid Id, logger *slog.Logger) (*scout.Options, u
 	return &opts, uint8(mask)
 }
 
-// Close terminates the session, signalling the reconnect orchestrator to
-// stop, sending a best-effort CLOSE to every peer, closing every listener,
-// and waiting for all goroutines to finish.
+// Close ends the session: it closes every link and listener, and waits for all
+// of the session's own goroutines to finish.
 //
-// Each runtime is given a short grace period to flush pending outbound
-// items (including the farewell CLOSE) before its link is torn down, so a
-// fire-and-forget Put / Delete immediately followed by Close still
-// reaches the peer.
+// Messages still queued get a short grace period to be sent, so a Put or
+// Delete immediately followed by Close normally reaches the other side. There
+// is no such period on a multicast group, where they may be lost.
 func (s *Session) Close() error {
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil
@@ -172,9 +171,7 @@ func (s *Session) Close() error {
 }
 
 // MulticastPeers returns the ZenohIDs of every peer currently visible
-// on a multicast group this session participates in. Multicast peer
-// mode is discovery-only at the moment; this lets callers inspect the
-// peer table without exposing the lower-level mcast.PeerEntry type.
+// on a multicast group this session participates in.
 func (s *Session) MulticastPeers() []Id {
 	var out []Id
 	for _, rt := range s.inner.SnapshotMulticastRuntimes() {
@@ -191,14 +188,12 @@ func (s *Session) IsClosed() bool { return s.closed.Load() }
 // ZId returns the session's local ZenohID.
 func (s *Session) ZId() Id { return s.zid }
 
-// PeersZId returns the ZenohIDs of every currently-connected peer
-// session — i.e. remote peers whose handshake advertised Peer. Empty in
-// client mode and whenever no live peer Runtime is registered.
+// PeersZId returns the ZenohIDs of the peers the session has a link to. For
+// those on a multicast group see MulticastPeers.
 func (s *Session) PeersZId() []Id { return s.peerIDsByRole(wire.WhatAmIPeer) }
 
 // RoutersZId returns the ZenohIDs of every currently-connected router.
-// In client mode this is at most one router; in peer mode it lists all
-// routers a peer has dialled.
+// In client mode this is at most one.
 func (s *Session) RoutersZId() []Id { return s.peerIDsByRole(wire.WhatAmIRouter) }
 
 func (s *Session) peerIDsByRole(role wire.WhatAmI) []Id {

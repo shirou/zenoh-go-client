@@ -57,13 +57,9 @@ type QuerierGetOptions struct {
 	TimestampInstrumentation TimestampInstrumentation
 }
 
-// Querier is a handle that expresses a long-lived interest in a set of
-// queryables: on declare it sends INTEREST (Mode=CurrentFuture, Filter=Q,
-// restricted to keyExpr) so the router starts tracking them; subsequent
-// Get calls inherit the Querier's defaults. Drop emits INTEREST Final.
-//
-// Like a Publisher, the querier declares its key with D_KEYEXPR so its
-// requests name it by a short id.
+// Querier is a handle bound to a key expression that can issue repeated Gets
+// with the same defaults. It also knows whether queryables match its key; see
+// GetMatchingStatus and DeclareMatchingListener. Always call Drop when done.
 type Querier struct {
 	session    *Session
 	keyExpr    KeyExpr
@@ -73,10 +69,7 @@ type Querier struct {
 	dropped    atomic.Bool
 }
 
-// DeclareQuerier registers a querier bound to keyExpr. Sends the
-// subscribe-style INTEREST immediately so the router can stream matching
-// queryable state to us. The stream is not exposed to callers yet;
-// surfacing it via a MatchingListener-style callback is a follow-up.
+// DeclareQuerier returns a Querier bound to keyExpr.
 func (s *Session) DeclareQuerier(keyExpr KeyExpr, opts *QuerierOptions) (*Querier, error) {
 	if s.closed.Load() {
 		return nil, ErrSessionClosed
@@ -107,8 +100,8 @@ func (q *Querier) KeyExpr() KeyExpr { return q.keyExpr }
 // Id returns the querier's network-wide id.
 func (q *Querier) Id() EntityGlobalId { return NewEntityGlobalId(q.session.zid, q.interestID) }
 
-// Get issues a REQUEST using the Querier's key expression. Overrides in
-// callOpts (if any) take precedence over the Querier's defaults.
+// Get queries the Querier's key expression, as Session.Get does. Overrides
+// in callOpts (if any) take precedence over the Querier's defaults.
 func (q *Querier) Get(callOpts *QuerierGetOptions) (<-chan Reply, error) {
 	return q.GetWithContext(context.Background(), callOpts)
 }
@@ -123,17 +116,15 @@ func (q *Querier) GetWithContext(ctx context.Context, callOpts *QuerierGetOption
 	return q.session.GetWithContext(ctx, q.keyExpr, q.mergeGetOptions(callOpts, alias))
 }
 
-// Drop emits INTEREST Final for the querier's interest_id and marks it
-// unusable. Safe to call multiple times.
-//
-// During reconnect the send is a no-op (ErrSessionNotReady); the router
-// cleans up the old session's interest when that link drops, so the
-// caller sees no observable difference.
+// Drop undeclares the querier and ends its matching listeners. Safe to call
+// multiple times.
 func (q *Querier) Drop() {
 	if !q.dropped.CompareAndSwap(false, true) {
 		return
 	}
 	q.session.inner.UnregisterMatching(q.interestID)
+	// This fails while the link is down, when the other side has already
+	// forgotten the interest.
 	_ = q.session.inner.SendInterestFinal(q.interestID)
 	q.alias.close(q.session)
 }

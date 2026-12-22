@@ -27,13 +27,12 @@ type Stats struct {
 	Priorities [8]PriorityStats `json:"priorities"`
 }
 
-// PriorityStats counts the network messages (PUSH, REQUEST, RESPONSE,
-// DECLARE, INTEREST, ...) of one priority. Bytes are the encoded
+// PriorityStats counts the network messages of one priority: samples,
+// queries, replies, and the session's own declarations. Bytes are the encoded
 // messages before batching and compression. A message counts as sent
 // once the batch carrying it is written to the link, and as received
 // once it is handed to the session. On a link without QoS every message
-// travels on the Data lanes and counts as Data; a PUSH still carries its
-// own priority to the subscriber.
+// counts as Data, although subscribers still see the sample's own priority.
 type PriorityStats struct {
 	TxMessages uint64 `json:"tx_messages"`
 	TxBytes    uint64 `json:"tx_bytes"`

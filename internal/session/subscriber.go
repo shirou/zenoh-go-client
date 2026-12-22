@@ -107,8 +107,7 @@ func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver Deli
 	reg.mu.Unlock()
 }
 
-// UnregisterSubscriber removes a subscriber from the registry. Returns
-// the previously stored entry (nil if none).
+// UnregisterSubscriber removes a subscriber from the registry.
 func (s *Session) UnregisterSubscriber(id uint32) {
 	reg := s.regSubscribers()
 	reg.mu.Lock()

@@ -9,9 +9,9 @@ import (
 // ZenohIDs, matching zenoh-rust's
 // io/zenoh-transport/src/unicast/establishment/mod.rs:104.
 //
-// Both sides compute the same value independently by calling with their own
-// ZID first and the peer's ZID second. The returned value is masked to the
-// negotiated FSN bit width (fsnBits must be 8, 16, 32, or 64).
+// Each side computes the initial SN of what it sends by passing its own ZID
+// first and the peer's ZID second. The returned value is masked to the
+// negotiated FSN bit width (fsnBits comes from wire.Resolution.Bits).
 func ComputeInitialSN(myZid, peerZid []byte, fsnBits uint8) uint64 {
 	h := sha3.NewSHAKE128()
 	h.Write(myZid)

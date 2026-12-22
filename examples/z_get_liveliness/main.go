@@ -1,5 +1,5 @@
 // z_get_liveliness queries currently-alive liveliness tokens that match
-// --key and prints each one until RESPONSE_FINAL.
+// --key and prints each one.
 package main
 
 import (

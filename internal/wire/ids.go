@@ -1,7 +1,7 @@
 package wire
 
 // Wire-level message IDs. These are the low 5 bits of the header byte
-// (docs/internal-design.md §1, spec wire/message-format.adoc).
+// (spec wire/message-format.adoc).
 //
 // Transport layer: IDs occupy 0x00..0x07.
 // Network layer:  IDs occupy 0x19..0x1F.

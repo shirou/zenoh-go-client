@@ -10,8 +10,8 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// Priority is the message priority class used by QoS transport lanes.
-// Wire values match the zenoh-spec: 0=Control .. 5=Data (default) .. 7=Background.
+// Priority is the priority class of a message, from 0 (Control, the most
+// urgent) to 7 (Background). The default is 5 (Data).
 type Priority uint8
 
 const (
@@ -50,18 +50,17 @@ func (p Priority) String() string {
 	}
 }
 
-// IsValid reports whether the priority value fits in the 3-bit wire field (0..7).
+// IsValid reports whether p is one of the eight defined priorities.
 func (p Priority) IsValid() bool { return p <= PriorityBackground }
 
 // CongestionControl says what happens to a message when a link has no room
 // for it: Drop discards it after about a millisecond, Block makes the
-// sender wait. Routers on the way apply it too. It maps to the D bit of
-// the QoS extension.
+// sender wait. Routers on the way apply it too.
 type CongestionControl uint8
 
 const (
-	CongestionControlDrop  CongestionControl = iota // D=0
-	CongestionControlBlock                          // D=1
+	CongestionControlDrop CongestionControl = iota
+	CongestionControlBlock
 
 	CongestionControlDefault = CongestionControlDrop
 )
@@ -102,9 +101,7 @@ func (r Reliability) String() string {
 	}
 }
 
-// WhatAmI is the node role. Wire values: 0b00=Router, 0b01=Peer, 0b10=Client.
-// Only Client is fully supported in the initial implementation, but all three
-// values are defined so types are ready for future work.
+// WhatAmI is the role of a node.
 type WhatAmI uint8
 
 const (

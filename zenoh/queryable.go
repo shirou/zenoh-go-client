@@ -9,8 +9,7 @@ import (
 )
 
 // Queryable is a registered handler that answers inbound queries whose
-// key expression intersects a bound key. Always Drop when done to release
-// the dispatcher goroutine and unregister from the router.
+// key expression intersects a bound key. Always call Drop when done.
 type Queryable struct {
 	session *Session
 	keyExpr KeyExpr
@@ -29,18 +28,18 @@ type QueryableOptions struct {
 	AllowedOrigin Locality
 }
 
-// QueryHandler is what DeclareQueryable takes: a synchronous callback
-// invoked for every inbound query. The framework automatically emits a
-// RESPONSE_FINAL after the callback returns. The callback MUST finish all
-// its Reply/ReplyErr calls before returning.
+// QueryHandler is what DeclareQueryable takes: a callback invoked for every
+// inbound query. The queryable's part in the query ends when it returns, so it
+// MUST finish all its Reply/ReplyErr calls before that. A panic is logged and
+// answered with an error reply.
 //
-// A dedicated dispatcher goroutine calls this handler; user code may
-// block without stalling the session reader.
+// Queries are handled one at a time in a goroutine of their own, so the
+// handler may block without holding up the session. While 32 queries wait,
+// further ones are dropped.
 type QueryHandler func(*Query)
 
-// DeclareQueryable registers a queryable on keyExpr. Inbound REQUEST
-// messages that intersect the key are dispatched to handler in a dedicated
-// goroutine.
+// DeclareQueryable registers a queryable on keyExpr. Queries whose key
+// expression intersects it are passed to handler.
 func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *QueryableOptions) (*Queryable, error) {
 	if s.closed.Load() {
 		return nil, ErrSessionClosed
@@ -112,9 +111,9 @@ func (q *Queryable) KeyExpr() KeyExpr { return q.keyExpr }
 // Id returns the queryable's network-wide id.
 func (q *Queryable) Id() EntityGlobalId { return NewEntityGlobalId(q.session.zid, q.id) }
 
-// Drop undeclares the queryable and stops its dispatcher goroutine. It waits
-// until the queries received so far are handled, unless the handler itself
-// calls it. Further calls return at once.
+// Drop undeclares the queryable. It waits until the queries received so far
+// are handled, unless the handler itself calls it. Further calls return at
+// once.
 func (q *Queryable) Drop() {
 	if !q.dropped.CompareAndSwap(false, true) {
 		return

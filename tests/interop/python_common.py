@@ -6,7 +6,7 @@ Each script uses:
     followed by an explicit flush so the Go test runner can read them
     synchronously.
 
-Output protocol (line-oriented, stdout; mirrored in interop_test.go):
+Output protocol (line-oriented, stdout; mirrored in python_test.go):
   ``READY``                 — session opened, entity declared
   ``{"...json..."}``        — one record per received sample/reply
   ``DONE``                  — final record emitted, script about to exit
@@ -33,7 +33,7 @@ import sys
 import zenoh
 
 # Sentinels on the stdout line protocol shared with the Go test runner.
-# Keep in sync with readyMarker / doneMarker / goMarker in interop_test.go.
+# Keep in sync with readyMarker / doneMarker / goMarker in python_test.go.
 READY = "READY"
 DONE = "DONE"
 GO = "GO"

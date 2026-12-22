@@ -165,8 +165,9 @@ func (o *Orchestrator) installRuntime(rt *session.Runtime) {
 	if rt == nil {
 		return
 	}
-	o.inner.RegisterRuntime(rt.PeerZIDBytes(), rt)
+	// In this order a connection listener finds rt as the current one.
 	o.curRuntime.Store(rt)
+	o.inner.RegisterRuntime(rt.PeerZIDBytes(), rt)
 }
 
 // uninstallRuntime is the inverse of installRuntime; called when a runtime
@@ -175,8 +176,9 @@ func (o *Orchestrator) uninstallRuntime(rt *session.Runtime) {
 	if rt == nil {
 		return
 	}
-	o.inner.UnregisterRuntime(rt.PeerZIDBytes(), rt)
+	// In this order a connection listener no longer finds rt.
 	o.curRuntime.CompareAndSwap(rt, nil)
+	o.inner.UnregisterRuntime(rt.PeerZIDBytes(), rt)
 }
 
 // closeAllListeners closes every link.Listener openPeer bound.

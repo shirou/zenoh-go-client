@@ -29,6 +29,9 @@ type Session struct {
 	// removed from every key that comes in. Registries hold keys without it.
 	namespace string
 
+	// connections tells listeners which nodes the session is connected to.
+	connections connections
+
 	// logger is the session-scoped logger.
 	logger *slog.Logger
 
@@ -122,9 +125,12 @@ func (s *Session) RegisterRuntime(peerZID []byte, rt *Runtime) {
 	if rt == nil {
 		return
 	}
+	s.connections.mu.Lock()
+	defer s.connections.mu.Unlock()
 	s.runtimesMu.Lock()
-	defer s.runtimesMu.Unlock()
 	s.runtimes[string(peerZID)] = rt
+	s.runtimesMu.Unlock()
+	s.connections.up(connectionKey{zid: string(peerZID)}, runtimeConnection(rt))
 }
 
 // UnregisterRuntime removes the entry for peerZID if rt matches. The
@@ -133,6 +139,7 @@ func (s *Session) RegisterRuntime(peerZID []byte, rt *Runtime) {
 // replacement has already been registered. Gets that wait for the peer stop
 // waiting for it.
 func (s *Session) UnregisterRuntime(peerZID []byte, rt *Runtime) {
+	s.connections.mu.Lock()
 	s.runtimesMu.Lock()
 	cur, ok := s.runtimes[string(peerZID)]
 	removed := ok && (rt == nil || cur == rt)
@@ -140,6 +147,10 @@ func (s *Session) UnregisterRuntime(peerZID []byte, rt *Runtime) {
 		delete(s.runtimes, string(peerZID))
 	}
 	s.runtimesMu.Unlock()
+	if removed {
+		s.connections.down(connectionKey{zid: string(peerZID)})
+	}
+	s.connections.mu.Unlock()
 	if removed {
 		s.responderGone(string(peerZID))
 	}

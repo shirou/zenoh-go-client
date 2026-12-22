@@ -626,6 +626,23 @@ ZID + role, negotiated batch size + resolution + leases, QoS and
 compression flags). Returns
 `nil` when the session is closed or mid-reconnect.
 
+`Session.Transports` and `Session.Links` list the nodes the session is
+connected to and the links used. To notice a lost link and the reconnect
+after it without polling:
+
+```go
+listener, err := session.DeclareLinkEventsListener(zenoh.NewFifoChannel[zenoh.LinkEvent](16),
+	&zenoh.LinkEventsListenerOptions{History: true}) // report the current link first
+for ev := range listener.Handler() { // closed by Drop and by Session.Close
+	up := ev.Kind() == zenoh.SampleKindPut
+	fmt.Println(ev.Link().RemoteLocator, up)
+}
+```
+
+`DeclareTransportEventsListener` does the same per node and also covers
+multicast peers. `Transport` in the options of `Links` and
+`DeclareLinkEventsListener` limits them to one node.
+
 ### Traffic statistics
 
 `Session.Stats()` returns cumulative counters for every link the session

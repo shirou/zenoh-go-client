@@ -40,6 +40,10 @@ type PeerEntry struct {
 	// is created with the entry (see Config.DispatchFor), so whatever it
 	// remembers about the peer goes away when the lease expires.
 	dispatch transport.InboundDispatch
+
+	// Evicted is set when the entry leaves the table, before OnPeerGone
+	// runs. OnPeerJoin runs on another goroutine and may come later.
+	Evicted atomic.Bool
 }
 
 // PeerTable is the multicast peer registry. Keyed primarily by
@@ -147,6 +151,7 @@ func (t *PeerTable) EvictExpired(now time.Time) []*PeerEntry {
 		if e.LastSeenUnixMs.Load()+int64(e.LeaseMs) < cut {
 			delete(t.byZID, k)
 			delete(t.bySrcAddr, e.SrcAddr.String())
+			e.Evicted.Store(true)
 			dropped = append(dropped, e)
 		}
 	}

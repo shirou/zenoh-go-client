@@ -160,6 +160,7 @@ func (s *Session) Close() error {
 		return nil
 	}
 	s.orch.Close()
+	s.inner.CloseConnections()
 	return nil
 }
 

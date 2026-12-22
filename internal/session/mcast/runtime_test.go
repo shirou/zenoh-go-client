@@ -387,7 +387,7 @@ func TestPeerDispatcherLifetime(t *testing.T) {
 	join(1)
 	expect("after a repeated JOIN", 1, 2)
 
-	if len(peers.EvictExpired(time.Now().Add(time.Second))) != 2 {
+	if evicted := peers.EvictExpired(time.Now().Add(time.Second)); len(evicted) != 2 || !evicted[0].Evicted.Load() {
 		t.Fatal("peers did not expire")
 	}
 	join(1)

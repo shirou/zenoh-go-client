@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -402,6 +403,42 @@ func TestDropEndsEverything(t *testing.T) {
 	p.Drop()
 	if err := p.Put(zenoh.NewZBytesFromString("2"), nil); !errors.Is(err, zenoh.ErrAlreadyDropped) {
 		t.Errorf("Put after Drop = %v", err)
+	}
+}
+
+// Drop waits for the callbacks, which may call Drop as well.
+func TestDropFromCallbackDuringDrop(t *testing.T) {
+	s, _ := openPair(t)
+	ke := mustKeyExpr(t, "demo/adv")
+	var returned atomic.Int32 // Drop calls in callbacks
+	pub, err := Ext(s).DeclareAdvancedPublisher(ke, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pub.DeclareMatchingListener(zenoh.Closure[zenoh.MatchingStatus]{Drop: func() {
+		pub.Drop()
+		returned.Add(1)
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	var sub *AdvancedSubscriber
+	sub, err = Ext(s).DeclareAdvancedSubscriber(ke, zenoh.Closure[zenoh.Sample]{Drop: func() {
+		sub.Drop()
+		returned.Add(1)
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, drop := range map[string]func(){"publisher": pub.Drop, "subscriber": sub.Drop} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			drop()
+		}()
+		receive(t, done, "return from Drop of the "+name)
+	}
+	if n := returned.Load(); n != 2 {
+		t.Errorf("%d callbacks ran, want 2", n)
 	}
 }
 

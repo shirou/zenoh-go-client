@@ -133,6 +133,28 @@ func TestClosureHandlerPanicRecovered(t *testing.T) {
 	}
 }
 
+// A callback that drops its own handler still gets the values queued before.
+func TestClosureHandlerDropFromCall(t *testing.T) {
+	drops, got, dropped := make(chan func(), 1), make(chan int, 3), make(chan struct{})
+	deliver, drop, _ := Closure[int]{
+		Call: func(v int) {
+			if v == 0 {
+				(<-drops)()
+			}
+			got <- v
+		},
+		Drop: func() { close(dropped) },
+	}.Attach()
+	for i := range 3 {
+		deliver(i)
+	}
+	drops <- drop
+	receive(t, dropped, "Drop of the closure")
+	if len(got) != 3 {
+		t.Errorf("got %d values, want 3", len(got))
+	}
+}
+
 // TestFifoChannelZeroCapacityDefaults: Capacity<=0 uses the defaultHandlerCap
 // so a zero-valued handler is still usable.
 func TestFifoChannelZeroCapacityDefaults(t *testing.T) {

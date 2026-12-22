@@ -108,10 +108,9 @@ type AdvancedSubscriber struct {
 	token     *zenoh.LivelinessToken      // nil without subscriber detection
 
 	// ctx ends the queries and background goroutines, which wg tracks.
-	ctx      context.Context
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	dropOnce sync.Once
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
 
 	// mu guards the fields below. The handlers' deliver functions, called
 	// with it held, do not block.
@@ -442,34 +441,37 @@ func (a *AdvancedSubscriber) DetectPublishers(handler zenoh.Handler[zenoh.Sample
 }
 
 // Drop undeclares the subscriber, its background queries and its miss
-// listeners. Safe to call multiple times.
+// listeners. Safe to call multiple times; only the first call waits until
+// all have ended.
 func (a *AdvancedSubscriber) Drop() {
-	a.dropOnce.Do(func() {
-		a.mu.Lock()
-		a.closed = true
-		listeners := a.listeners
-		a.listeners = nil
+	a.mu.Lock()
+	if a.closed {
 		a.mu.Unlock()
+		return
+	}
+	a.closed = true
+	listeners := a.listeners
+	a.listeners = nil
+	a.mu.Unlock()
 
-		a.cancel()
-		if a.token != nil {
-			a.token.Drop()
-		}
-		if a.heartbeat != nil {
-			a.heartbeat.Drop()
-		}
-		if a.liveSub != nil {
-			a.liveSub.Drop()
-		}
-		if a.sub != nil {
-			a.sub.Drop()
-		}
-		a.wg.Wait()
-		for l := range listeners {
-			l.handlerDrop()
-		}
-		a.handlerDrop()
-	})
+	a.cancel()
+	if a.token != nil {
+		a.token.Drop()
+	}
+	if a.heartbeat != nil {
+		a.heartbeat.Drop()
+	}
+	if a.liveSub != nil {
+		a.liveSub.Drop()
+	}
+	if a.sub != nil {
+		a.sub.Drop()
+	}
+	a.wg.Wait()
+	for l := range listeners {
+		l.handlerDrop()
+	}
+	a.handlerDrop()
 }
 
 // SampleMissListener is told about samples an advanced subscriber missed.

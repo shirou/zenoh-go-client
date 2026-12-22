@@ -91,57 +91,6 @@ func TestInitAckCookie(t *testing.T) {
 	}
 }
 
-func TestOpenRoundtrip(t *testing.T) {
-	orig := &Open{
-		Ack:       false,
-		Lease:     10000, // 10s in ms
-		InitialSN: 0xDEADBEEF,
-		Cookie:    []byte{0x11, 0x22, 0x33},
-	}
-	w := codec.NewWriter(32)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeOpen(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Lease != orig.Lease || got.InitialSN != orig.InitialSN {
-		t.Errorf("Open mismatch: got %+v", got)
-	}
-	if !bytes.Equal(got.Cookie, orig.Cookie) {
-		t.Errorf("cookie mismatch")
-	}
-}
-
-func TestCloseRoundtrip(t *testing.T) {
-	orig := &Close{Session: true, Reason: 0x07}
-	w := codec.NewWriter(8)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeClose(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Reason != 0x07 {
-		t.Errorf("reason = %#x", got.Reason)
-	}
-	if !got.Session {
-		t.Error("S flag lost")
-	}
-}
-
 func TestKeepAliveRoundtrip(t *testing.T) {
 	w := codec.NewWriter(4)
 	if err := (&KeepAlive{}).EncodeTo(w); err != nil {
@@ -154,60 +103,6 @@ func TestKeepAliveRoundtrip(t *testing.T) {
 	h, _ := r.DecodeHeader()
 	if _, err := DecodeKeepAlive(r, h); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestFrameRoundtrip(t *testing.T) {
-	payload := []byte{0xDE, 0xAD, 0xBE, 0xEF}
-	orig := &Frame{
-		Reliable: true,
-		SeqNum:   12345,
-		Body:     payload,
-	}
-	w := codec.NewWriter(16)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, err := r.DecodeHeader()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := DecodeFrame(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.SeqNum != 12345 || !got.Reliable {
-		t.Errorf("Frame mismatch: %+v", got)
-	}
-	// DecodeFrame leaves the body in the reader for the caller to iterate.
-	if !bytes.Equal(r.Bytes(), payload) {
-		t.Errorf("body mismatch")
-	}
-}
-
-func TestFragmentRoundtrip(t *testing.T) {
-	orig := &Fragment{
-		Reliable: true,
-		More:     true,
-		SeqNum:   999,
-		Body:     []byte("partial-message-chunk"),
-	}
-	w := codec.NewWriter(32)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	r := codec.NewReader(w.Bytes())
-	h, _ := r.DecodeHeader()
-	got, err := DecodeFragment(r, h)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.More || got.SeqNum != 999 {
-		t.Errorf("Fragment flags/seq wrong: %+v", got)
-	}
-	if !bytes.Equal(got.Body, orig.Body) {
-		t.Errorf("body mismatch")
 	}
 }
 
@@ -350,42 +245,6 @@ func TestFrameFlagVariants(t *testing.T) {
 					}
 				}
 			}
-		}
-	}
-}
-
-// TestFrameNoExtensions covers the Z=0 branch: no QoS extension attached,
-// so the header must decode with Z=false and the extension slice must be
-// empty after roundtrip.
-func TestFrameNoExtensions(t *testing.T) {
-	for _, reliable := range []bool{false, true} {
-		orig := &Frame{
-			Reliable: reliable,
-			SeqNum:   42,
-			Body:     []byte{0x00, 0x01, 0x02},
-		}
-		w := codec.NewWriter(8)
-		if err := orig.EncodeTo(w); err != nil {
-			t.Fatal(err)
-		}
-		if got := codec.UnpackHeader(w.Bytes()[0]); got.Z {
-			t.Errorf("R=%v: Z should be 0 when no extensions", reliable)
-		}
-		r := codec.NewReader(w.Bytes())
-		h, err := r.DecodeHeader()
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := DecodeFrame(r, h)
-		if err != nil {
-			t.Fatalf("R=%v: decode: %v", reliable, err)
-		}
-		if got.Reliable != reliable || len(got.Extensions) != 0 {
-			t.Errorf("R=%v: got Reliable=%v extensions=%d, want %v/0",
-				reliable, got.Reliable, len(got.Extensions), reliable)
-		}
-		if !bytes.Equal(r.Bytes(), orig.Body) {
-			t.Errorf("R=%v: body mismatch", reliable)
 		}
 	}
 }

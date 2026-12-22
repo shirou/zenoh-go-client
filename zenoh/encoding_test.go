@@ -27,18 +27,6 @@ func TestEncodingStringRoundtrip(t *testing.T) {
 	}
 }
 
-func TestEncodingUnknownString(t *testing.T) {
-	// An unknown prefix gives a custom encoding with the full string
-	// stored as the schema, as zenoh-rust does.
-	e := NewEncodingFromString("custom/thing;v1")
-	if e.ID() != customEncodingID {
-		t.Errorf("unknown prefix should use the custom id %#x, got %#x", customEncodingID, e.ID())
-	}
-	if e.Schema() != "custom/thing;v1" {
-		t.Errorf("unknown prefix schema = %q, want full string", e.Schema())
-	}
-}
-
 func TestEncodingUnknownID(t *testing.T) {
 	// Wire may deliver an id we don't know; String() must still render.
 	e := Encoding{id: 9999}

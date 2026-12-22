@@ -12,6 +12,7 @@ import (
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/scout"
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -133,6 +134,7 @@ func TestPeerModeCloseLeaks(t *testing.T) {
 // without any unicast peer link or zenohd. End-to-end through the
 // public API.
 func TestPeerModeMulticastPubSub(t *testing.T) {
+	testutil.RequireMulticastLoopback(t)
 	defer goleak.VerifyNone(t)
 
 	port := 27000 + int(time.Now().UnixNano()%200)
@@ -162,12 +164,11 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 	defer sB.Close()
 
 	// Wait for the JOIN handshake to converge so each session has the
-	// other in its multicast peer table. If the host doesn't allow
-	// multicast (WSL2, locked-down CI) skip rather than fail.
+	// other in its multicast peer table.
 	if err := waitForCondition(3*time.Second, func() bool {
 		return len(sA.MulticastPeers()) >= 1 && len(sB.MulticastPeers()) >= 1
 	}); err != nil {
-		t.Skip("multicast peer discovery did not converge — likely IGMP unavailable in this sandbox")
+		t.Fatalf("multicast peers did not find each other: %v", err)
 	}
 
 	events, err := sA.DeclareTransportEventsListener(NewFifoChannel[TransportEvent](4), &TransportEventsListenerOptions{History: true})

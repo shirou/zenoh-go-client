@@ -7,12 +7,14 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 )
 
 // TestUDPMulticastRoundtrip dials two UDPMulticastLink instances on the
 // same group and asserts a datagram emitted by one is received by the
 // other (loopback enabled by default).
 func TestUDPMulticastRoundtrip(t *testing.T) {
+	testutil.RequireMulticastLoopback(t)
 	port := 17800 + int(time.Now().UnixNano()%200)
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: fmt.Sprintf("224.0.0.227:%d", port)}
 
@@ -52,7 +54,7 @@ func TestUDPMulticastRoundtrip(t *testing.T) {
 	select {
 	case b := <-got:
 		if b == nil {
-			t.Skip("multicast loopback not delivered (Linux container without IGMP membership?)")
+			t.Fatal("reading the datagram from the listen socket failed or timed out")
 		}
 		if !bytes.Equal(b, payload) {
 			t.Errorf("got %q, want %q", b, payload)

@@ -214,8 +214,9 @@ func TestFaultBandwidthLimit(t *testing.T) {
 // control to the reconnect orchestrator.
 //
 // toxiproxy's `timeout` toxic with `timeout=0` stops data in both
-// directions and keeps the underlying TCP connection open — which is
-// exactly the half-open shape the watchdog is supposed to detect.
+// directions. It still passes on a close, and zenohd closes the silent
+// link after its own lease, so `slow_close` holds that back: only the
+// watchdog can end the link on this side.
 func TestFaultHalfOpenSocketTriggersReconnect(t *testing.T) {
 	tp := setupFaultProxy(t)
 
@@ -229,18 +230,38 @@ func TestFaultHalfOpenSocketTriggersReconnect(t *testing.T) {
 		t.Fatalf("warmup Put: %v", err)
 	}
 
+	events, err := session.DeclareTransportEventsListener(zenoh.NewFifoChannel[zenoh.TransportEvent](4), nil)
+	if err != nil {
+		t.Fatalf("DeclareTransportEventsListener: %v", err)
+	}
+	defer events.Drop()
+
 	// Gag the connection: data stops flowing, socket stays half-open.
 	addToxicPair(t, tp, "halfopen", "timeout", map[string]any{"timeout": 0})
+	addToxicPair(t, tp, "holdclose", "slow_close", map[string]any{"delay": 60_000})
 
 	// The session's negotiated lease is 10 s; the watchdog fires at
-	// (lease + a check tick). Leave a generous margin before clearing
-	// the toxic so we know the reconnect path actually triggered.
-	time.Sleep(12 * time.Second)
-	if err := tp.RemoveToxic(faultProxyName, "halfopen_down"); err != nil {
-		t.Fatalf("remove halfopen downstream: %v", err)
+	// (lease + a check tick).
+	select {
+	case e := <-events.Handler():
+		if e.Kind() != zenoh.SampleKindDelete {
+			t.Fatalf("transport event %v, want the loss of the link", e.Kind())
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the silent link was not given up within 15s")
 	}
-	if err := tp.RemoveToxic(faultProxyName, "halfopen_up"); err != nil {
-		t.Fatalf("remove halfopen upstream: %v", err)
+	// The proxy is down meanwhile, so that a reconnect attempt whose INIT
+	// the toxic swallowed fails at once instead of waiting for an answer.
+	if err := tp.SetEnabled(faultProxyName, false); err != nil {
+		t.Fatalf("disable proxy: %v", err)
+	}
+	for _, name := range []string{"halfopen_down", "halfopen_up", "holdclose_down", "holdclose_up"} {
+		if err := tp.RemoveToxic(faultProxyName, name); err != nil {
+			t.Fatalf("remove %s: %v", name, err)
+		}
+	}
+	if err := tp.SetEnabled(faultProxyName, true); err != nil {
+		t.Fatalf("re-enable proxy: %v", err)
 	}
 
 	// Post-recovery: the reconnect orchestrator should have produced a

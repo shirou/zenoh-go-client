@@ -2,6 +2,7 @@ package wire
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -110,27 +111,43 @@ func TestScoutWithoutZID(t *testing.T) {
 	}
 }
 
-// TestHelloLocatorLengthPrefixIsZ8 verifies that locator strings use a z8
-// length prefix as per spec (NOT z16). Previous implementation used z16.
-func TestHelloLocatorLengthPrefixIsZ8(t *testing.T) {
-	orig := &Hello{
-		Version:  ProtoVersion,
-		WhatAmI:  WhatAmIClient,
-		ZID:      ZenohID{Bytes: []byte{0xAA, 0xBB}},
-		Locators: []string{"tcp/x:1"}, // 7 ASCII bytes
-	}
-	w := codec.NewWriter(16)
-	if err := orig.EncodeTo(w); err != nil {
-		t.Fatal(err)
-	}
-	b := w.Bytes()
-	// b[0] header, b[1] version, b[2] packed, b[3..4] ZID,
-	// b[5] loc_count=1 (z8 = 0x01),
-	// b[6] locator length (z8) = 7, b[7..13] "tcp/x:1"
-	if b[5] != 1 {
-		t.Errorf("loc_count = %#x, want 1", b[5])
-	}
-	if b[6] != 7 {
-		t.Errorf("locator length prefix = %#x, want 7 (z8)", b[6])
+// TestHelloLocatorLengthLimit: the locator length is a z8, so 255 bytes are
+// the most. A shorter locator would not tell a z8 from a z16, since both
+// encode small numbers alike.
+func TestHelloLocatorLengthLimit(t *testing.T) {
+	zid := ZenohID{Bytes: []byte{0xAA, 0xBB}}
+	for _, n := range []int{255, 256} {
+		wantErr := n > 255
+		loc := strings.Repeat("x", n)
+		hello := &Hello{Version: ProtoVersion, WhatAmI: WhatAmIClient, ZID: zid, Locators: []string{loc}}
+		if err := hello.EncodeTo(codec.NewWriter(512)); (err != nil) != wantErr {
+			t.Errorf("encoding a %d-byte locator: err = %v, want error %v", n, err, wantErr)
+		}
+
+		// Written by hand, as EncodeTo refuses the longer one.
+		w := codec.NewWriter(512)
+		w.EncodeHeader(codec.Header{ID: IDScoutHello, F1: true})
+		w.AppendByte(ProtoVersion)
+		if err := EncodePackedZIDByte(w, zid.Len(), WhatAmIClient); err != nil {
+			t.Fatal(err)
+		}
+		if err := EncodeZIDBytes(w, zid, zid.Len()); err != nil {
+			t.Fatal(err)
+		}
+		w.EncodeZ8(1) // locator count
+		w.EncodeZ32(uint32(n))
+		w.AppendBytes([]byte(loc))
+		r := codec.NewReader(w.Bytes())
+		h, err := r.DecodeHeader()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := DecodeHello(r, h)
+		if (err != nil) != wantErr {
+			t.Errorf("decoding a %d-byte locator: err = %v, want error %v", n, err, wantErr)
+		}
+		if err == nil && (len(got.Locators) != 1 || got.Locators[0] != loc) {
+			t.Errorf("a %d-byte locator changed in decoding", n)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -21,6 +22,7 @@ import (
 // tweak adjusts its config first. It returns the peer's counters too.
 func startMulticast(t *testing.T, group string, zid wire.ZenohID, tweaks ...func(*Config)) (*transport.TrafficStats, *Runtime) {
 	t.Helper()
+	testutil.RequireMulticastLoopback(t)
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: group}
 	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
@@ -77,8 +79,7 @@ func waitStats(stats *transport.TrafficStats, cond func(transport.TrafficSnapsho
 	return stats.Snapshot()
 }
 
-// requirePeers waits until each runtime sees want peers. It skips the
-// test otherwise: multicast loopback may be unavailable.
+// requirePeers waits until each runtime sees want peers.
 func requirePeers(t *testing.T, want int, rts ...*Runtime) {
 	t.Helper()
 	if !eventually(3*time.Second, func() bool {
@@ -89,7 +90,7 @@ func requirePeers(t *testing.T, want int, rts ...*Runtime) {
 		}
 		return true
 	}) {
-		t.Skip("multicast peer discovery did not converge — likely IGMP membership unavailable in this sandbox")
+		t.Fatalf("not every runtime found %d peers", want)
 	}
 }
 

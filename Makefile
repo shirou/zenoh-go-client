@@ -14,6 +14,7 @@ build:
 
 test:
 	go test -race ./...
+	go test -race -tags zenoh_unstable ./zenoh/...
 
 vet:
 	go vet ./...
@@ -66,7 +67,7 @@ interop-down:
 	docker compose -f tests/docker-compose.yml down
 
 interop-test: interop-up
-	go test -race -tags interop -count=1 -v ./tests/interop/...
+	go test -race -tags "interop zenoh_unstable" -count=1 -v ./tests/interop/...
 
 # Multicast-enabled zenohd (host networking, Linux only) for Scout
 # tests and peer-multicast pub/sub interop. The compose file also
@@ -82,9 +83,11 @@ interop-multicast-test: interop-multicast-up
 	go test -race -tags interop_multicast -count=1 -v ./tests/interop/...
 
 # Stress suite: large payloads, 100+ entities, high-rate publish. Runs on
-# the default compose; ~minutes scale, not for every-commit CI.
+# the default compose; ~minutes scale, not for every-commit CI. The second
+# run is for the tests that are too slow under -race.
 interop-stress: interop-up
 	go test -race -tags "interop stress" -count=1 -timeout 30m -v ./tests/interop/... ./tests/stress/...
+	go test -tags "interop stress" -count=1 -timeout 5m -run Stress -v ./tests/interop/...
 
 # Fault-injection suite: toxiproxy-driven latency / bandwidth / half-open
 # / unreachable scenarios. Uses its own compose (zenohd + toxiproxy).

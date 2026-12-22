@@ -5,6 +5,7 @@ package interop
 import (
 	"testing"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -37,7 +38,9 @@ func requireMulticastZenohd(t *testing.T) {
 // TestScoutFindsZenohd broadcasts SCOUT on the default IPv4 group and expects
 // at least one HELLO back from the host-networked zenohd container.
 func TestScoutFindsZenohd(t *testing.T) {
-	requireMulticastZenohd(t)
+	// Not requireMulticastZenohd: it relies on Scout itself, so a broken
+	// Scout would skip this test.
+	zenohtest.RequireZenohd(t)
 
 	cfg := zenoh.NewConfig()
 	cfg.Scouting.MulticastMode = zenoh.MulticastAuto
@@ -55,7 +58,7 @@ func TestScoutFindsZenohd(t *testing.T) {
 		got = append(got, h)
 	}
 	if len(got) == 0 {
-		t.Fatal("no HELLO received from zenohd within timeout")
+		t.Fatal("no HELLO within 3s; if zenohd runs from `make interop-up`, use `make interop-multicast-up` instead")
 	}
 	// Expect at least one router.
 	seenRouter := false

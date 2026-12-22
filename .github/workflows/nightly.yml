@@ -41,10 +41,10 @@ jobs:
         zenohd: ["1.0.0", "1.10.2"]
     env:
       ZENOHD_VERSION: ${{ matrix.zenohd }}
-    # Two sequential `go test` steps capped at 10m each = 20m of test
-    # budget; the rest is `make interop-up` (build + image pull) and
+    # Three sequential `go test` steps capped at 10m, 10m and 5m = 25m of
+    # test budget; the rest is `make interop-up` (build + image pull) and
     # general CI overhead.
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -57,8 +57,10 @@ jobs:
       # parallel against the same zenohd, which reliably trips a zenohd
       # 1.0.0 panic (`Invalid Key Expr "$stressord"`, resource.rs:597)
       # under concurrent declare/undeclare.
-      - run: go test -race -tags interop -count=1 -timeout 10m -v ./tests/interop/...
+      - run: go test -race -tags "interop zenoh_unstable" -count=1 -timeout 10m -v ./tests/interop/...
       - run: go test -race -tags "interop stress" -count=1 -timeout 10m -v ./tests/stress/...
+      # Tests that are too slow under -race.
+      - run: go test -tags "interop stress" -count=1 -timeout 5m -run Stress -v ./tests/interop/...
       - if: always()
         run: make interop-down
 

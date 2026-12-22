@@ -12,6 +12,7 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/session/handshake"
+	"github.com/shirou/zenoh-go-client/internal/session/mcast"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -87,7 +88,7 @@ func validateEndpointsParse(eps []string) error {
 }
 
 // startMulticastEndpoint dials the given multicast group locator and
-// starts a MulticastRuntime against it. The runtime carries both the
+// starts a mcast.Runtime against it. The runtime carries both the
 // JOIN-based discovery and the bidirectional FRAME / FRAGMENT data
 // path, so peers reachable only via this multicast group can exchange
 // PUSH and DECLARE traffic without a unicast peer or zenohd in the
@@ -117,16 +118,15 @@ func (o *Orchestrator) startMulticastEndpoint(endpoint string) error {
 	// else. The runtime is passed alongside the entry, eliminating the
 	// "first JOIN arrives before we've stored the runtime pointer
 	// externally" race that a captured-pointer pattern would have.
-	cfg := session.MulticastConfig{
+	cfg := mcast.Config{
 		Link:        lnk,
 		ZID:         o.cfg.ZID,
 		WhatAmI:     o.cfg.WhatAmI,
 		LeaseMillis: 10000,
 		BatchSize:   uint16(link.MulticastBatchSize),
 		QoS:         o.cfg.MulticastQoS,
-		Dispatch:    o.inner.MulticastDispatcher(),
 		Logger:      o.inner.Logger(),
-		OnPeerJoin: func(mrt *session.MulticastRuntime, _ *session.MulticastPeerEntry) {
+		OnPeerJoin: func(mrt *mcast.Runtime, _ *mcast.PeerEntry) {
 			// Off the JOIN reader goroutine: replay can do many
 			// enqueues, and we don't want to block JOIN processing.
 			o.peerWG.Go(func() {

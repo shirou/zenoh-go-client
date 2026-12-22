@@ -167,7 +167,7 @@ func (s *Session) Close() error {
 // MulticastPeers returns the ZenohIDs of every peer currently visible
 // on a multicast group this session participates in. Multicast peer
 // mode is discovery-only at the moment; this lets callers inspect the
-// peer table without exposing the lower-level MulticastPeerEntry type.
+// peer table without exposing the lower-level mcast.PeerEntry type.
 func (s *Session) MulticastPeers() []Id {
 	var out []Id
 	for _, rt := range s.inner.SnapshotMulticastRuntimes() {

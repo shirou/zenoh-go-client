@@ -3,7 +3,6 @@ package session
 import (
 	"errors"
 	"io"
-	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -152,24 +151,5 @@ func TestStatsAccumulateAcrossReconnect(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatal("runtime did not stop after its link closed")
 		}
-	}
-}
-
-// TestMulticastCountsQueueFullDrops: a network message refused by a full
-// multicast queue counts as dropped; other items do not.
-func TestMulticastCountsQueueFullDrops(t *testing.T) {
-	var stats transport.TrafficStats
-	rt := &MulticastRuntime{
-		outQ:       make(chan transport.OutboundItem), // no reader: always full
-		linkClosed: make(chan struct{}),
-		stats:      &stats,
-		logger:     slog.New(slog.DiscardHandler),
-	}
-	if rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}}}) {
-		t.Fatal("Enqueue on a full queue succeeded")
-	}
-	rt.Enqueue(transport.OutboundItem{RawBatch: []byte{0x01}})
-	if got := stats.Snapshot().TxDropped; got != 1 {
-		t.Errorf("TxDropped = %d, want 1", got)
 	}
 }

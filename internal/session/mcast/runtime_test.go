@@ -1,8 +1,10 @@
-package session
+package mcast
 
 import (
 	"bytes"
 	"fmt"
+	"log/slog"
+	"net"
 	"slices"
 	"sync"
 	"testing"
@@ -16,15 +18,15 @@ import (
 )
 
 // startMulticast runs an isolated peer on group until the test ends. Each
-// tweak adjusts its config first.
-func startMulticast(t *testing.T, group string, zid wire.ZenohID, tweaks ...func(*MulticastConfig)) (*Session, *MulticastRuntime) {
+// tweak adjusts its config first. It returns the peer's counters too.
+func startMulticast(t *testing.T, group string, zid wire.ZenohID, tweaks ...func(*Config)) (*transport.TrafficStats, *Runtime) {
 	t.Helper()
 	loc := locator.Locator{Scheme: locator.SchemeUDP, Address: group}
 	lnk, err := link.DialMulticastUDP(loc, link.MulticastDialOpts{})
 	if err != nil {
 		t.Fatalf("DialMulticastUDP: %v", err)
 	}
-	cfg := MulticastConfig{
+	cfg := Config{
 		Link:             lnk,
 		ZID:              zid,
 		WhatAmI:          wire.WhatAmIPeer,
@@ -37,21 +39,18 @@ func startMulticast(t *testing.T, group string, zid wire.ZenohID, tweaks ...func
 	for _, tweak := range tweaks {
 		tweak(&cfg)
 	}
-	s := New()
-	rt, err := s.StartMulticastPeer(cfg)
+	cfg.Stats = new(transport.TrafficStats)
+	rt, err := Start(cfg)
 	if err != nil {
-		t.Fatalf("StartMulticastPeer: %v", err)
+		t.Fatalf("Start: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = rt.Close()
-		_ = s.Close()
-	})
-	return s, rt
+	t.Cleanup(func() { _ = rt.Close() })
+	return cfg.Stats, rt
 }
 
-// withDispatch hands every inbound network message to dispatch.
-func withDispatch(dispatch MulticastInboundDispatch) func(*MulticastConfig) {
-	return func(cfg *MulticastConfig) { cfg.Dispatch = dispatch }
+// withRecorder records every inbound PUSH in rec.
+func withRecorder(rec *pushRecorder) func(*Config) {
+	return func(cfg *Config) { cfg.DispatchFor = rec.dispatchFor }
 }
 
 // testGroup returns addr with a port from the 200 starting at basePort,
@@ -72,9 +71,15 @@ func eventually(timeout time.Duration, cond func() bool) bool {
 	return true
 }
 
+// waitStats polls stats until cond holds or two seconds pass.
+func waitStats(stats *transport.TrafficStats, cond func(transport.TrafficSnapshot) bool) transport.TrafficSnapshot {
+	eventually(2*time.Second, func() bool { return cond(stats.Snapshot()) })
+	return stats.Snapshot()
+}
+
 // requirePeers waits until each runtime sees want peers. It skips the
 // test otherwise: multicast loopback may be unavailable.
-func requirePeers(t *testing.T, want int, rts ...*MulticastRuntime) {
+func requirePeers(t *testing.T, want int, rts ...*Runtime) {
 	t.Helper()
 	if !eventually(3*time.Second, func() bool {
 		for _, rt := range rts {
@@ -89,7 +94,7 @@ func requirePeers(t *testing.T, want int, rts ...*MulticastRuntime) {
 }
 
 // enqueuePut sends a PUT on rt and returns its encoded length.
-func enqueuePut(t *testing.T, rt *MulticastRuntime, key string, payload []byte) int {
+func enqueuePut(t *testing.T, rt *Runtime, key string, payload []byte) int {
 	t.Helper()
 	encoded, err := codec.EncodeToBytes(&wire.Push{
 		KeyExpr: wire.WireExpr{Suffix: key},
@@ -112,7 +117,7 @@ func enqueuePut(t *testing.T, rt *MulticastRuntime, key string, payload []byte) 
 // two. JOIN is the only message; no FRAME/FRAGMENT yet.
 func TestMulticastPeerDiscovery(t *testing.T) {
 	group := testGroup("224.0.0.230", 19000)
-	var rts []*MulticastRuntime
+	var rts []*Runtime
 	for _, id := range []byte{0xAA, 0xBB, 0xCC} {
 		_, rt := startMulticast(t, group, wire.ZenohID{Bytes: []byte{id}})
 		rts = append(rts, rt)
@@ -124,7 +129,7 @@ func TestMulticastPeerDiscovery(t *testing.T) {
 // disappears from the peer table after lease + a small grace period.
 func TestMulticastPeerLeaseEviction(t *testing.T) {
 	group := testGroup("224.0.0.231", 19200)
-	shortLease := func(cfg *MulticastConfig) {
+	shortLease := func(cfg *Config) {
 		cfg.LeaseMillis = 300
 		cfg.EvictionInterval = 100 * time.Millisecond
 	}
@@ -162,35 +167,34 @@ type recordedPush struct {
 	payload []byte
 }
 
-// pushRecorder records every inbound PUSH its dispatch is given.
+// pushRecorder records every inbound PUSH its dispatchers are given.
 type pushRecorder struct {
 	mu  sync.Mutex
 	got []recordedPush
 }
 
-func (p *pushRecorder) dispatch(src *MulticastPeerEntry, h codec.Header, r *codec.Reader) error {
-	if h.ID != wire.IDNetworkPush {
-		return r.Skip(r.Len())
+func (p *pushRecorder) dispatchFor(peer wire.ZenohID) transport.InboundDispatch {
+	return func(h codec.Header, r *codec.Reader) error {
+		if h.ID != wire.IDNetworkPush {
+			return r.Skip(r.Len())
+		}
+		push, err := wire.DecodePush(r, h)
+		if err != nil {
+			return err
+		}
+		rec := recordedPush{srcZID: peer, keyExpr: push.KeyExpr.Suffix}
+		switch body := push.Body.(type) {
+		case *wire.PutBody:
+			rec.kind = wire.IDDataPut
+			rec.payload = bytes.Clone(body.Payload)
+		case *wire.DelBody:
+			rec.kind = wire.IDDataDel
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.got = append(p.got, rec)
+		return nil
 	}
-	push, err := wire.DecodePush(r, h)
-	if err != nil {
-		return err
-	}
-	rec := recordedPush{
-		srcZID:  wire.ZenohID{Bytes: bytes.Clone(src.ZID.Bytes)},
-		keyExpr: push.KeyExpr.Suffix,
-	}
-	switch body := push.Body.(type) {
-	case *wire.PutBody:
-		rec.kind = wire.IDDataPut
-		rec.payload = bytes.Clone(body.Payload)
-	case *wire.DelBody:
-		rec.kind = wire.IDDataDel
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.got = append(p.got, rec)
-	return nil
 }
 
 func (p *pushRecorder) snapshot() []recordedPush {
@@ -206,8 +210,8 @@ func checkPropagation(t *testing.T, group, key string, payload []byte) (sent, re
 	t.Helper()
 	zidA := wire.ZenohID{Bytes: []byte{0x01, 0xAA}}
 	var rec pushRecorder
-	sA, rtA := startMulticast(t, group, zidA)
-	sB, rtB := startMulticast(t, group, wire.ZenohID{Bytes: []byte{0x02, 0xBB}}, withDispatch(rec.dispatch))
+	statsA, rtA := startMulticast(t, group, zidA)
+	statsB, rtB := startMulticast(t, group, wire.ZenohID{Bytes: []byte{0x02, 0xBB}}, withRecorder(&rec))
 	requirePeers(t, 1, rtA, rtB)
 
 	size := uint64(enqueuePut(t, rtA, key, payload))
@@ -230,13 +234,13 @@ func checkPropagation(t *testing.T, group, key string, payload []byte) (sent, re
 		t.Errorf("payload = %d bytes, differs from the %d sent", len(got.payload), len(payload))
 	}
 
-	sent = waitStats(sA, func(st transport.TrafficSnapshot) bool { return st.Priorities[wire.QoSPriorityData].TxMessages >= 1 })
+	sent = waitStats(statsA, func(st transport.TrafficSnapshot) bool { return st.Priorities[wire.QoSPriorityData].TxMessages >= 1 })
 	if p := sent.Priorities[wire.QoSPriorityData]; p.TxMessages != 1 || p.TxBytes != size {
 		t.Errorf("sender Data priority = %+v, want 1 message of %d bytes", p, size)
 	}
 	// Dispatch hands the message over before the reader counts it, so
 	// the counter may still lag behind the message seen above.
-	recv = waitStats(sB, func(st transport.TrafficSnapshot) bool { return st.Priorities[wire.QoSPriorityData].RxMessages >= 1 })
+	recv = waitStats(statsB, func(st transport.TrafficSnapshot) bool { return st.Priorities[wire.QoSPriorityData].RxMessages >= 1 })
 	if p := recv.Priorities[wire.QoSPriorityData]; p.RxMessages != 1 || p.RxBytes != size {
 		t.Errorf("receiver Data priority = %+v, want 1 message of %d bytes", p, size)
 	}
@@ -272,7 +276,7 @@ func TestMulticastFragmentPropagation(t *testing.T) {
 // that behaviour even though no peer ever JOINs on the group.
 func TestMulticastSelfFilterLoopback(t *testing.T) {
 	var rec pushRecorder
-	_, rt := startMulticast(t, testGroup("224.0.0.236", 20000), wire.ZenohID{Bytes: []byte{0xCA, 0xFE}}, withDispatch(rec.dispatch))
+	_, rt := startMulticast(t, testGroup("224.0.0.236", 20000), wire.ZenohID{Bytes: []byte{0xCA, 0xFE}}, withRecorder(&rec))
 	enqueuePut(t, rt, "demo/loopback", []byte("self"))
 
 	// Wait long enough for the datagram to round-trip through
@@ -283,7 +287,7 @@ func TestMulticastSelfFilterLoopback(t *testing.T) {
 	}
 }
 
-// TestMulticastPeerCloseLeaks asserts every goroutine MulticastRuntime
+// TestMulticastPeerCloseLeaks asserts every goroutine Runtime
 // owns is joined by Close.
 func TestMulticastPeerCloseLeaks(t *testing.T) {
 	_, rt := startMulticast(t, "224.0.0.233:19501", wire.ZenohID{Bytes: []byte{0x77}})
@@ -301,7 +305,7 @@ func TestMulticastPeerCloseLeaks(t *testing.T) {
 func TestEncodeJoinQoSExtension(t *testing.T) {
 	sns := wire.GenerateMulticastInitialSNs(wire.DefaultResolution)
 	for _, qos := range []bool{false, true} {
-		b, err := encodeJoin(MulticastConfig{
+		b, err := encodeJoin(Config{
 			ZID:         wire.ZenohID{Bytes: []byte{1, 2, 3, 4}},
 			WhatAmI:     wire.WhatAmIPeer,
 			LeaseMillis: 10000,
@@ -334,4 +338,58 @@ func TestEncodeJoinQoSExtension(t *testing.T) {
 				j.NextSNRel, j.NextSNBE, sns.Reliable[wire.QoSPriorityData], sns.BestEffort[wire.QoSPriorityData])
 		}
 	}
+}
+
+// TestMulticastCountsQueueFullDrops: a network message refused by a full
+// multicast queue counts as dropped; other items do not.
+func TestMulticastCountsQueueFullDrops(t *testing.T) {
+	var stats transport.TrafficStats
+	rt := &Runtime{
+		outQ:       make(chan transport.OutboundItem), // no reader: always full
+		linkClosed: make(chan struct{}),
+		stats:      &stats,
+		logger:     slog.New(slog.DiscardHandler),
+	}
+	if rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}}}) {
+		t.Fatal("Enqueue on a full queue succeeded")
+	}
+	rt.Enqueue(transport.OutboundItem{RawBatch: []byte{0x01}})
+	if got := stats.Snapshot().TxDropped; got != 1 {
+		t.Errorf("TxDropped = %d, want 1", got)
+	}
+}
+
+// TestPeerDispatcherLifetime: a peer keeps the dispatcher made at its first
+// JOIN while it stays alive, and gets a new one after its lease expired, so
+// state from before the expiry (such as key aliases) is not reused.
+func TestPeerDispatcherLifetime(t *testing.T) {
+	var made []wire.ZenohID
+	peers := NewPeerTable(func(peer wire.ZenohID) transport.InboundDispatch {
+		made = append(made, peer)
+		return func(codec.Header, *codec.Reader) error { return nil }
+	})
+	join := func(src byte) {
+		peers.Insert(&wire.Join{ZID: wire.ZenohID{Bytes: []byte{src}}, Lease: 1},
+			&net.UDPAddr{IP: net.IPv4(127, 0, 0, src), Port: 7447})
+	}
+	expect := func(when string, want ...byte) {
+		t.Helper()
+		var got []byte
+		for _, zid := range made {
+			got = append(got, zid.Bytes...)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s: dispatchers made for peers %v, want %v", when, got, want)
+		}
+	}
+	join(1)
+	join(2)
+	join(1)
+	expect("after a repeated JOIN", 1, 2)
+
+	if len(peers.EvictExpired(time.Now().Add(time.Second))) != 2 {
+		t.Fatal("peers did not expire")
+	}
+	join(1)
+	expect("after expiry", 1, 2, 1)
 }

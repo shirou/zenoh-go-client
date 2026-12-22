@@ -20,10 +20,10 @@ import (
 type RunConfig struct {
 	Link      link.Link
 	Result    *handshake.Result
-	OutQSize  int             // buffered size of the outbound item queue
-	MaxMsgSz  int             // cap for FRAGMENT reassembly
-	KeepAlive int             // peer lease divisor (defaults to 4)
-	Dispatch  InboundDispatch // where incoming network messages go; nil = drop
+	OutQSize  int                       // buffered size of the outbound item queue
+	MaxMsgSz  int                       // cap for FRAGMENT reassembly
+	KeepAlive int                       // peer lease divisor (defaults to 4)
+	Dispatch  transport.InboundDispatch // where incoming network messages go; nil = drop
 }
 
 // Runtime is a per-link bundle: reader, writer, keepalive, watchdog, and

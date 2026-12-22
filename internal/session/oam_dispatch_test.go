@@ -57,7 +57,7 @@ func TestUnicastDispatchOAMKeepsFollowingMessages(t *testing.T) {
 		Reassembler:    transport.NewReassembler(1<<20, 0),
 		Logger:         slog.Default(),
 		LastRecvUnixMs: &atomic.Int64{},
-		Dispatch:       s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{9}}),
+		Dispatch:       s.networkDispatcher(wire.ZenohID{Bytes: []byte{9}}, nil),
 	}
 	if err := processBatch(cfg, oamTestBatch(t, key)); err != nil {
 		t.Fatalf("processBatch: %v", err)

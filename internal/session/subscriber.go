@@ -125,6 +125,14 @@ func (s *Session) forEachSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
 	}
 }
 
+func (s *Session) hasSubscriber(id uint32) bool {
+	reg := s.regSubscribers()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	_, ok := reg.byID[id]
+	return ok
+}
+
 // DispatchLocalPush is the public entry the zenoh-layer Put / Delete
 // path calls so a session's own published samples reach its own
 // matching subscribers without a wire round-trip. As in zenoh-rust, the

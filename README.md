@@ -360,6 +360,11 @@ configured `Endpoints` and accepts incoming connections on
 the session-wide registry; declarations made via the Session fan out
 to every peer, and `PeersZId` / `RoutersZId` enumerate the live set.
 
+A peer can declare and publish while nobody is connected: a `Put` then
+reaches only the session's own subscribers, and peers that connect later
+learn the declarations. When a peer goes away, its liveliness tokens are
+reported as deleted and its subscribers and queryables stop matching.
+
 ```go
 cfg := zenoh.Config{
     Mode:            zenoh.ModePeer,

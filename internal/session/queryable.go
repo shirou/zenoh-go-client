@@ -41,7 +41,7 @@ type QueryReceived struct {
 }
 
 // IsLocal reports whether this session issued the query.
-func (q *QueryReceived) IsLocal() bool { return q.Requester == localResponder }
+func (q *QueryReceived) IsLocal() bool { return q.Requester == "" }
 
 // queryDone records that one delivered copy of the query has been fully
 // handled and reports whether it was the last one. RESPONSE_FINAL must be
@@ -103,6 +103,14 @@ func (s *Session) forEachQueryable(fn func(id uint32, ke keyexpr.KeyExpr, comple
 			fn(id, qbl.keyExpr, qbl.complete)
 		}
 	}
+}
+
+func (s *Session) hasQueryable(id uint32) bool {
+	reg := s.regQueryables()
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	_, ok := reg.byID[id]
+	return ok
 }
 
 // UnregisterQueryable removes a queryable from the registry.

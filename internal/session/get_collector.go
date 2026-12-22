@@ -23,10 +23,6 @@ type InboundReply struct {
 	QoS           wire.QoS
 }
 
-// localResponder is the responder name of this session's own queryables.
-// Every other responder is named by its ZenohID, which is never empty.
-const localResponder = ""
-
 // getCollector tracks an in-flight Get: the channel where replies are
 // pushed and the responders that have not finished yet.
 type getCollector struct {
@@ -38,12 +34,7 @@ type getCollector struct {
 	// nil for a Get that drops them instead.
 	overflow *replyQueue
 
-	// pending holds the responders the query reached that still owe their
-	// final. It is meaningful once armed is set, which happens after the
-	// REQUEST was sent; finished collects the finals that came before.
-	pending  map[string]struct{}
-	finished map[string]struct{}
-	armed    bool
+	responders responderSet
 }
 
 // push hands one reply to the Get. It never blocks; false means the reply
@@ -164,7 +155,7 @@ func (s *Session) RegisterGet(requestID uint32, ke keyexpr.KeyExpr, anyKey bool,
 // completes when everyone reached has finished. On error nothing was
 // reached and the caller must cancel the Get.
 func (s *Session) SendRequest(ctx context.Context, req, aliased *wire.Request, alias *LocalAlias, qos SendQoS, dest Locality) error {
-	var responders []string
+	var responders []*Runtime
 	if dest != LocalitySessionLocal {
 		var aliasedMsg Message
 		if aliased != nil {
@@ -184,63 +175,50 @@ func (s *Session) SendRequest(ctx context.Context, req, aliased *wire.Request, a
 
 // armGet tells the Get which responders its query reached. A Get that
 // nobody is left to answer completes here.
-func (s *Session) armGet(requestID uint32, responders []string) {
+func (s *Session) armGet(requestID uint32, responders []*Runtime) {
 	reg := s.regGets()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
-	c, ok := reg.byReq[requestID]
-	if !ok {
-		return
+	if c, ok := reg.byReq[requestID]; ok && c.responders.arm(responders) {
+		reg.complete(requestID, c)
 	}
-	c.armed = true
-	c.pending = make(map[string]struct{}, len(responders))
-	for _, r := range responders {
-		if _, done := c.finished[r]; !done {
-			c.pending[r] = struct{}{}
-		}
-	}
-	reg.closeIfDone(requestID, c)
 }
 
 // responderDone records that responder sends no more replies for the
 // request, and completes the Get when it was the last one.
-func (s *Session) responderDone(requestID uint32, responder string) {
+func (s *Session) responderDone(requestID uint32, responder *Runtime) {
 	reg := s.regGets()
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
-	if c, ok := reg.byReq[requestID]; ok {
-		reg.responderDone(requestID, c, responder)
+	if c, ok := reg.byReq[requestID]; ok && c.responders.finish(responder) {
+		reg.complete(requestID, c)
 	}
 }
 
-// responderGone is responderDone for every in-flight Get: the link to
-// responder is down, and its replies cannot arrive on another one.
-func (s *Session) responderGone(responder string) {
+// responderGone ends the wait for a link that is down in every in-flight Get,
+// liveliness Get and matching snapshot: the answers cannot arrive on
+// another one.
+func (s *Session) responderGone(responder *Runtime) {
 	reg := s.regGets()
 	reg.mu.Lock()
-	defer reg.mu.Unlock()
 	for id, c := range reg.byReq {
-		reg.responderDone(id, c, responder)
-	}
-}
-
-func (g *gets) responderDone(requestID uint32, c *getCollector, responder string) {
-	if !c.armed {
-		if c.finished == nil {
-			c.finished = make(map[string]struct{})
+		if c.responders.finish(responder) {
+			reg.complete(id, c)
 		}
-		c.finished[responder] = struct{}{}
-		return
 	}
-	delete(c.pending, responder)
-	g.closeIfDone(requestID, c)
+	reg.mu.Unlock()
+	s.livelinessResponderGone(responder)
+	if s.multiRuntime {
+		// A client's snapshot starts over on the next link instead.
+		s.matchingResponderGone(responder)
+	}
 }
 
-func (g *gets) closeIfDone(requestID uint32, c *getCollector) {
-	if len(c.pending) == 0 {
-		delete(g.byReq, requestID)
-		c.close()
-	}
+// complete ends a Get that every responder has answered. The caller holds
+// the write lock.
+func (g *gets) complete(requestID uint32, c *getCollector) {
+	delete(g.byReq, requestID)
+	c.close()
 }
 
 // deliverReply hands one reply to the Get that asked for it. The reply is
@@ -291,4 +269,10 @@ func (s *Session) cancelAllGets() {
 		delete(reg.byReq, id)
 		c.close()
 	}
+}
+
+// CancelQueries ends every in-flight Get and liveliness Get.
+func (s *Session) CancelQueries() {
+	s.cancelAllGets()
+	s.cancelAllLivelinessQueries()
 }

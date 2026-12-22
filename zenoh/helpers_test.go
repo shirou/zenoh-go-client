@@ -75,7 +75,7 @@ func openClientPeer(t *testing.T, endpoint string, clientCfg, peerCfg Config) (c
 	clientCfg.Endpoints = []string{endpoint}
 	client = mustOpen(t, clientCfg)
 	// The peer registers the link just after the client's Open returns,
-	// and refuses declarations before that.
+	// and has nobody to send to before that.
 	waitRuntimes(t, peer, 1)
 	return client, peer
 }

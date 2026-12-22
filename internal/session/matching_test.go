@@ -16,8 +16,8 @@ func declare(s *Session, kind MatchingKind, entityID uint32, ke keyexpr.KeyExpr)
 	s.onMatchingDeclare(kind, fakeSrc, entityID, ke)
 }
 
-func undeclare(s *Session, kind MatchingKind, entityID uint32, ke keyexpr.KeyExpr) {
-	s.onMatchingUndeclare(kind, fakeSrc, entityID, ke)
+func undeclare(s *Session, kind MatchingKind, entityID uint32) {
+	s.onMatchingUndeclare(kind, fakeSrc, entityID)
 }
 
 func mustKE(t *testing.T, s string) keyexpr.KeyExpr {
@@ -66,9 +66,7 @@ func TestMatching_InitialSnapshotAndTransitions(t *testing.T) {
 	}
 
 	// DeclareFinal completes the snapshot → first delivery.
-	if !s.onMatchingSnapshotDone(42) {
-		t.Fatal("SnapshotDone on known id returned false")
-	}
+	s.armMatching(42, nil)
 	got := coll.snapshot()
 	if len(got) != 1 || !got[0].Matching {
 		t.Fatalf("after snapshot: got %+v, want [{true}]", got)
@@ -81,9 +79,9 @@ func TestMatching_InitialSnapshotAndTransitions(t *testing.T) {
 	}
 
 	// Undeclare three — count hits 0, triggers Matching=false.
-	undeclare(s, MatchingSubscribers, 1, mustKE(t, "demo/a"))
-	undeclare(s, MatchingSubscribers, 2, mustKE(t, "demo/b"))
-	undeclare(s, MatchingSubscribers, 3, mustKE(t, "demo/c"))
+	undeclare(s, MatchingSubscribers, 1)
+	undeclare(s, MatchingSubscribers, 2)
+	undeclare(s, MatchingSubscribers, 3)
 	got = coll.snapshot()
 	if len(got) != 2 || got[1].Matching {
 		t.Fatalf("after drain: got %+v, want [{true},{false}]", got)
@@ -103,7 +101,7 @@ func TestMatching_NonIntersectingIgnored(t *testing.T) {
 
 	coll := &collectListener{}
 	s.AttachMatchingListener(1, coll.deliver, nil)
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 	if got := coll.snapshot(); len(got) != 1 || got[0].Matching {
 		t.Fatalf("initial after snapshot: %+v", got)
 	}
@@ -120,7 +118,7 @@ func TestMatching_KindFiltered(t *testing.T) {
 
 	coll := &collectListener{}
 	s.AttachMatchingListener(1, coll.deliver, nil)
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 
 	// Same key, wrong kind — must not count.
 	declare(s, MatchingQueryables, 1, mustKE(t, "demo/x"))
@@ -135,7 +133,7 @@ func TestMatching_AttachAfterSnapshotDelivers(t *testing.T) {
 	s.RegisterMatching(1, mustKE(t, "demo/**"), MatchingSubscribers)
 
 	declare(s, MatchingSubscribers, 1, mustKE(t, "demo/a"))
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 
 	coll := &collectListener{}
 	s.AttachMatchingListener(1, coll.deliver, nil)
@@ -154,7 +152,7 @@ func TestMatching_MultipleListenersAllNotified(t *testing.T) {
 	s.AttachMatchingListener(1, a.deliver, nil)
 	s.AttachMatchingListener(1, b.deliver, nil)
 
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 	declare(s, MatchingSubscribers, 1, mustKE(t, "demo/a"))
 
 	if got := a.snapshot(); len(got) != 2 || got[0].Matching || !got[1].Matching {
@@ -170,7 +168,7 @@ func TestMatching_DetachStopsDelivery(t *testing.T) {
 	s.RegisterMatching(1, mustKE(t, "demo/**"), MatchingSubscribers)
 	coll := &collectListener{}
 	listenerID, _ := s.AttachMatchingListener(1, coll.deliver, nil)
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 
 	s.DetachMatchingListener(1, listenerID)
 	declare(s, MatchingSubscribers, 1, mustKE(t, "demo/a"))
@@ -188,15 +186,16 @@ func TestMatching_ResetClearsState(t *testing.T) {
 	s.AttachMatchingListener(1, coll.deliver, nil)
 
 	declare(s, MatchingSubscribers, 1, mustKE(t, "demo/a"))
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 	if got := coll.snapshot(); len(got) != 1 || !got[0].Matching {
 		t.Fatalf("pre-reset: %+v", got)
 	}
 
-	s.ResetMatching()
+	router := new(Runtime)
+	s.ResetMatching(router)
 	// After reset the entry is in snapshot=false, count=0 state.
 	// A new snapshot-done with count=0 should deliver {false}.
-	s.onMatchingSnapshotDone(1)
+	s.matchingResponderDone(1, router)
 	got := coll.snapshot()
 	if len(got) != 2 || got[1].Matching {
 		t.Fatalf("post-reset: %+v (want [{true},{false}])", got)
@@ -235,7 +234,7 @@ func TestMatching_DuplicateDeclareIsNoop(t *testing.T) {
 	s.RegisterMatching(1, mustKE(t, "demo/**"), MatchingSubscribers)
 	coll := &collectListener{}
 	s.AttachMatchingListener(1, coll.deliver, nil)
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 
 	src := wire.ZenohID{Bytes: []byte{0xAA}}
 	for range 5 {
@@ -250,7 +249,7 @@ func TestMatching_DuplicateDeclareIsNoop(t *testing.T) {
 	}
 
 	// One U_SUBSCRIBER from the same peer drops the count to zero.
-	s.onMatchingUndeclare(MatchingSubscribers, src, 42, mustKE(t, "demo/a"))
+	s.onMatchingUndeclare(MatchingSubscribers, src, 42)
 	got = coll.snapshot()
 	if len(got) != 3 || got[2].Matching {
 		t.Fatalf("after undeclare: %+v", got)
@@ -265,7 +264,7 @@ func TestMatching_PerPeerEntityIDNamespace(t *testing.T) {
 	s.RegisterMatching(1, mustKE(t, "demo/**"), MatchingSubscribers)
 	coll := &collectListener{}
 	s.AttachMatchingListener(1, coll.deliver, nil)
-	s.onMatchingSnapshotDone(1)
+	s.armMatching(1, nil)
 
 	a := wire.ZenohID{Bytes: []byte{0xAA}}
 	b := wire.ZenohID{Bytes: []byte{0xBB}}
@@ -279,13 +278,13 @@ func TestMatching_PerPeerEntityIDNamespace(t *testing.T) {
 	}
 
 	// Undeclare from peer A only — peer B still matches, no transition.
-	s.onMatchingUndeclare(MatchingSubscribers, a, 1, mustKE(t, "demo/a"))
+	s.onMatchingUndeclare(MatchingSubscribers, a, 1)
 	if got := coll.snapshot(); len(got) != 2 {
 		t.Fatalf("partial undeclare leaked a transition: %+v", got)
 	}
 
 	// Undeclare from peer B drops to zero.
-	s.onMatchingUndeclare(MatchingSubscribers, b, 1, mustKE(t, "demo/b"))
+	s.onMatchingUndeclare(MatchingSubscribers, b, 1)
 	got := coll.snapshot()
 	if len(got) != 3 || got[2].Matching {
 		t.Fatalf("after both undeclare: %+v", got)

@@ -108,7 +108,7 @@ func TestRepliesGoToTheRequesterWithTheQuerysQoS(t *testing.T) {
 	}, false, LocalityAny)
 
 	want := wire.QoS{Priority: wire.QoSPriorityRealTime, DontDrop: true}
-	feed(t, s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{1}}), &wire.Request{
+	feed(t, s.networkDispatcher(wire.ZenohID{Bytes: []byte{1}}, nil), &wire.Request{
 		RequestID: 7, KeyExpr: wire.WireExpr{Suffix: "a/b"},
 		Extensions: []codec.Extension{want.Ext()}, Body: &wire.QueryBody{},
 	})
@@ -160,7 +160,7 @@ func TestGetCompletesWhenEveryResponderIsDone(t *testing.T) {
 		return ch
 	}
 	final := func(s *Session, zid byte, id uint32) {
-		feed(t, s.NetworkDispatcherForPeer(wire.ZenohID{Bytes: []byte{zid}}), &wire.ResponseFinal{RequestID: id})
+		feed(t, s.NetworkDispatcherForPeer(s.RuntimeFor([]byte{zid})), &wire.ResponseFinal{RequestID: id})
 	}
 
 	t.Run("finals of every peer and of this session", func(t *testing.T) {
@@ -190,15 +190,41 @@ func TestGetCompletesWhenEveryResponderIsDone(t *testing.T) {
 	})
 	t.Run("a final that overtakes the bookkeeping", func(t *testing.T) {
 		s := New()
-		addPeer(s, 1, 4)
+		rt, _ := addPeer(s, 1, 4)
 		ch := s.RegisterGet(1, mustKE(t, "a"), false, 1)
 		final(s, 1, 1)
 		if isClosed(ch) {
 			t.Fatal("the Get ended before its request was sent")
 		}
-		s.armGet(1, []string{"\x01"})
+		s.armGet(1, []*Runtime{rt})
 		if !isClosed(ch) {
 			t.Error("the early final was lost")
+		}
+	})
+	t.Run("a peer that comes back on another link", func(t *testing.T) {
+		s := New(WithMultiRuntime())
+		old, _ := addPeer(s, 1, 4)
+		onOld := request(s, 1, LocalityRemote)
+		early := s.RegisterGet(2, mustKE(t, "a"), false, 1)
+		addPeer(s, 1, 4)
+		onNew := request(s, 3, LocalityRemote)
+		s.UnregisterRuntime([]byte{1}, old)
+		s.armGet(2, []*Runtime{s.RuntimeFor([]byte{1})})
+		if !isClosed(onOld) {
+			t.Error("the Get waits for the old link")
+		}
+		if isClosed(early) || isClosed(onNew) {
+			t.Error("the end of the old link ended a Get on the new one")
+		}
+	})
+	t.Run("a link that closed before the Get", func(t *testing.T) {
+		s := New(WithMultiRuntime())
+		closed := make(chan struct{})
+		close(closed)
+		ch := s.RegisterGet(1, mustKE(t, "a"), false, 1)
+		s.armGet(1, []*Runtime{{LinkClosed: closed}})
+		if !isClosed(ch) {
+			t.Error("the Get waits for a closed link")
 		}
 	})
 	t.Run("a request dropped on every link", func(t *testing.T) {
@@ -272,4 +298,25 @@ func TestDispatchHonoursLocalityAndTarget(t *testing.T) {
 	check("the subscriber replay", "any", "remote")
 	s.forEachQueryable(func(id uint32, _ keyexpr.KeyExpr, _ bool) { got = append(got, []string{"any", "local", "remote"}[id]) })
 	check("the queryable replay", "any", "remote")
+}
+
+// Peers may leave at any time, so losing the only link is an error for a
+// client but not for a peer.
+func TestBroadcastOnLostLink(t *testing.T) {
+	for _, tc := range []struct {
+		opts []Option
+		want error
+	}{
+		{nil, ErrConnectionLost},
+		{[]Option{WithMultiRuntime()}, nil},
+	} {
+		s := New(tc.opts...)
+		rt, _ := addPeer(s, 1, 0)
+		closed := make(chan struct{})
+		close(closed)
+		rt.LinkClosed = closed
+		if err := s.Broadcast(t.Context(), testPush, nil, nil, dataQoS(true, false)); !errors.Is(err, tc.want) {
+			t.Errorf("Broadcast = %v, want %v", err, tc.want)
+		}
+	}
 }

@@ -111,11 +111,15 @@ func (s *Session) SendControlTo(target EntityReplayTarget, msg Message) error {
 // some link needs it.
 //
 // Returns:
-//   - ErrNoTransport when there is no transport at all (no unicast
-//     Runtime AND no multicast Runtime configured).
+//   - ErrNoTransport when a client has no link.
 //   - ErrConnectionLost when transports existed but every one of them
 //     refused the send (link drops + every multicast OutQ full).
 //   - ctx.Err() when the caller's context fired first.
+//
+// A peer may have nobody to send to, and peers may leave at any time, so
+// in peer mode neither having no link nor losing one is an error. Peers
+// that connect later get the declarations by replay. A message that only a
+// full multicast OutQ kept from being sent is still an ErrConnectionLost.
 //
 // A message that congestion may drop (see SendQoS) and that a link had no
 // room for is counted in the traffic statistics. That is not an error.
@@ -128,12 +132,15 @@ func (s *Session) Broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 	return err
 }
 
-// broadcast is Broadcast that also returns the ZenohIDs of the unicast
-// peers whose link accepted the message.
-func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias *LocalAlias, qos SendQoS) (reached []string, err error) {
+// broadcast is Broadcast that also returns the unicast links that
+// accepted the message.
+func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias *LocalAlias, qos SendQoS) (reached []*Runtime, err error) {
 	unicastRuntimes := s.SnapshotRuntimes()
 	multicastRuntimes := s.SnapshotMulticastRuntimes()
 	if len(unicastRuntimes) == 0 && len(multicastRuntimes) == 0 {
+		if s.multiRuntime {
+			return nil, nil
+		}
 		return nil, ErrNoTransport
 	}
 	var encoded, aliasedEncoded []byte
@@ -157,12 +164,15 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 	var firstErr error
 	unicastDelivered := 0
 	for _, rt := range unicastRuntimes {
-		unicastPeers[string(rt.PeerZIDBytes())] = struct{}{}
 		enc, err := encode(alias != nil && rt.HasAlias(alias))
 		if err != nil {
 			return nil, err
 		}
 		sent, err := s.deliverEncoded(ctx, rt, enc, qos)
+		if s.multiRuntime && errors.Is(err, ErrConnectionLost) {
+			continue // multicast may still reach the peer
+		}
+		unicastPeers[string(rt.PeerZIDBytes())] = struct{}{}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -171,7 +181,7 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 		}
 		unicastDelivered++
 		if sent {
-			reached = append(reached, string(rt.PeerZIDBytes()))
+			reached = append(reached, rt)
 		}
 	}
 
@@ -182,7 +192,7 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 	// peer we don't reach over unicast, the emission goes out and the
 	// unicast-reachable peers get a duplicate (acknowledged
 	// limitation; receiver-side dedup is a follow-up).
-	multicastDelivered := 0
+	multicastDelivered, multicastRefused := 0, 0
 	var item transport.OutboundItem
 	for _, mrt := range multicastRuntimes {
 		if multicastFullyOverlapsUnicast(mrt, unicastPeers) {
@@ -197,6 +207,8 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 		}
 		if mrt.Enqueue(item) {
 			multicastDelivered++
+		} else {
+			multicastRefused++
 		}
 	}
 
@@ -221,6 +233,9 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 	// a unicast send that itself failed, so nothing reached the wire.
 	if firstErr != nil {
 		return nil, firstErr
+	}
+	if s.multiRuntime && multicastRefused == 0 {
+		return nil, nil // the peers left meanwhile
 	}
 	return nil, ErrConnectionLost
 }

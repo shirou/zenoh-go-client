@@ -127,6 +127,10 @@ func (o *Orchestrator) startMulticastEndpoint(endpoint string) error {
 		QoS:         o.cfg.MulticastQoS,
 		Logger:      o.inner.Logger(),
 		OnPeerGone: func(mrt *mcast.Runtime, e *mcast.PeerEntry) {
+			// Under the lock, as when a link closes: a unicast link that
+			// comes up now brings declarations that must not be forgotten.
+			o.peerInstallMu.Lock()
+			defer o.peerInstallMu.Unlock()
 			o.inner.MulticastPeerDown(mrt, e)
 		},
 		OnPeerJoin: func(mrt *mcast.Runtime, e *mcast.PeerEntry) {
@@ -373,7 +377,20 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 	o.peerInstallMu.Lock()
 	defer o.peerInstallMu.Unlock()
 
-	if existing := o.inner.RuntimeFor(peerZID); existing != nil {
+	existing := o.inner.RuntimeFor(peerZID)
+	if existing != nil {
+		select {
+		case <-existing.LinkClosed:
+			// The peer left and came back before the watcher below
+			// noticed. It may have restarted, so what it declared before
+			// must be forgotten first.
+			<-existing.Done()
+			o.uninstallRuntime(existing)
+			existing = nil
+		default:
+		}
+	}
+	if existing != nil {
 		newCanonical := isCanonicalLink(myZID, peerZID, isInitiator)
 		if !newCanonical {
 			// Existing wins. Close our link without ever spinning up a
@@ -385,13 +402,14 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 			return existing, nil
 		}
 		// New connection wins — drop the old one before installing.
+		// It is the same peer, so its declarations stay valid.
 		existing.Shutdown()
 	}
 
 	rt, err := o.inner.Run(session.RunConfig{
 		Link:     lnk,
 		Result:   result,
-		Dispatch: o.inner.NetworkDispatcherForPeer(result.PeerZID),
+		Dispatch: o.inner.NetworkDispatcherForPeer,
 	})
 	if err != nil {
 		_ = lnk.Close()
@@ -409,6 +427,10 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 	// re-dial, but the unregister itself is owned here.
 	o.peerWG.Go(func() {
 		<-rt.Done()
+		// Under the lock, so that a returning peer's declarations are not
+		// taken for repeats of the ones that are being forgotten.
+		o.peerInstallMu.Lock()
+		defer o.peerInstallMu.Unlock()
 		o.uninstallRuntime(rt)
 	})
 	return rt, nil

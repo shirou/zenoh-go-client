@@ -198,11 +198,6 @@ func mapSendErr(err error) error {
 	return err
 }
 
-// enqueueControl emits a control-plane message to every transport.
-func (s *Session) enqueueControl(msg session.Message) error {
-	return mapSendErr(s.inner.SendControl(msg))
-}
-
 // resolveEncoding produces a *wire.Encoding from opts, or nil when no
 // encoding is set.
 func resolveEncoding(opts *PutOptions) *wire.Encoding {

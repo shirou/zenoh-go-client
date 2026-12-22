@@ -712,7 +712,8 @@ make interop-multicast-down
 ```
 
 `make interop-stress`, `interop-fault-test` and `interop-chain-test` run the
-load, fault-injection and two-router suites.
+load, fault-injection and two-router suites, and `make interop-peer-test` the
+tests between a Go and a Python peer without a router.
 
 ## License
 

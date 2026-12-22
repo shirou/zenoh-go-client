@@ -1,7 +1,4 @@
-# Default interop compose. Router-chain / fault-injection / restart
-# variants ship in sibling files (docker-compose.chain.yml,
-# docker-compose.fault.yml, docker-compose.restart.yml) when they become
-# needed.
+# Default interop compose. The other topologies are in the sibling files.
 services:
   zenohd:
     # ZENOHD_VERSION selects the router under test (e.g. 1.9.0).

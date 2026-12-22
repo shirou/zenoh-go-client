@@ -2,6 +2,7 @@ package transport
 
 import (
 	"bytes"
+	"slices"
 	"sync"
 	"testing"
 
@@ -60,6 +61,36 @@ func TestBatcherGroupsMessagesPerLane(t *testing.T) {
 	}
 	if sn != 100 {
 		t.Errorf("seq_num = %d, want initial 100", sn)
+	}
+}
+
+// TestBatcherFlushesHighPriorityFirst: messages that wait together leave in
+// priority order, whatever order they were enqueued in.
+func TestBatcherFlushesHighPriorityFirst(t *testing.T) {
+	b, out := newCapturingBatcher(t, 256, true)
+	for p := 7; p >= 0; p-- {
+		if err := b.Enqueue(&OutboundMessage{Encoded: []byte{0xFF}, Priority: wire.QoSPriority(p), Reliable: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.FlushAll(); err != nil {
+		t.Fatal(err)
+	}
+	var got []uint8
+	for _, batch := range *out {
+		r := codec.NewReader(batch)
+		h, err := r.DecodeHeader()
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := wire.DecodeFrame(r, h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, LanePriorityFromExts(f.Extensions))
+	}
+	if want := []uint8{0, 1, 2, 3, 4, 5, 6, 7}; !slices.Equal(got, want) {
+		t.Errorf("lanes left in order %v, want %v", got, want)
 	}
 }
 

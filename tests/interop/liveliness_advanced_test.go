@@ -14,7 +14,8 @@ import (
 // TestLivelinessHistoryReplay declares a Python token BEFORE the Go
 // subscriber exists, then declares the subscriber with History=true.
 // The router must replay the alive token as a Put Sample even though
-// the subscriber missed the original declare.
+// the subscriber missed the original declare. A subscriber without History
+// must not get that Put.
 func TestLivelinessHistoryReplay(t *testing.T) {
 	zenohtest.RequireZenohd(t)
 
@@ -40,6 +41,19 @@ func TestLivelinessHistoryReplay(t *testing.T) {
 	}
 	defer sub.Drop()
 
+	// On a session of its own, so that only its own interest can bring the
+	// token here.
+	futureSession := openGoSession(t)
+	defer futureSession.Close()
+	future := make(chan zenoh.Sample, 4)
+	futureSub, err := futureSession.Liveliness().DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
+		Call: func(s zenoh.Sample) { future <- s },
+	}, nil)
+	if err != nil {
+		t.Fatalf("DeclareSubscriber without history: %v", err)
+	}
+	defer futureSub.Drop()
+
 	select {
 	case s := <-ch:
 		if s.Kind() != zenoh.SampleKindPut {
@@ -50,6 +64,11 @@ func TestLivelinessHistoryReplay(t *testing.T) {
 		}
 	case <-time.After(ioTimeout):
 		t.Fatal("no history Put event within ioTimeout; History=true did not replay pre-existing token")
+	}
+	select {
+	case s := <-future:
+		t.Errorf("without History: got %v for the pre-existing token", s.Kind())
+	case <-time.After(zenohtest.SubPropagationDelay):
 	}
 
 	// Tell Python to drop the token → the live subscriber must still

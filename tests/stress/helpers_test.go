@@ -1,6 +1,6 @@
 //go:build interop && stress
 
-// Package stress holds opt-in scale / throughput / startup-ordering tests.
+// Package stress holds opt-in scale and throughput tests.
 // Build with `-tags "interop stress"` (see Makefile `interop-stress` target).
 // Tests skip rather than fail when zenohd is not reachable on the host.
 package stress

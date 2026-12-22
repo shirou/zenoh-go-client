@@ -67,7 +67,15 @@ interop-down:
 	docker compose -f tests/docker-compose.yml down
 
 interop-test: interop-up
-	go test -race -tags "interop zenoh_unstable" -count=1 -v ./tests/interop/...
+	go test -race -tags interop -count=1 -v ./tests/interop/...
+
+# Peer mode without a router: the Python container dials the Go peer on the
+# host, for which the override adds a route. The python service depends on
+# zenohd, so that runs too.
+interop-peer-test: interop-certs
+	mkdir -p tests/interop/sock
+	docker compose -f tests/docker-compose.yml -f tests/docker-compose.peer.yml up -d --build --wait
+	ZENOH_PEER_INTEROP=1 go test -race -tags interop -count=1 -timeout 2m -run 'Peer' -v ./tests/interop/...
 
 # Multicast-enabled zenohd (host networking, Linux only) for Scout
 # tests and peer-multicast pub/sub interop. The compose file also

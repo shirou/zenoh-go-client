@@ -356,9 +356,9 @@ func (a *AdvancedSubscriber) onHeartbeat(hb zenoh.Sample) {
 	if !ok || !key.numbered {
 		return
 	}
-	last, ok := decodeHeartbeat(hb.Payload())
-	if !ok {
-		slog.Default().Debug("zenohext: ignoring malformed heartbeat", "key", hb.KeyExpr().String())
+	last, err := ZDeserialize[uint32](hb.Payload())
+	if err != nil {
+		slog.Default().Debug("zenohext: ignoring malformed heartbeat", "key", hb.KeyExpr().String(), "err", err)
 		return
 	}
 	a.mu.Lock()

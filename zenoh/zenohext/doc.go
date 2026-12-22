@@ -1,5 +1,16 @@
-// Package zenohext adds publishers and subscribers that recover lost
-// samples and past ones, on top of package zenoh.
+// Package zenohext adds two things on top of package zenoh: publishers and
+// subscribers that recover lost samples and past ones, and the
+// serialization format that zenoh applications in all languages share.
+//
+// # Serialization
+//
+// ZSerialize and ZDeserialize convert Go values to and from a payload, for
+// example a map[string]float64 that a Python subscriber reads with
+// z_deserialize(dict[str, Float64], payload). The format does not describe
+// itself: both sides must know the type. ZSerializer writes several values
+// one after the other, which other languages read as a tuple.
+//
+// # Advanced publishers and subscribers
 //
 // An AdvancedPublisher can keep its last samples in a cache, number its
 // samples, and announce itself. An AdvancedSubscriber uses that to fetch
@@ -15,5 +26,5 @@
 //		PublisherDetection:  true,
 //	})
 //
-// zenoh marks this API as unstable: it may change in a future release.
+// zenoh marks this part as unstable: it may change in a future release.
 package zenohext

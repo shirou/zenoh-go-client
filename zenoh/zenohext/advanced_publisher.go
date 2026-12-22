@@ -190,8 +190,10 @@ func (p *AdvancedPublisher) sendHeartbeats(mode HeartbeatMode) {
 		if !sent || mode.kind == heartbeatSporadic && !first && last == announced {
 			continue
 		}
+		var payload ZSerializer
+		payload.SerializeUint32(last)
 		// While the link is down this fails; the next period tries again.
-		if err := p.heartbeat.Put(encodeHeartbeat(last), nil); err == nil {
+		if err := p.heartbeat.Put(payload.Finish(), nil); err == nil {
 			announced, first = last, false
 		}
 	}

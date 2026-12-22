@@ -1,7 +1,6 @@
 package zenohext
 
 import (
-	"encoding/binary"
 	"fmt"
 	"strconv"
 	"strings"
@@ -86,19 +85,4 @@ func parameter(params, name string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// A heartbeat's payload is the number of the publisher's last sample, as
-// zenoh-ext serializes a u32: four bytes, little-endian.
-
-func encodeHeartbeat(sn uint32) zenoh.ZBytes {
-	return zenoh.NewZBytes(binary.LittleEndian.AppendUint32(nil, sn))
-}
-
-func decodeHeartbeat(payload zenoh.ZBytes) (sn uint32, ok bool) {
-	b := payload.Bytes()
-	if len(b) != 4 {
-		return 0, false
-	}
-	return binary.LittleEndian.Uint32(b), true
 }

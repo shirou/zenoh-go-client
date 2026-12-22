@@ -276,6 +276,18 @@ Runnable variants live under [`examples/`](examples/):
   restricted=keyExpr]` so the router tracks matching queryables; successive
   `Querier.Get` / `Querier.GetWithContext` inherit the querier's defaults
 
+### Serialization
+
+`zenohext.ZSerialize` and `ZDeserialize` use the serialization format shared
+by the zenoh bindings, such as `z_serialize` in Python. They take numbers of
+a fixed size, bools, strings, slices, arrays, maps, and types that implement
+`ZSerializeable` / `ZDeserializeable`:
+
+```go
+payload, err := zenohext.ZSerialize(map[string]float64{"temp": 21.5})
+values, err := zenohext.ZDeserialize[map[string]float64](payload)
+```
+
 ### Advanced publisher and subscriber
 
 Package [`zenoh/zenohext`](zenoh/zenohext/) ports the advanced publisher and

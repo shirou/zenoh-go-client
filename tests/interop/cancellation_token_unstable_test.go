@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -14,7 +15,7 @@ import (
 // closes. The token path is the only way to cancel a Get that didn't
 // accept a context.
 func TestCancellationTokenClosesGetInterop(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	session := openGoSession(t)
 	defer session.Close()

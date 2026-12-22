@@ -7,13 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
 // TestGoEncodingCatalogPySub: every predefined encoding ID surfaces on the
 // Python sample as the matching string prefix.
 func TestGoEncodingCatalogPySub(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	catalog := zenoh.AllPredefinedEncodings()
 
@@ -35,7 +36,7 @@ func TestGoEncodingCatalogPySub(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	// Payload encodes the ID so samples can be correlated back to their
 	// emission regardless of arrival order.
@@ -75,7 +76,7 @@ func TestGoEncodingCatalogPySub(t *testing.T) {
 // custom id and shows it as unknown(65535); a release that knows it
 // shows the string unchanged.
 func TestGoEncodingSchemaAndCustom(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	type tc struct {
 		label   string
@@ -118,7 +119,7 @@ func TestGoEncodingSchemaAndCustom(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	for _, c := range cases {
 		err := pub.Put(zenoh.NewZBytesFromString(c.label), &zenoh.PutOptions{

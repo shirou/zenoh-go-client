@@ -3,17 +3,15 @@
 package interop
 
 import (
-	"context"
 	"crypto/x509"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/testutil"
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -35,11 +33,7 @@ var tlsCertDir = func() string {
 // the certificates it was started with are present.
 func requireZenohdTLS(t *testing.T) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", "127.0.0.1:7448", 2*time.Second)
-	if err != nil {
-		t.Skipf("zenohd TLS port not reachable at 127.0.0.1:7448 (run `make interop-up` first): %v", err)
-	}
-	_ = conn.Close()
+	zenohtest.RequireReachable(t, "tcp", "127.0.0.1:7448", "zenohd TLS port", "interop-up")
 	if _, err := os.Stat(filepath.Join(tlsCertDir, testutil.TLSCAFile)); err != nil {
 		t.Skipf("TLS test certificates missing (run `make interop-certs`): %v", err)
 	}
@@ -66,33 +60,10 @@ func TestGoTLSPublisherPySub(t *testing.T) {
 	defer sub.close(t)
 	sub.waitFor(t, readyMarker, readyTimeout)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cfg := zenoh.NewConfig().WithEndpoint(tlsHostEndpoint)
-	cfg.TLS = mtlsConfig()
-	session, err := zenoh.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("zenoh.Open over TLS: %v", err)
-	}
+	session := zenohtest.MustOpen(t, tlsHostEndpoint, func(c *zenoh.Config) { c.TLS = mtlsConfig() })
 	defer session.Close()
-
-	if info := session.LinkInfo(); info == nil || info.RemoteLocator != tlsHostEndpoint {
-		t.Errorf("LinkInfo = %+v, want remote locator %s", info, tlsHostEndpoint)
-	}
-
-	time.Sleep(subPropagationDelay)
-	ke, err := zenoh.NewKeyExpr(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := session.Put(ke, zenoh.NewZBytesFromString("over-tls"), nil); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	rec, payload := decodeRecord(t, sub.readLine(t, ioTimeout))
-	if rec.Key != key || string(payload) != "over-tls" {
-		t.Errorf("python got key=%q payload=%q", rec.Key, payload)
-	}
-	sub.waitFor(t, doneMarker, ioTimeout)
+	requireRemoteLocator(t, session, tlsHostEndpoint)
+	putAndExpectPython(t, session, sub, key, "over-tls")
 }
 
 // TestGoTLSRejectedByZenohd: zenohd demands a client certificate, so a
@@ -140,11 +111,9 @@ func TestGoTLSRejectedByZenohd(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
 			cfg := zenoh.NewConfig().WithEndpoint(tlsHostEndpoint)
 			cfg.TLS = tc.tls
-			s, err := zenoh.Open(ctx, cfg)
+			s, err := zenohtest.Open(cfg)
 			if err == nil {
 				_ = s.Close()
 				t.Fatal("zenoh.Open succeeded")

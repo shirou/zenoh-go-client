@@ -3,13 +3,12 @@
 package interop
 
 import (
-	"context"
 	"fmt"
-	"net"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -51,25 +50,21 @@ func TestGoPeerPySubscribe(t *testing.T) {
 		ListenEndpoints: []string{"tcp/" + peerInteropBindAddr},
 		Scouting:        zenoh.ScoutingConfig{MulticastMode: zenoh.MulticastOff},
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	session, err := zenoh.Open(ctx, cfg)
+	session, err := zenohtest.Open(cfg)
 	if err != nil {
 		t.Fatalf("zenoh.Open(peer): %v", err)
 	}
 	defer session.Close()
 
-	if err := waitForTCP(peerInteropLocalDialAddr, 2*time.Second); err != nil {
-		t.Fatalf("listener not ready: %v", err)
-	}
+	zenohtest.AwaitReachable(t, peerInteropLocalDialAddr, 2*time.Second)
 
 	sub := startPython(t, "python_peer_sub.py", "--key", key, "--count", fmt.Sprint(count))
 	defer sub.close(t)
 	sub.waitFor(t, readyMarker, readyTimeout)
 
-	if err := waitForCount(session.PeersZId, 1, 3*time.Second); err != nil {
-		t.Fatalf("Python peer never appeared: %v", err)
-	}
+	zenohtest.Await(t, "the Python peer to connect", 3*time.Second, func() bool {
+		return len(session.PeersZId()) >= 1
+	})
 
 	ke, err := zenoh.NewKeyExpr(key)
 	if err != nil {
@@ -80,7 +75,7 @@ func TestGoPeerPySubscribe(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	for i := 0; i < count; i++ {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("g2p-%d", i)), nil); err != nil {
@@ -100,28 +95,4 @@ func TestGoPeerPySubscribe(t *testing.T) {
 		}
 	}
 	sub.waitFor(t, doneMarker, ioTimeout)
-}
-
-func waitForTCP(addr string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		c, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
-		if err == nil {
-			_ = c.Close()
-			return nil
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	return fmt.Errorf("tcp %s not reachable within %s", addr, timeout)
-}
-
-func waitForCount[T any](f func() []T, want int, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if len(f()) >= want {
-			return nil
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	return fmt.Errorf("count never reached %d", want)
 }

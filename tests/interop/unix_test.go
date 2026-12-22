@@ -3,12 +3,9 @@
 package interop
 
 import (
-	"context"
-	"net"
 	"testing"
-	"time"
 
-	"github.com/shirou/zenoh-go-client/zenoh"
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 )
 
 // unixSocketPath is the socket zenohd in docker-compose.yml listens on,
@@ -22,11 +19,7 @@ const unixSocketPath = "sock/zenohd.sock"
 // test only runs where docker shares the host kernel.
 func requireZenohdUnix(t *testing.T) {
 	t.Helper()
-	conn, err := net.DialTimeout("unix", unixSocketPath, 2*time.Second)
-	if err != nil {
-		t.Skipf("zenohd Unix socket not reachable at %s (run `make interop-up` first): %v", unixSocketPath, err)
-	}
-	_ = conn.Close()
+	zenohtest.RequireReachable(t, "unix", unixSocketPath, "zenohd Unix socket", "interop-up")
 }
 
 // TestGoUnixPublisherPySub: Go publishes through zenohd's Unix socket
@@ -39,30 +32,9 @@ func TestGoUnixPublisherPySub(t *testing.T) {
 	defer sub.close(t)
 	sub.waitFor(t, readyMarker, readyTimeout)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	endpoint := "unixsock-stream/" + unixSocketPath
-	session, err := zenoh.Open(ctx, zenoh.NewConfig().WithEndpoint(endpoint))
-	if err != nil {
-		t.Fatalf("zenoh.Open over Unix socket: %v", err)
-	}
+	session := zenohtest.MustOpen(t, endpoint)
 	defer session.Close()
-
-	if info := session.LinkInfo(); info == nil || info.RemoteLocator != endpoint {
-		t.Errorf("LinkInfo = %+v, want remote locator %s", info, endpoint)
-	}
-
-	time.Sleep(subPropagationDelay)
-	ke, err := zenoh.NewKeyExpr(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := session.Put(ke, zenoh.NewZBytesFromString("over-unix"), nil); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	rec, payload := decodeRecord(t, sub.readLine(t, ioTimeout))
-	if rec.Key != key || string(payload) != "over-unix" {
-		t.Errorf("python got key=%q payload=%q", rec.Key, payload)
-	}
-	sub.waitFor(t, doneMarker, ioTimeout)
+	requireRemoteLocator(t, session, endpoint)
+	putAndExpectPython(t, session, sub, key, "over-unix")
 }

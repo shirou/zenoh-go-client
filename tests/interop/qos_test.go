@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -21,7 +22,7 @@ import (
 // library's control plane — see the existing TestGoPriorityMetadata for the
 // same carve-out.
 func TestGoLaneMetadata(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	priorities := []zenoh.Priority{
 		zenoh.PriorityRealTime,
@@ -66,7 +67,7 @@ func TestGoLaneMetadata(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	payloadFor := func(c combo) string {
 		return fmt.Sprintf("p=%d,c=%d", int(c.priority), int(c.cc))
@@ -131,7 +132,7 @@ func TestGoLaneMetadata(t *testing.T) {
 // would need revisiting, but within the Go client's own send path the
 // behaviour is deterministic given enough coalescing.
 func TestGoPriorityOrderingTendency(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		key = "interop/priority_order"
@@ -179,7 +180,7 @@ func TestGoPriorityOrderingTendency(t *testing.T) {
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	// Interleaved bursts — alternating high/low so both lanes stay filled
 	// while the writer drains. The payload tags which lane the sample came

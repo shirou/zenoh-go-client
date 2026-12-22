@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -19,7 +20,7 @@ import (
 // emitted, and Python resolves sample.priority to the same Data default,
 // which round-trips correctly.
 func TestGoPriorityMetadata(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	priorities := []zenoh.Priority{
 		zenoh.PriorityRealTime,
@@ -49,7 +50,7 @@ func TestGoPriorityMetadata(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	for _, p := range priorities {
 		err := pub.Put(zenoh.NewZBytesFromString(p.String()), &zenoh.PutOptions{
@@ -90,7 +91,7 @@ func TestGoPriorityMetadata(t *testing.T) {
 // round-trip to the Python subscriber. Actual drop / batch-bypass behaviour
 // is covered by the QoS lane tests once fault injection is wired up.
 func TestGoCongestionExpressMetadata(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	type emission struct {
 		label    string
@@ -123,7 +124,7 @@ func TestGoCongestionExpressMetadata(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	for _, e := range emissions {
 		err := pub.Put(zenoh.NewZBytesFromString(e.label), &zenoh.PutOptions{

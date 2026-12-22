@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
 // TestGoPublisherDeletePySub: Publisher.Delete on Go emits a sample that
 // Python sees as SampleKind.DELETE.
 func TestGoPublisherDeletePySub(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		key   = "interop/delete"
@@ -39,7 +40,7 @@ func TestGoPublisherDeletePySub(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	if err := pub.Put(zenoh.NewZBytesFromString("first"), nil); err != nil {
 		t.Fatalf("Put: %v", err)
@@ -72,7 +73,7 @@ func TestGoPublisherDeletePySub(t *testing.T) {
 //   - wildcard "interop/wildcard_ds/**"      matches everything under the prefix
 //   - wildcard "interop/wildcard_ss/*/x"     matches only single-segment then "x"
 func TestGoWildcardSubscribe(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	type variant struct {
 		name     string
@@ -111,7 +112,7 @@ func TestGoWildcardSubscribe(t *testing.T) {
 			session := openGoSession(t)
 			defer session.Close()
 
-			time.Sleep(subPropagationDelay)
+			time.Sleep(zenohtest.SubPropagationDelay)
 
 			for _, k := range v.puts {
 				ke, err := zenoh.NewKeyExpr(k)
@@ -162,7 +163,7 @@ func TestGoWildcardSubscribe(t *testing.T) {
 // TestGoPayloadVariants: UTF-8 / binary / JSON / empty payload round-trip;
 // an empty Put is distinguishable from a Delete.
 func TestGoPayloadVariants(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	type emission struct {
 		name     string
@@ -199,7 +200,7 @@ func TestGoPayloadVariants(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	for _, e := range emissions {
 		if e.doDelete {

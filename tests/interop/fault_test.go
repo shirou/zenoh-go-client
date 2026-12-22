@@ -3,14 +3,12 @@
 package interop
 
 import (
-	"context"
 	"fmt"
-	"net"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/testutil"
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -59,44 +57,33 @@ func setupFaultProxy(t *testing.T) *testutil.Toxiproxy {
 	// Allow a brief moment for the listener socket to bind before the
 	// Go dial lands. toxiproxy's own API returns before the listen is
 	// accepting on some platforms.
-	waitUntilReachable(t, "127.0.0.1:17447", 2*time.Second)
+	zenohtest.AwaitReachable(t, "127.0.0.1:17447", 2*time.Second)
 	return tp
 }
 
-// waitUntilReachable polls a TCP endpoint until it accepts a dial or the
-// timeout fires. Used after SetEnabled(true) / CreateProxy to avoid a
-// spurious connection-refused on the first session dial.
-func waitUntilReachable(t *testing.T, addr string, timeout time.Duration) {
+// addToxicPair adds the same toxic to both directions of the proxy, as
+// <name>_down and <name>_up.
+func addToxicPair(t *testing.T, tp *testutil.Toxiproxy, name, toxicType string, attributes map[string]any) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", addr, 250*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return
+	for suffix, stream := range map[string]string{"down": "downstream", "up": "upstream"} {
+		if err := tp.AddToxic(faultProxyName, testutil.Toxic{
+			Name:       name + "_" + suffix,
+			Type:       toxicType,
+			Stream:     stream,
+			Toxicity:   1.0,
+			Attributes: attributes,
+		}); err != nil {
+			t.Fatalf("add %s %s toxic: %v", stream, toxicType, err)
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("endpoint %s not reachable within %v", addr, timeout)
 }
 
 // openFaultSession opens a session against the toxiproxy listener with
 // the fastReconnect tweak so tests observing a link drop don't have to
 // wait for the default 1 s / 4 s backoff.
-func openFaultSession(t *testing.T, extra ...func(*zenoh.Config)) *zenoh.Session {
+func openFaultSession(t *testing.T) *zenoh.Session {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cfg := zenoh.NewConfig().WithEndpoint(faultEndpoint)
-	fastReconnect(&cfg)
-	for _, f := range extra {
-		f(&cfg)
-	}
-	s, err := zenoh.Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("zenoh.Open(%s): %v", faultEndpoint, err)
-	}
-	return s
+	return zenohtest.MustOpen(t, faultEndpoint, fastReconnect)
 }
 
 // TestFaultLatencyDelivery asserts that an added round-trip latency does
@@ -117,24 +104,7 @@ func TestFaultLatencyDelivery(t *testing.T) {
 			tp := setupFaultProxy(t)
 			// Apply latency on both streams so SUBSCRIBER declarations as
 			// well as PUSH samples see the delay.
-			if err := tp.AddToxic(faultProxyName, testutil.Toxic{
-				Name:       "latency_down",
-				Type:       "latency",
-				Stream:     "downstream",
-				Toxicity:   1.0,
-				Attributes: map[string]any{"latency": tc.latencyMs},
-			}); err != nil {
-				t.Fatalf("add downstream latency: %v", err)
-			}
-			if err := tp.AddToxic(faultProxyName, testutil.Toxic{
-				Name:       "latency_up",
-				Type:       "latency",
-				Stream:     "upstream",
-				Toxicity:   1.0,
-				Attributes: map[string]any{"latency": tc.latencyMs},
-			}); err != nil {
-				t.Fatalf("add upstream latency: %v", err)
-			}
+			addToxicPair(t, tp, "latency", "latency", map[string]any{"latency": tc.latencyMs})
 
 			// Two independent sessions through the same proxy so both
 			// publisher and subscriber share the impairment.
@@ -146,24 +116,15 @@ func TestFaultLatencyDelivery(t *testing.T) {
 			key := fmt.Sprintf("interop/fault/latency/%s", tc.label)
 			ke, _ := zenoh.NewKeyExpr(key)
 
-			var (
-				mu      sync.Mutex
-				samples []string
-			)
-			sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
-				Call: func(s zenoh.Sample) {
-					mu.Lock()
-					samples = append(samples, string(s.Payload().Bytes()))
-					mu.Unlock()
-				},
-			})
+			var samples zenohtest.SampleLog
+			sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{Call: samples.Add})
 			if err != nil {
 				t.Fatalf("DeclareSubscriber: %v", err)
 			}
 			defer sub.Drop()
 
 			// Wait at least one RTT + router propagation before PUSH.
-			time.Sleep(subPropagationDelay + time.Duration(tc.latencyMs*3)*time.Millisecond)
+			time.Sleep(zenohtest.SubPropagationDelay + time.Duration(tc.latencyMs*3)*time.Millisecond)
 
 			pub, err := pubSess.DeclarePublisher(ke, nil)
 			if err != nil {
@@ -177,23 +138,7 @@ func TestFaultLatencyDelivery(t *testing.T) {
 				}
 			}
 
-			deadline := time.Now().Add(tc.recvWindow)
-			for time.Now().Before(deadline) {
-				mu.Lock()
-				n := len(samples)
-				mu.Unlock()
-				if n >= tc.count {
-					break
-				}
-				time.Sleep(50 * time.Millisecond)
-			}
-			mu.Lock()
-			got := append([]string(nil), samples...)
-			mu.Unlock()
-			if len(got) < tc.count {
-				t.Errorf("received %d/%d samples within %v under %s latency (samples=%v)",
-					len(got), tc.count, tc.recvWindow, tc.label, got)
-			}
+			samples.WaitCount(t, tc.count, tc.recvWindow)
 		})
 	}
 }
@@ -207,24 +152,7 @@ func TestFaultBandwidthLimit(t *testing.T) {
 	// 128 KB/s is close enough to 1 Mbps that a 256 KB payload completes
 	// under the 15 s ioTimeout even when router / encoding overhead is
 	// added on top.
-	if err := tp.AddToxic(faultProxyName, testutil.Toxic{
-		Name:       "bw_up",
-		Type:       "bandwidth",
-		Stream:     "upstream",
-		Toxicity:   1.0,
-		Attributes: map[string]any{"rate": 128},
-	}); err != nil {
-		t.Fatalf("add upstream bandwidth: %v", err)
-	}
-	if err := tp.AddToxic(faultProxyName, testutil.Toxic{
-		Name:       "bw_down",
-		Type:       "bandwidth",
-		Stream:     "downstream",
-		Toxicity:   1.0,
-		Attributes: map[string]any{"rate": 128},
-	}); err != nil {
-		t.Fatalf("add downstream bandwidth: %v", err)
-	}
+	addToxicPair(t, tp, "bw", "bandwidth", map[string]any{"rate": 128})
 
 	pubSess := openFaultSession(t)
 	defer pubSess.Close()
@@ -252,7 +180,7 @@ func TestFaultBandwidthLimit(t *testing.T) {
 	}
 	defer sub.Drop()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	pub, err := pubSess.DeclarePublisher(ke, nil)
 	if err != nil {
@@ -302,24 +230,7 @@ func TestFaultHalfOpenSocketTriggersReconnect(t *testing.T) {
 	}
 
 	// Gag the connection: data stops flowing, socket stays half-open.
-	if err := tp.AddToxic(faultProxyName, testutil.Toxic{
-		Name:       "halfopen_down",
-		Type:       "timeout",
-		Stream:     "downstream",
-		Toxicity:   1.0,
-		Attributes: map[string]any{"timeout": 0},
-	}); err != nil {
-		t.Fatalf("add halfopen downstream: %v", err)
-	}
-	if err := tp.AddToxic(faultProxyName, testutil.Toxic{
-		Name:       "halfopen_up",
-		Type:       "timeout",
-		Stream:     "upstream",
-		Toxicity:   1.0,
-		Attributes: map[string]any{"timeout": 0},
-	}); err != nil {
-		t.Fatalf("add halfopen upstream: %v", err)
-	}
+	addToxicPair(t, tp, "halfopen", "timeout", map[string]any{"timeout": 0})
 
 	// The session's negotiated lease is 10 s; the watchdog fires at
 	// (lease + a check tick). Leave a generous margin before clearing
@@ -362,7 +273,7 @@ func TestFaultShortDisconnectRecovers(t *testing.T) {
 	if err := tp.SetEnabled(faultProxyName, true); err != nil {
 		t.Fatalf("re-enable proxy: %v", err)
 	}
-	waitUntilReachable(t, "127.0.0.1:17447", 2*time.Second)
+	zenohtest.AwaitReachable(t, "127.0.0.1:17447", 2*time.Second)
 
 	waitForSessionReady(t, session, 10*time.Second)
 	if err := session.Put(ke, zenoh.NewZBytesFromString("after"), nil); err != nil {
@@ -397,7 +308,7 @@ func TestFaultLongDisconnectRecovers(t *testing.T) {
 	if err := tp.SetEnabled(faultProxyName, true); err != nil {
 		t.Fatalf("re-enable proxy: %v", err)
 	}
-	waitUntilReachable(t, "127.0.0.1:17447", 2*time.Second)
+	zenohtest.AwaitReachable(t, "127.0.0.1:17447", 2*time.Second)
 
 	waitForSessionReady(t, session, 10*time.Second)
 	if err := session.Put(ke, zenoh.NewZBytesFromString("after"), nil); err != nil {

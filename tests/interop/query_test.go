@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
 
@@ -27,7 +28,7 @@ import (
 // zenohd wire path: REQUEST carries the Consolidation extension, the
 // router forwards replies, and the client delivers the end-to-end result.
 func TestGetConsolidationMode(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/consol/k"
 
@@ -65,7 +66,7 @@ func TestGetConsolidationMode(t *testing.T) {
 	defer qbl.Drop()
 
 	// Let the router propagate D_QUERYABLE.
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	cases := []struct {
 		name string
@@ -99,7 +100,7 @@ func TestGetConsolidationMode(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Get: %v", err)
 			}
-			got := collectGetPayloads(t, ch, ioTimeout)
+			got := zenohtest.CollectPayloads(t, ch, ioTimeout)
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("payloads = %v, want %v", got, tc.want)
 			}
@@ -113,7 +114,7 @@ func TestGetConsolidationMode(t *testing.T) {
 // would defeat QueryTarget=All. Consolidation is forced to None so the
 // reply set isn't trimmed client-side.
 func TestGetQueryTarget(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/target/k"
 
@@ -148,7 +149,7 @@ func TestGetQueryTarget(t *testing.T) {
 	getSession := openGoSession(t)
 	defer getSession.Close()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	cases := []struct {
 		name      string
@@ -171,7 +172,7 @@ func TestGetQueryTarget(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Get: %v", err)
 			}
-			got := collectGetPayloads(t, ch, ioTimeout)
+			got := zenohtest.CollectPayloads(t, ch, ioTimeout)
 			if len(got) != tc.wantCount {
 				t.Errorf("count = %d, want %d (got %v)", len(got), tc.wantCount, got)
 				return
@@ -196,7 +197,7 @@ func TestGetQueryTarget(t *testing.T) {
 // client enforces the cap locally. Budget=3 additionally confirms the
 // cap is inclusive.
 func TestGetBudget(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/budget/k"
 	const queryableCount = 3
@@ -224,7 +225,7 @@ func TestGetBudget(t *testing.T) {
 	getSession := openGoSession(t)
 	defer getSession.Close()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	for _, budget := range []uint32{1, 2, 3} {
 		t.Run(fmt.Sprintf("Budget=%d", budget), func(t *testing.T) {
@@ -238,7 +239,7 @@ func TestGetBudget(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Get: %v", err)
 			}
-			got := collectGetPayloads(t, ch, ioTimeout)
+			got := zenohtest.CollectPayloads(t, ch, ioTimeout)
 			wantCount := int(budget)
 			if wantCount > queryableCount {
 				wantCount = queryableCount
@@ -260,7 +261,7 @@ func TestGetBudget(t *testing.T) {
 // wire-side Timeout extension itself is observed in
 // TestSessionGetEmitsRequestExtensions against the mock router.
 func TestGetTimeout(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/timeout/k"
 	const timeout = 250 * time.Millisecond
@@ -292,7 +293,7 @@ func TestGetTimeout(t *testing.T) {
 	getSession := openGoSession(t)
 	defer getSession.Close()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	start := time.Now()
 	ch, err := getSession.Get(ke, &zenoh.GetOptions{
@@ -304,7 +305,7 @@ func TestGetTimeout(t *testing.T) {
 		t.Fatalf("Get: %v", err)
 	}
 
-	got := collectGetPayloads(t, ch, ioTimeout)
+	got := zenohtest.CollectPayloads(t, ch, ioTimeout)
 	elapsed := time.Since(start)
 
 	if !slices.Equal(got, []string{"first"}) {
@@ -322,7 +323,7 @@ func TestGetTimeout(t *testing.T) {
 // caller's parameters reach the Queryable's Query.Parameters() verbatim
 // for empty / simple / complex / unicode strings.
 func TestGetParameters(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const key = "interop/params/k"
 	cases := []string{
@@ -354,7 +355,7 @@ func TestGetParameters(t *testing.T) {
 	getSession := openGoSession(t)
 	defer getSession.Close()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	for _, params := range cases {
 		t.Run(fmt.Sprintf("params=%q", params), func(t *testing.T) {
@@ -366,7 +367,7 @@ func TestGetParameters(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Get: %v", err)
 			}
-			_ = collectGetPayloads(t, ch, ioTimeout)
+			_ = zenohtest.CollectPayloads(t, ch, ioTimeout)
 			select {
 			case got := <-received:
 				if got != params {
@@ -384,7 +385,7 @@ func TestGetParameters(t *testing.T) {
 // Consolidation=None preserves arrival order across all three response
 // sub-message kinds (PUT / DEL / ERR).
 func TestReplyKindDistinction(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		key        = "interop/replykind/k"
@@ -419,7 +420,7 @@ func TestReplyKindDistinction(t *testing.T) {
 	getSession := openGoSession(t)
 	defer getSession.Close()
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	ch, err := getSession.Get(ke, &zenoh.GetOptions{
 		Consolidation:    zenoh.ConsolidationNone,
@@ -485,7 +486,7 @@ func TestReplyKindDistinction(t *testing.T) {
 // observation of the INTEREST is covered by TestDeclareQuerierEmitsInterest
 // in the package's mock-router unit suite.
 func TestDeclareQuerier(t *testing.T) {
-	requireZenohd(t)
+	zenohtest.RequireZenohd(t)
 
 	const (
 		key            = "interop/querier/k"
@@ -525,14 +526,14 @@ func TestDeclareQuerier(t *testing.T) {
 		t.Fatalf("DeclareQuerier: %v", err)
 	}
 
-	time.Sleep(subPropagationDelay)
+	time.Sleep(zenohtest.SubPropagationDelay)
 
 	t.Run("Defaults", func(t *testing.T) {
 		ch, err := qr.Get(nil)
 		if err != nil {
 			t.Fatalf("Querier.Get: %v", err)
 		}
-		got := collectGetPayloads(t, ch, ioTimeout)
+		got := zenohtest.CollectPayloads(t, ch, ioTimeout)
 		if len(got) != queryableCount {
 			t.Errorf("count = %d (%v), want %d", len(got), got, queryableCount)
 		}
@@ -543,7 +544,7 @@ func TestDeclareQuerier(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Querier.Get: %v", err)
 		}
-		got := collectGetPayloads(t, ch, ioTimeout)
+		got := zenohtest.CollectPayloads(t, ch, ioTimeout)
 		if len(got) != 2 {
 			t.Errorf("count = %d (%v), want 2", len(got), got)
 		}
@@ -562,7 +563,7 @@ func TestDeclareQuerier(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Querier.Get: %v", err)
 		}
-		got := collectGetPayloads(t, ch, ioTimeout)
+		got := zenohtest.CollectPayloads(t, ch, ioTimeout)
 		if len(got) != 1 {
 			t.Errorf("count = %d (%v), want 1", len(got), got)
 		}

@@ -12,8 +12,9 @@ import (
 // The properties in this file check KeyExpr against the definition in
 // doc.go: a key expression denotes the set of keys it matches, where `*`
 // matches exactly one non-empty chunk and `**` matches zero or more
-// chunks. The reference model below follows that definition and nothing
-// else, so it shares no code with intersect.go or include.go.
+// chunks, and neither matches a chunk that starts with `@`. The reference
+// model below follows that definition and nothing else, so it shares no
+// code with intersect.go or include.go.
 //
 // The model counts the empty key (zero chunks) as a key. Includes, like
 // the zenoh-rust includer it ports, lets `**` match zero chunks even when
@@ -40,10 +41,13 @@ func refMatches(pattern, key []string) bool {
 			if refMatches(pattern[1:], key[i:]) {
 				return true
 			}
+			if i < len(key) && key[i][0] == '@' {
+				break
+			}
 		}
 		return false
 	case singleWild:
-		return len(key) > 0 && refMatches(pattern[1:], key[1:])
+		return len(key) > 0 && key[0][0] != '@' && refMatches(pattern[1:], key[1:])
 	default:
 		return len(key) > 0 && key[0] == pattern[0] && refMatches(pattern[1:], key[1:])
 	}
@@ -369,6 +373,62 @@ func TestAutocanonizeOracleCatchesMutant(t *testing.T) {
 	want := "changes whether key"
 	if len(rec.errs) == 0 || !strings.Contains(rec.errs[0], want) {
 		t.Fatalf("expected a failure mentioning %q, got %q", want, rec.errs)
+	}
+}
+
+// TestVerbatimMatchesReference compares Intersects and Includes with the
+// model on every pair of short expressions with a verbatim chunk, which the
+// generators above leave out.
+func TestVerbatimMatchesReference(t *testing.T) {
+	sequences := func(alphabet []string, maxLen int) [][]string {
+		all := [][]string{nil}
+		for last := all; maxLen > 0; maxLen-- {
+			var next [][]string
+			for _, s := range last {
+				for _, c := range alphabet {
+					next = append(next, append(slices.Clone(s), c))
+				}
+			}
+			all, last = append(all, next...), next
+		}
+		return all
+	}
+	// Two expressions of up to 4 chunks that both contain `**` have up to 6
+	// others, which bounds the length of a shortest common key. A key that
+	// only one of them matches need not be longer either.
+	keys := sequences([]string{"a", "b", "@a"}, 6)
+	type expr struct {
+		ke      KeyExpr
+		matches []bool // by index in keys
+	}
+	var exprs []expr
+	for _, s := range sequences([]string{"a", "@a", "*", "**"}, 4) {
+		ke, err := New(strings.Join(s, delimiter))
+		if err != nil {
+			continue // not canonical
+		}
+		e := expr{ke: ke}
+		for _, k := range keys {
+			e.matches = append(e.matches, refMatches(s, k))
+		}
+		exprs = append(exprs, e)
+	}
+	for _, a := range exprs {
+		for _, b := range exprs {
+			intersects, includes := false, true
+			for i := range keys {
+				intersects = intersects || a.matches[i] && b.matches[i]
+				includes = includes && (a.matches[i] || !b.matches[i])
+			}
+			if got := a.ke.Intersects(b.ke); got != intersects {
+				t.Errorf("Intersects(%q, %q) = %v, want %v", a.ke, b.ke, got, intersects)
+			}
+			// Includes may miss an inclusion when b contains `**`.
+			mayMiss := strings.Contains(b.ke.String(), doubleWild)
+			if got := a.ke.Includes(b.ke); got != includes && (got || !mayMiss) {
+				t.Errorf("Includes(%q, %q) = %v, want %v", a.ke, b.ke, got, includes)
+			}
+		}
 	}
 }
 

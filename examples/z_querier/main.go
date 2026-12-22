@@ -31,7 +31,7 @@ func main() {
 	endpoint := flag.String("endpoint", "tcp/127.0.0.1:7447", "router endpoint")
 	key := flag.String("key", "demo/example/**", "key expression")
 	parameters := flag.String("parameters", "", "optional query parameters")
-	payload := flag.String("payload", "", "optional payload to include in each query")
+	payload := flag.String("payload", "", "text to send after the query number in the payload")
 	targetStr := flag.String("target", "BEST_MATCHING", "query target (BEST_MATCHING | ALL | ALL_COMPLETE)")
 	timeout := flag.Duration("timeout", 10*time.Second, "per-query timeout")
 	flag.Parse()
@@ -80,7 +80,11 @@ func main() {
 		}
 		msg := fmt.Sprintf("[%4d] %s", i, *payload)
 		fmt.Printf("Querying %s with payload %q...\n", *key, msg)
-		replies, err := querier.Get(&zenoh.QuerierGetOptions{Parameters: *parameters})
+		replies, err := querier.Get(&zenoh.QuerierGetOptions{
+			Parameters: *parameters,
+			Payload:    zenoh.NewZBytesFromString(msg),
+			HasPayload: true,
+		})
 		if err != nil {
 			log.Printf("get: %v", err)
 			continue

@@ -215,16 +215,16 @@ func TestScaleCrossPublish(t *testing.T) {
 }
 
 // TestScaleSparseSubscription verifies that the router filters
-// non-matching pushes before they reach the Go session. A narrow
-// subscriber on a single key must never see samples published on
-// unrelated keys, even under a sustained noise load.
+// non-matching pushes before they reach the Go session, even under a
+// sustained noise load. The session drops such pushes itself, so the
+// subscriber could not tell; the session's receive counters can.
 //
 // Ordering matters: we send the target batch first so the assertion
 // signal is captured on a healthy link. The noise burst follows; noise
 // Puts tolerate ErrConnectionLost because zenohd 1.0.0's routing-thread
 // panic on certain teardown patterns can drop the link mid-burst. The
-// filter-correctness check (noiseHits==0) still holds even if the
-// router survives only long enough to process part of the noise.
+// filter-correctness check still holds even if the router survives only
+// long enough to process part of the noise.
 func TestScaleSparseSubscription(t *testing.T) {
 	zenohtest.RequireZenohd(t)
 
@@ -248,13 +248,11 @@ func TestScaleSparseSubscription(t *testing.T) {
 		t.Fatalf("NewKeyExpr target: %v", err)
 	}
 
-	var targetHits, noiseHits atomic.Int64
+	var targetHits atomic.Int64
 	sub, err := subSession.DeclareSubscriber(targetKE, zenoh.Closure[zenoh.Sample]{
 		Call: func(s zenoh.Sample) {
 			if s.KeyExpr().String() == targetKey {
 				targetHits.Add(1)
-			} else {
-				noiseHits.Add(1)
 			}
 		},
 	})
@@ -271,20 +269,21 @@ func TestScaleSparseSubscription(t *testing.T) {
 	}
 	payload := zenoh.NewZBytesFromString("x")
 
+	received := func() uint64 { return subSession.Stats().Priorities[zenoh.PriorityData].RxMessages }
+	before := received()
 	for m := range nTargetPuts {
 		if err := pubSession.Put(targetKE, payload, block); err != nil {
 			t.Fatalf("target Put[%d] on healthy link: %v", m, err)
 		}
 	}
 
-	deadline := time.Now().Add(targetWindow)
-	for time.Now().Before(deadline) {
-		if targetHits.Load() >= nTargetPuts {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+	// The counter must see the target samples, or it could not tell whether
+	// noise arrived either.
+	zenohtest.Await(t, "the target samples", targetWindow, func() bool {
+		return targetHits.Load() >= nTargetPuts && received()-before >= nTargetPuts
+	})
 
+	before = received()
 	var noiseSent atomic.Int64
 	var wg sync.WaitGroup
 	wg.Add(nNoisePubs)
@@ -305,19 +304,18 @@ func TestScaleSparseSubscription(t *testing.T) {
 	wg.Wait()
 
 	// Let any in-flight noise sample finish its routing round-trip before
-	// we freeze noiseHits.
+	// we read the counter.
 	time.Sleep(noiseSettle)
 
-	tHits := targetHits.Load()
-	nHits := noiseHits.Load()
+	leaked := received() - before
 	sent := noiseSent.Load()
-	t.Logf("sparse: target hits=%d (expected %d), noise leaks=%d (noise accepted=%d of %d)",
-		tHits, nTargetPuts, nHits, sent, nNoisePubs*nNoisePerPub)
-	if nHits != 0 {
-		t.Errorf("router delivered %d non-matching samples to narrow subscriber", nHits)
+	t.Logf("sparse: noise leaks=%d (noise accepted=%d of %d)",
+		leaked, sent, nNoisePubs*nNoisePerPub)
+	if sent == 0 {
+		t.Error("no noise was sent, so the filter was not exercised")
 	}
-	if tHits < nTargetPuts {
-		t.Errorf("received %d/%d target samples", tHits, nTargetPuts)
+	if leaked != 0 {
+		t.Errorf("router delivered %d non-matching messages to the session", leaked)
 	}
 }
 

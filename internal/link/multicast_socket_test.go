@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/shirou/zenoh-go-client/internal/testutil"
 )
 
 // TestOpenUnicastOnly verifies a MulticastPlan with no multicast group but a
@@ -33,6 +35,7 @@ func TestOpenUnicastOnly(t *testing.T) {
 // multicast group on 127.0.0.1 with EnableSend + EnableListen + loopback
 // on (the default) so the listen socket sees what the send socket emits.
 func TestOpenSendListenLoopback(t *testing.T) {
+	testutil.RequireMulticastLoopback(t)
 	// Port 0 confuses some OSes for multicast, so pick a port that is
 	// unlikely to be in use.
 	port := 17460 + int(time.Now().UnixNano()%200)
@@ -72,7 +75,7 @@ func TestOpenSendListenLoopback(t *testing.T) {
 	select {
 	case b := <-got:
 		if b == nil {
-			t.Skip("multicast loopback not delivered (Linux container without IGMP membership?)")
+			t.Fatal("reading the datagram from the listen socket failed or timed out")
 		}
 		if !bytes.Equal(b, payload) {
 			t.Errorf("got %q, want %q", b, payload)

@@ -83,6 +83,7 @@ func (t *PeerTable) Insert(j *wire.Join, src *net.UDPAddr) (*PeerEntry, bool) {
 	now := time.Now().UnixMilli()
 	if entry, ok := t.byZID[key]; ok {
 		entry.LastSeenUnixMs.Store(now)
+		t.forgetSrcAddr(entry)
 		entry.SrcAddr = src
 		t.bySrcAddr[src.String()] = entry
 		return entry, false
@@ -111,6 +112,14 @@ func (t *PeerTable) Insert(j *wire.Join, src *net.UDPAddr) (*PeerEntry, bool) {
 	t.byZID[key] = entry
 	t.bySrcAddr[src.String()] = entry
 	return entry, true
+}
+
+// forgetSrcAddr unmaps the source address of e, unless another peer has
+// taken it over. Must be called with t.mu held.
+func (t *PeerTable) forgetSrcAddr(e *PeerEntry) {
+	if addr := e.SrcAddr.String(); t.bySrcAddr[addr] == e {
+		delete(t.bySrcAddr, addr)
+	}
 }
 
 // LookupByZID returns the entry for the given ZenohID or nil.
@@ -150,7 +159,7 @@ func (t *PeerTable) EvictExpired(now time.Time) []*PeerEntry {
 	for k, e := range t.byZID {
 		if e.LastSeenUnixMs.Load()+int64(e.LeaseMs) < cut {
 			delete(t.byZID, k)
-			delete(t.bySrcAddr, e.SrcAddr.String())
+			t.forgetSrcAddr(e)
 			e.Evicted.Store(true)
 			dropped = append(dropped, e)
 		}

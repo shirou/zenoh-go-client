@@ -3,7 +3,9 @@ name: Nightly
 # Runs the opt-in interop suites that are too heavy for every-commit CI:
 # stress (large payload, scale, throughput), fault (toxiproxy), and chain
 # (two-router topology). Each of these jobs brings up its own docker compose
-# so a crash in one suite does not poison the others.
+# so a crash in one suite does not poison the others. Every suite runs against
+# the oldest supported zenohd (the default of the compose files) and a recent
+# release.
 #
 # govulncheck runs here because new vulnerabilities are published without
 # any change to this repository.
@@ -21,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26"
@@ -33,12 +35,18 @@ jobs:
 
   interop-stress:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        zenohd: ["1.0.0", "1.10.2"]
+    env:
+      ZENOHD_VERSION: ${{ matrix.zenohd }}
     # Two sequential `go test` steps capped at 10m each = 20m of test
     # budget; the rest is `make interop-up` (build + image pull) and
     # general CI overhead.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26"
@@ -56,9 +64,15 @@ jobs:
 
   interop-fault:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        zenohd: ["1.0.0", "1.10.2"]
+    env:
+      ZENOHD_VERSION: ${{ matrix.zenohd }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26"
@@ -70,9 +84,15 @@ jobs:
 
   interop-chain:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        zenohd: ["1.0.0", "1.10.2"]
+    env:
+      ZENOHD_VERSION: ${{ matrix.zenohd }}
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26"

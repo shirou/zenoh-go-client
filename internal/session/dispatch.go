@@ -6,10 +6,11 @@ import (
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/keyexpr"
+	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// NetworkDispatcherForPeer is the InboundDispatch a Session uses when
+// NetworkDispatcherForPeer is the transport.InboundDispatch a Session uses when
 // wired into the reader loop. The peerZID identifies the remote face
 // the link is bound to (zenohd's ZID in client mode, the remote peer's
 // ZID in unicast peer mode); it's threaded into the matching dedup
@@ -18,7 +19,7 @@ import (
 //
 // Each call starts an empty table for the aliases the peer declares, so
 // a dispatcher belongs to exactly one link.
-func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) InboundDispatch {
+func (s *Session) NetworkDispatcherForPeer(peerZID wire.ZenohID) transport.InboundDispatch {
 	aliases := newRemoteAliases()
 	return func(h codec.Header, r *codec.Reader) error {
 		switch h.ID {

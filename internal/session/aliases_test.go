@@ -1,15 +1,15 @@
 package session
 
 import (
-	"net"
 	"testing"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-func feed(t *testing.T, d InboundDispatch, msg codec.Encoder) {
+func feed(t *testing.T, d transport.InboundDispatch, msg codec.Encoder) {
 	t.Helper()
 	_, r, h := encodeToBuffer(t, msg)
 	if err := d(h, r); err != nil {
@@ -63,35 +63,22 @@ func TestRemoteAliasesArePerLink(t *testing.T) {
 	expectKeys(t, got, "from/a", "from/b")
 }
 
-// Multicast peers also pick ids independently, and a peer whose lease
-// expired comes back with an empty table.
+// Multicast peers also pick ids independently, and a peer that comes back
+// after its lease expired gets a new dispatcher, with an empty table.
 func TestMulticastAliasesArePerPeer(t *testing.T) {
 	s := New()
 	got := subscribeAll(t, s)
-	d := s.MulticastDispatcher()
-	peers := NewMulticastPeerTable()
-	join := func(src byte) *MulticastPeerEntry {
-		e, _ := peers.Insert(&wire.Join{ZID: wire.ZenohID{Bytes: []byte{src}}, Lease: 1},
-			&net.UDPAddr{IP: net.IPv4(127, 0, 0, src), Port: 7447})
-		return e
-	}
-	send := func(src *MulticastPeerEntry, msg codec.Encoder) {
-		_, r, h := encodeToBuffer(t, msg)
-		if err := d(src, h, r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	a, b := join(1), join(2)
-	send(a, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 1, Suffix: "from/a"}})
-	send(b, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 1, Suffix: "from/b"}})
-	send(a, putTo(wire.WireExpr{Scope: 1, Mapping: true}))
-	send(b, putTo(wire.WireExpr{Scope: 1, Mapping: true}))
+	zidA := wire.ZenohID{Bytes: []byte{1}}
+	a := s.multicastDispatcherForPeer(zidA)
+	b := s.multicastDispatcherForPeer(wire.ZenohID{Bytes: []byte{2}})
+	feed(t, a, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 1, Suffix: "from/a"}})
+	feed(t, b, &wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 1, Suffix: "from/b"}})
+	sender := wire.WireExpr{Scope: 1, Mapping: true}
+	feed(t, a, putTo(sender))
+	feed(t, b, putTo(sender))
 	expectKeys(t, got, "from/a", "from/b")
 
-	if len(peers.EvictExpired(time.Now().Add(time.Second))) != 2 {
-		t.Fatal("peers did not expire")
-	}
-	send(join(1), putTo(wire.WireExpr{Scope: 1, Mapping: true}))
+	feed(t, s.multicastDispatcherForPeer(zidA), putTo(sender))
 	expectKeys(t, got)
 }
 

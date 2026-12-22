@@ -6,7 +6,7 @@
 # no-op on macOS/Windows and multicast will not traverse the bridge.
 services:
   zenohd-multicast:
-    image: eclipse/zenoh:1.0.0
+    image: eclipse/zenoh:${ZENOHD_VERSION:-1.0.0}
     network_mode: host
     command:
       - "--listen=tcp/0.0.0.0:7447"

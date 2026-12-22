@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/shirou/zenoh-go-client/internal/session/mcast"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 )
 
@@ -64,11 +65,11 @@ type Session struct {
 	runtimesMu sync.RWMutex
 	runtimes   map[string]*Runtime
 
-	// multicastRuntimes holds every MulticastRuntime opened for a UDP
+	// multicastRuntimes holds every mcast.Runtime opened for a UDP
 	// endpoint. The outbound fan-out sends to them alongside the unicast
 	// runtimes; CloseMulticastRuntimes tears them down.
 	multicastMu       sync.Mutex
-	multicastRuntimes []*MulticastRuntime
+	multicastRuntimes []*mcast.Runtime
 
 	// multiRuntime relaxes the single-runtime state machine so peer mode
 	// can drive multiple parallel handshakes against different peers

@@ -286,7 +286,7 @@ type replayEntry struct {
 // duration of replay.
 //
 // The target is a unicast Runtime (after reconnect, or a newly installed
-// peer link) or a MulticastRuntime (to catch a newly discovered multicast
+// peer link) or a mcast.Runtime (to catch a newly discovered multicast
 // peer up). Key aliases go first, and only to unicast links: the link can
 // use an alias once its D_KEYEXPR is queued. Multicast keeps full keys,
 // since a peer that joins later never sees the declaration.

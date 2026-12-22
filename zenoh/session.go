@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -74,6 +75,9 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateNamespace(cfg.Namespace); err != nil {
+		return nil, err
+	}
 	linkCfg, err := buildLinkConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -87,7 +91,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	// cfg field fmt prints without calling UsrPwdConfig.String.
 	cfg.Auth.UsrPwd.Password = ""
 
-	innerOpts := []session.Option{}
+	innerOpts := []session.Option{session.WithNamespace(cfg.Namespace)}
 	if cfg.Mode == ModePeer {
 		innerOpts = append(innerOpts, session.WithMultiRuntime())
 	}
@@ -214,6 +218,20 @@ func (s *Session) snapshotRuntime() *session.Runtime {
 // established remote peer.
 func (s *Session) snapshotAllRuntimes() []*session.Runtime {
 	return s.inner.SnapshotRuntimes()
+}
+
+// validateNamespace checks that ns is "" or a key without wildcards.
+func validateNamespace(ns string) error {
+	if ns == "" {
+		return nil
+	}
+	if _, err := intkeyexpr.New(ns); err != nil {
+		return fmt.Errorf("zenoh.Open: invalid namespace %q: %w", ns, err)
+	}
+	if strings.Contains(ns, "*") {
+		return fmt.Errorf("zenoh.Open: namespace %q contains a wildcard", ns)
+	}
+	return nil
 }
 
 // resolveZID parses hex or falls back to a fresh random ID.

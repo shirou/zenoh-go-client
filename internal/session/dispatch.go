@@ -80,10 +80,12 @@ func (s *Session) onRequest(req *wire.Request, srcZID wire.ZenohID, aliases *rem
 		QoS:       wire.FindQoS(req.Extensions),
 		Requester: string(srcZID.Bytes),
 	}
-	full, ok := s.resolveKey(req.KeyExpr, aliases)
-	if !ok {
-		s.logger.Warn("dispatch REQUEST with unknown ExprId alias",
-			"scope", req.KeyExpr.Scope)
+	full, resolution := s.resolveKey(req.KeyExpr, aliases)
+	if resolution != keyResolved {
+		if resolution == keyUnknownAlias {
+			s.logger.Warn("dispatch REQUEST with unknown ExprId alias",
+				"scope", req.KeyExpr.Scope)
+		}
 		s.FinishQuery(&qr)
 		return nil
 	}
@@ -126,11 +128,19 @@ func (q *QueryReceived) SetBody(b *wire.QueryBody) {
 // everything here because the Get collector channel crosses goroutines
 // (the in-flight Get's translator runs asynchronously).
 func (s *Session) onResponse(res *wire.Response, aliases *remoteAliases) error {
-	full, _ := s.resolveKey(res.KeyExpr, aliases)
-	reply := InboundReply{KeyExpr: full, QoS: wire.FindQoS(res.Extensions)}
-	if ke, err := keyexpr.New(full); err == nil {
-		reply.ParsedKeyExpr = ke
+	full, resolution := s.resolveKey(res.KeyExpr, aliases)
+	if resolution == keyOutOfNamespace {
+		return nil
 	}
+	ke, err := keyexpr.New(full)
+	// An error is delivered even without a key, because zenohd sends none
+	// with its own errors, such as a timeout.
+	if _, isErr := res.Body.(*wire.ErrBody); err != nil && !isErr {
+		s.logger.Warn("dispatch RESPONSE without a usable key; skipping",
+			"key", full, "scope", res.KeyExpr.Scope, "err", err)
+		return nil
+	}
+	reply := InboundReply{KeyExpr: full, ParsedKeyExpr: ke, QoS: wire.FindQoS(res.Extensions)}
 	if err := reply.setBody(res.Body); err != nil {
 		return fmt.Errorf("dispatch RESPONSE: %w", err)
 	}
@@ -211,7 +221,7 @@ func (s *Session) onDeclareFromPeer(d *wire.Declare, srcZID wire.ZenohID, aliase
 		// mapping, as zenoh-rust decodes it. The key is stored resolved,
 		// so a later U_KEYEXPR of the scope leaves this alias intact.
 		we := wire.WireExpr{Scope: body.Scope, Suffix: body.Suffix}
-		key, ok := s.resolveKey(we, aliases)
+		key, ok := s.expandKey(we, aliases)
 		if !ok {
 			s.logger.Warn("D_KEYEXPR with unknown scope; ignoring",
 				"peer", srcZID, "expr_id", body.ExprID, "scope", body.Scope)
@@ -277,8 +287,11 @@ func (s *Session) onMatchingEntityUndeclare(kind MatchingKind, srcZID wire.Zenoh
 // resolveMatchingKey returns the zero KeyExpr, after logging why, when w
 // does not resolve to a key we support.
 func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, kind MatchingKind, op string) keyexpr.KeyExpr {
-	full, ok := s.resolveKey(w, aliases)
-	if !ok || full == "" {
+	full, resolution := s.resolveKey(w, aliases)
+	if resolution == keyOutOfNamespace {
+		return keyexpr.KeyExpr{}
+	}
+	if resolution != keyResolved || full == "" {
 		// Router sent an unresolvable alias. Log once and ignore; the next
 		// D_KEYEXPR should repair the table.
 		s.logger.Warn("dispatch: matching entity with unknown alias",
@@ -301,10 +314,12 @@ func (s *Session) resolveMatchingKey(w wire.WireExpr, aliases *remoteAliases, ki
 // (rust keys by entity id alone; see inboundTokenKey) and, if it answers
 // an INTEREST's Current part, only to subscribers with history.
 func (s *Session) onTokenDeclare(d *wire.Declare, srcZID wire.ZenohID, body *wire.DeclareEntity, aliases *remoteAliases) error {
-	full, ok := s.resolveKey(body.KeyExpr, aliases)
-	if !ok {
-		s.logger.Warn("dispatch D_TOKEN with unknown ExprId alias",
-			"scope", body.KeyExpr.Scope)
+	full, resolution := s.resolveKey(body.KeyExpr, aliases)
+	if resolution != keyResolved {
+		if resolution == keyUnknownAlias {
+			s.logger.Warn("dispatch D_TOKEN with unknown ExprId alias",
+				"scope", body.KeyExpr.Scope)
+		}
 		return nil
 	}
 	ke, err := keyexpr.New(full)
@@ -344,8 +359,17 @@ func (s *Session) onTokenUndeclare(d *wire.Declare, srcZID wire.ZenohID, body *w
 	// aliased) if the entity wasn't seen.
 	full, fromCache := s.forgetInboundToken(newInboundTokenKey(srcZID, body.EntityID))
 	if !fromCache {
-		resolved, ok := s.resolveKey(body.WireExpr, aliases)
-		if !ok || resolved == "" {
+		resolved, resolution := s.resolveKey(body.WireExpr, aliases)
+		if resolution == keyOutOfNamespace {
+			return nil
+		}
+		if resolved == "" && s.namespace != "" {
+			// Most likely a token whose declaration was outside the
+			// namespace and so was not remembered.
+			s.logger.Debug("dispatch U_TOKEN of an unknown token", "entityID", body.EntityID)
+			return nil
+		}
+		if resolved == "" {
 			s.logger.Warn("dispatch U_TOKEN with no resolvable key",
 				"entityID", body.EntityID, "scope", body.WireExpr.Scope)
 			return nil
@@ -370,10 +394,12 @@ func (s *Session) onTokenUndeclare(d *wire.Declare, srcZID wire.ZenohID, body *w
 // peer; populated for both unicast (the Runtime's peer ZID) and
 // multicast (decoded from the datagram source).
 func (s *Session) onPushFromPeer(p *wire.Push, srcZID wire.ZenohID, aliases *remoteAliases) error {
-	full, ok := s.resolveKey(p.KeyExpr, aliases)
-	if !ok {
-		s.logger.Warn("dispatch PUSH with unknown ExprId alias",
-			"scope", p.KeyExpr.Scope)
+	full, resolution := s.resolveKey(p.KeyExpr, aliases)
+	if resolution != keyResolved {
+		if resolution == keyUnknownAlias {
+			s.logger.Warn("dispatch PUSH with unknown ExprId alias",
+				"scope", p.KeyExpr.Scope)
+		}
 		return nil
 	}
 	ke, err := keyexpr.New(full)

@@ -79,6 +79,13 @@ type Config struct {
 	// and naming it by a short id. For a peer or tool that mishandles
 	// aliases; zenoh-rust has no such setting.
 	DisableKeyAliases bool
+
+	// Namespace is a key without wildcards under which the session keeps
+	// all its keys (namespace). A Put on "a" goes out on "<namespace>/a",
+	// and the session sees a sample on "<namespace>/a" as one on "a" and
+	// nothing from outside the namespace. This includes queries, replies
+	// and liveliness tokens. "" means none.
+	Namespace string
 }
 
 // SessionMode selects the local role advertised in INIT/OPEN handshakes
@@ -182,6 +189,7 @@ func (c Config) WithEndpoint(endpoint string) Config {
 // reads like a schema map rather than a string pile.
 const (
 	keyMode                 = "mode"
+	keyNamespace            = "namespace"
 	keyID                   = "id"
 	keyConnect              = "connect"
 	keyScouting             = "scouting"
@@ -233,6 +241,7 @@ const (
 // Currently recognised keys:
 //
 //	mode                                    // validated; only "client" is runnable
+//	namespace                               // string, or null for none
 //	id                                      // ZenohID as lowercase hex
 //	connect/endpoints                       // []string
 //	connect/retry/period_init_ms            // number, ms
@@ -365,6 +374,11 @@ func applyKey(c *Config, path []string, v any) error {
 		return walk(c, path, v, connectHandlers)
 	case keyListen:
 		return walk(c, path, v, listenHandlers)
+	case keyNamespace:
+		if len(path) != 1 {
+			return unknownKeyError{joined}
+		}
+		return optionalString(func(c *Config) *string { return &c.Namespace })(c, v, joined)
 	case keyScouting:
 		return walk(c, path, v, scoutingHandlers)
 	case keyTransport:

@@ -18,9 +18,9 @@ import (
 // matching entries of publishers and queriers, and liveliness
 // subscribers.
 
-// wireExpr is the full-key WireExpr for ke.
-func wireExpr(ke keyexpr.KeyExpr) wire.WireExpr {
-	return wire.WireExpr{Scope: 0, Suffix: ke.String()}
+// WireExpr is the full-key WireExpr for ke, in the session's namespace.
+func (s *Session) WireExpr(ke keyexpr.KeyExpr) wire.WireExpr {
+	return wire.WireExpr{Scope: 0, Suffix: s.networkKey(ke.String())}
 }
 
 // tokens tracks the liveliness tokens declared by this session so they
@@ -42,12 +42,12 @@ func (s *Session) regTokens() *tokens {
 // Message builders
 // ----------------------------------------------------------------------------
 
-func declareSubscriberMsg(id uint32, ke keyexpr.KeyExpr) *wire.Declare {
-	return &wire.Declare{Body: wire.NewDeclareSubscriber(id, wireExpr(ke))}
+func (s *Session) declareSubscriberMsg(id uint32, ke keyexpr.KeyExpr) *wire.Declare {
+	return &wire.Declare{Body: wire.NewDeclareSubscriber(id, s.WireExpr(ke))}
 }
 
-func declareQueryableMsg(id uint32, ke keyexpr.KeyExpr, complete bool) *wire.Declare {
-	body := wire.NewDeclareQueryable(id, wireExpr(ke))
+func (s *Session) declareQueryableMsg(id uint32, ke keyexpr.KeyExpr, complete bool) *wire.Declare {
+	body := wire.NewDeclareQueryable(id, s.WireExpr(ke))
 	if complete {
 		body.Extensions = append(body.Extensions, queryableInfoExt(true, 0))
 	}
@@ -65,23 +65,23 @@ func queryableInfoExt(complete bool, distance uint16) codec.Extension {
 	return codec.NewZ64Ext(wire.QueryableInfoExtID, false, v)
 }
 
-func declareTokenMsg(id uint32, ke keyexpr.KeyExpr) *wire.Declare {
-	return &wire.Declare{Body: wire.NewDeclareToken(id, wireExpr(ke))}
+func (s *Session) declareTokenMsg(id uint32, ke keyexpr.KeyExpr) *wire.Declare {
+	return &wire.Declare{Body: wire.NewDeclareToken(id, s.WireExpr(ke))}
 }
 
-func undeclareMsg(kind byte, id uint32, ke keyexpr.KeyExpr) *wire.Declare {
+func (s *Session) undeclareMsg(kind byte, id uint32, ke keyexpr.KeyExpr) *wire.Declare {
 	return &wire.Declare{Body: &wire.UndeclareEntity{
 		Kind:     kind,
 		EntityID: id,
-		WireExpr: wireExpr(ke),
+		WireExpr: s.WireExpr(ke),
 	}}
 }
 
 // publisherInterestMsg is INTEREST[Mode=CurrentFuture, K+S, restricted=ke].
 // Filter.KeyExprs is set so the router is free to alias the keyExpr
 // before sending matching D_SUBSCRIBER back.
-func publisherInterestMsg(id uint32, ke keyexpr.KeyExpr) *wire.Interest {
-	w := wireExpr(ke)
+func (s *Session) publisherInterestMsg(id uint32, ke keyexpr.KeyExpr) *wire.Interest {
+	w := s.WireExpr(ke)
 	return &wire.Interest{
 		InterestID: id,
 		Mode:       wire.InterestModeCurrentFuture,
@@ -91,8 +91,8 @@ func publisherInterestMsg(id uint32, ke keyexpr.KeyExpr) *wire.Interest {
 }
 
 // querierInterestMsg is INTEREST[Mode=CurrentFuture, Q, restricted=ke].
-func querierInterestMsg(id uint32, ke keyexpr.KeyExpr) *wire.Interest {
-	w := wireExpr(ke)
+func (s *Session) querierInterestMsg(id uint32, ke keyexpr.KeyExpr) *wire.Interest {
+	w := s.WireExpr(ke)
 	return &wire.Interest{
 		InterestID: id,
 		Mode:       wire.InterestModeCurrentFuture,
@@ -103,12 +103,12 @@ func querierInterestMsg(id uint32, ke keyexpr.KeyExpr) *wire.Interest {
 
 // livelinessSubscriberInterestMsg is INTEREST[Mode=CurrentFuture|Future,
 // Filter=KeyExprs+Tokens, restricted=ke].
-func livelinessSubscriberInterestMsg(id uint32, ke keyexpr.KeyExpr, history bool) *wire.Interest {
+func (s *Session) livelinessSubscriberInterestMsg(id uint32, ke keyexpr.KeyExpr, history bool) *wire.Interest {
 	mode := wire.InterestModeFuture
 	if history {
 		mode = wire.InterestModeCurrentFuture
 	}
-	w := wireExpr(ke)
+	w := s.WireExpr(ke)
 	return &wire.Interest{
 		InterestID: id,
 		Mode:       mode,
@@ -129,23 +129,23 @@ func livelinessSubscriberInterestMsg(id uint32, ke keyexpr.KeyExpr, history bool
 // SendDeclareSubscriber sends D_SUBSCRIBER for a subscriber already in
 // the subscriber registry.
 func (s *Session) SendDeclareSubscriber(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(declareSubscriberMsg(id, ke))
+	return s.SendControl(s.declareSubscriberMsg(id, ke))
 }
 
 // SendUndeclareSubscriber sends U_SUBSCRIBER.
 func (s *Session) SendUndeclareSubscriber(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(undeclareMsg(wire.IDUndeclareSubscriber, id, ke))
+	return s.SendControl(s.undeclareMsg(wire.IDUndeclareSubscriber, id, ke))
 }
 
 // SendDeclareQueryable sends D_QUERYABLE, with the QueryableInfo
 // extension when complete is set.
 func (s *Session) SendDeclareQueryable(id uint32, ke keyexpr.KeyExpr, complete bool) error {
-	return s.SendControl(declareQueryableMsg(id, ke, complete))
+	return s.SendControl(s.declareQueryableMsg(id, ke, complete))
 }
 
 // SendUndeclareQueryable sends U_QUERYABLE.
 func (s *Session) SendUndeclareQueryable(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(undeclareMsg(wire.IDUndeclareQueryable, id, ke))
+	return s.SendControl(s.undeclareMsg(wire.IDUndeclareQueryable, id, ke))
 }
 
 // DeclareToken records the liveliness token id for replay and sends its
@@ -155,7 +155,7 @@ func (s *Session) DeclareToken(id uint32, ke keyexpr.KeyExpr) error {
 	reg.mu.Lock()
 	reg.byID[id] = ke
 	reg.mu.Unlock()
-	if err := s.SendControl(declareTokenMsg(id, ke)); err != nil {
+	if err := s.SendControl(s.declareTokenMsg(id, ke)); err != nil {
 		reg.mu.Lock()
 		delete(reg.byID, id)
 		reg.mu.Unlock()
@@ -170,25 +170,25 @@ func (s *Session) UndeclareToken(id uint32, ke keyexpr.KeyExpr) error {
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()
-	return s.SendControl(undeclareMsg(wire.IDUndeclareToken, id, ke))
+	return s.SendControl(s.undeclareMsg(wire.IDUndeclareToken, id, ke))
 }
 
 // SendPublisherInterest sends the INTEREST a publisher uses to learn
 // about matching subscribers.
 func (s *Session) SendPublisherInterest(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(publisherInterestMsg(id, ke))
+	return s.SendControl(s.publisherInterestMsg(id, ke))
 }
 
 // SendQuerierInterest sends the INTEREST a querier uses to learn about
 // matching queryables.
 func (s *Session) SendQuerierInterest(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(querierInterestMsg(id, ke))
+	return s.SendControl(s.querierInterestMsg(id, ke))
 }
 
 // SendLivelinessSubscriberInterest sends the INTEREST of a liveliness
 // subscriber; history asks for the currently alive tokens as well.
 func (s *Session) SendLivelinessSubscriberInterest(id uint32, ke keyexpr.KeyExpr, history bool) error {
-	return s.SendControl(livelinessSubscriberInterestMsg(id, ke, history))
+	return s.SendControl(s.livelinessSubscriberInterestMsg(id, ke, history))
 }
 
 // SendInterestFinal sends INTEREST[Mode=Final] for id, the tear-down of
@@ -215,7 +215,7 @@ func (s *Session) DeclareAliasOn(rt *Runtime, a *LocalAlias) error {
 	if !s.LocalAliasLive(a) || rt.HasAlias(a) {
 		return nil
 	}
-	if err := enqueueAliasDeclare(rt, &wire.DeclareKeyExpr{ExprID: a.ID, Suffix: a.Key}); err != nil {
+	if err := enqueueAliasDeclare(rt, &wire.DeclareKeyExpr{ExprID: a.ID, Suffix: s.networkKey(a.Key)}); err != nil {
 		return err
 	}
 	rt.MarkAliasDeclared(a)
@@ -309,27 +309,27 @@ func (s *Session) ReplayTo(target EntityReplayTarget) error {
 		})
 	}
 	s.forEachSubscriber(func(id uint32, ke keyexpr.KeyExpr) {
-		add(id, "D_SUBSCRIBER", declareSubscriberMsg(id, ke))
+		add(id, "D_SUBSCRIBER", s.declareSubscriberMsg(id, ke))
 	})
 	s.forEachQueryable(func(id uint32, ke keyexpr.KeyExpr, complete bool) {
-		add(id, "D_QUERYABLE", declareQueryableMsg(id, ke, complete))
+		add(id, "D_QUERYABLE", s.declareQueryableMsg(id, ke, complete))
 	})
 	toks := s.regTokens()
 	toks.mu.Lock()
 	for id, ke := range toks.byID {
-		add(id, "D_TOKEN", declareTokenMsg(id, ke))
+		add(id, "D_TOKEN", s.declareTokenMsg(id, ke))
 	}
 	toks.mu.Unlock()
 	s.forEachMatching(func(id uint32, ke keyexpr.KeyExpr, kind MatchingKind) {
 		switch kind {
 		case MatchingQueryables:
-			add(id, "INTEREST", querierInterestMsg(id, ke))
+			add(id, "INTEREST", s.querierInterestMsg(id, ke))
 		case MatchingSubscribers:
-			add(id, "INTEREST[publisher]", publisherInterestMsg(id, ke))
+			add(id, "INTEREST[publisher]", s.publisherInterestMsg(id, ke))
 		}
 	})
 	s.forEachLivelinessSubscriber(func(id uint32, ke keyexpr.KeyExpr, history bool) {
-		add(id, "INTEREST[liveliness]", livelinessSubscriberInterestMsg(id, ke, history))
+		add(id, "INTEREST[liveliness]", s.livelinessSubscriberInterestMsg(id, ke, history))
 	})
 
 	var errs []error

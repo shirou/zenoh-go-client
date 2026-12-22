@@ -458,6 +458,11 @@ old wire bytes, reverse the hex string byte by byte (`"deadbeef"` becomes
 from every ZenohID (`"1200"`, wire `12 00`, can only become wire `12`), and
 an all-zero ZID is now rejected and needs a new value.
 
+`Namespace` (JSON5 `namespace`) is a prefix for all keys of the session,
+including queries and liveliness tokens: with `"site/a"`, a Put on `temp`
+goes out on `site/a/temp`, and a subscriber on `**` sees only what is below
+`site/a`, without that prefix.
+
 JSON5 features supported: `//` and `/* */` comments, single-quoted strings,
 trailing commas, unquoted identifier keys, hex integer literals. Keys the
 pure-Go client does not yet understand (e.g. most of `transport/*`, `routing/*`) are

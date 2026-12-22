@@ -3,6 +3,7 @@ package session
 import (
 	"sync"
 
+	"github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
@@ -184,12 +185,13 @@ func (s *Session) localAliasKey(id uint16) (string, bool) {
 	return key, ok
 }
 
-// resolveKey expands a WireExpr into its full string form. A set M flag
+// expandKey expands a WireExpr into its full string form, with the
+// session's namespace if it has one. A set M flag
 // names the sender's mapping, which remote holds; a clear one names ours:
 // zenohd refers to a key we declared by our own id (zenoh-rust
 // Resource::get_best_key prefers it). Returns ("", false) for an id the
 // table does not hold, which a reconnect mid-stream can cause.
-func (s *Session) resolveKey(we wire.WireExpr, remote *remoteAliases) (string, bool) {
+func (s *Session) expandKey(we wire.WireExpr, remote *remoteAliases) (string, bool) {
 	if we.Scope == 0 {
 		return we.Suffix, true
 	}
@@ -198,10 +200,47 @@ func (s *Session) resolveKey(we wire.WireExpr, remote *remoteAliases) (string, b
 	if we.Mapping {
 		base, ok = remote.lookup(we.Scope)
 	} else {
-		base, ok = s.localAliasKey(we.Scope)
+		if base, ok = s.localAliasKey(we.Scope); ok {
+			base = s.networkKey(base)
+		}
 	}
 	if !ok {
 		return "", false
 	}
 	return base + we.Suffix, true
+}
+
+// keyResolution is the outcome of resolveKey.
+type keyResolution uint8
+
+const (
+	keyResolved       keyResolution = iota
+	keyUnknownAlias                 // the id is in neither table
+	keyOutOfNamespace               // valid, but not for this session
+)
+
+// resolveKey expands a WireExpr and removes the session's namespace. An
+// empty key, which undeclarations may carry, stays empty.
+func (s *Session) resolveKey(we wire.WireExpr, remote *remoteAliases) (string, keyResolution) {
+	full, ok := s.expandKey(we, remote)
+	if !ok {
+		return "", keyUnknownAlias
+	}
+	if s.namespace == "" || full == "" {
+		return full, keyResolved
+	}
+	key, ok := keyexpr.StripPrefix(full, s.namespace)
+	if !ok {
+		s.logger.Debug("ignoring a key outside the namespace", "key", full, "namespace", s.namespace)
+		return "", keyOutOfNamespace
+	}
+	return key, keyResolved
+}
+
+// networkKey returns key as other nodes see it, below the namespace.
+func (s *Session) networkKey(key string) string {
+	if s.namespace == "" {
+		return key
+	}
+	return s.namespace + "/" + key
 }

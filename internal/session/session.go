@@ -25,6 +25,10 @@ type Session struct {
 	userClose chan struct{}
 	closeOnce sync.Once
 
+	// namespace, if not "", is prepended to every key that goes out and
+	// removed from every key that comes in. Registries hold keys without it.
+	namespace string
+
 	// logger is the session-scoped logger.
 	logger *slog.Logger
 
@@ -87,6 +91,12 @@ type Option func(*Session)
 // transition.
 func WithMultiRuntime() Option {
 	return func(s *Session) { s.multiRuntime = true }
+}
+
+// WithNamespace puts every key of the session under the given key, which
+// has no wildcards.
+func WithNamespace(ns string) Option {
+	return func(s *Session) { s.namespace = ns }
 }
 
 // New constructs a Session in the Init state. It does not start any

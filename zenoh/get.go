@@ -253,7 +253,7 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 	if o.HasPriority && !o.Priority.IsValid() {
 		return nil, ErrInvalidPriority
 	}
-	req, timeout, err := buildRequest(keyExpr, &o)
+	req, timeout, err := s.buildRequest(keyExpr, &o)
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +336,7 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 
 // buildRequest returns the REQUEST for o, without its id and QoS, and the
 // Get's effective timeout (0 for none).
-func buildRequest(keyExpr KeyExpr, o *GetOptions) (*wire.Request, time.Duration, error) {
+func (s *Session) buildRequest(keyExpr KeyExpr, o *GetOptions) (*wire.Request, time.Duration, error) {
 	body := &wire.QueryBody{Parameters: o.Parameters}
 	if o.HasConsolidation {
 		cm := wire.ConsolidationMode(o.Consolidation)
@@ -361,7 +361,7 @@ func buildRequest(keyExpr KeyExpr, o *GetOptions) (*wire.Request, time.Duration,
 		body.SetAttachment(o.Attachment.unsafeBytes())
 	}
 
-	req := &wire.Request{KeyExpr: keyExpr.toWire(), Body: body}
+	req := &wire.Request{KeyExpr: s.inner.WireExpr(keyExpr.inner), Body: body}
 	if o.HasTarget {
 		req.Extensions = append(req.Extensions, wire.QueryTargetExt(wire.QueryTarget(o.Target)))
 	}

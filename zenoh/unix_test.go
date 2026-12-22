@@ -40,7 +40,7 @@ func TestScoutedDialSkipsUnixLocator(t *testing.T) {
 
 	dialer.orch.DialDiscoveredPeer(scout.Hello{
 		WhatAmI:  wire.WhatAmIPeer,
-		ZID:      local.ZId().ToWireID(),
+		ZID:      local.ZId().toWireID(),
 		Locators: []string{endpoint},
 	})
 	if n := countRuntimes(dialer); n != 0 {

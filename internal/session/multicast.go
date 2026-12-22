@@ -27,8 +27,7 @@ func (s *Session) StartMulticastPeer(cfg mcast.Config) (*mcast.Runtime, error) {
 // message types that make sense on a best-effort multicast group:
 //
 //   - PUSH and DECLARE are routed through the normal session
-//     handlers, with the originating peer's ZID stamped onto the
-//     PushSample so future per-peer accounting work can use it.
+//     handlers.
 //   - REQUEST / RESPONSE / RESPONSE_FINAL / INTEREST are explicitly
 //     out of scope for multicast pub/sub propagation; they are
 //     dropped with a Debug log so a misconfigured peer (or a future
@@ -46,7 +45,7 @@ func (s *Session) multicastDispatcherForPeer(srcZID wire.ZenohID) transport.Inbo
 			if err != nil {
 				return fmt.Errorf("multicast dispatch PUSH: %w", err)
 			}
-			return s.onPushFromPeer(push, srcZID, aliases)
+			return s.onPush(push, aliases)
 		case wire.IDNetworkDeclare:
 			d, err := wire.DecodeDeclare(r, h)
 			if err != nil {

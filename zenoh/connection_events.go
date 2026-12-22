@@ -28,7 +28,7 @@ func (t Transport) IsMulticast() bool { return t.isMulticast }
 
 func transportFrom(c session.Connection) Transport {
 	return Transport{
-		zid:         IdFromWireID(c.PeerZID),
+		zid:         idFromWireID(c.PeerZID),
 		whatAmI:     WhatAmI(c.WhatAmI),
 		isQos:       c.QoS,
 		isMulticast: c.Runtime == nil,

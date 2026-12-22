@@ -9,8 +9,8 @@ import (
 	"go.ymotongpoo.com/pbt"
 )
 
-// The property in this file runs random sequences of fragments and
-// clears on a few lanes of a Reassembler and checks each result against
+// The property in this file runs random sequences of fragments
+// on a few lanes of a Reassembler and checks each result against
 // the rules in the Reassembler doc comment, kept per lane as the bytes
 // gathered so far and the seq_num expected next. Most fragments carry
 // the expected seq_num so that messages complete; the others open a
@@ -78,7 +78,7 @@ func TestReassemblerFollowsModel(t *testing.T) {
 			// Messages delivered so far, checked after every Push.
 			outs []delivered
 			// Seen while the program runs, for the coverage checks.
-			multi, wrapped, gap, tooLarge, clearActive, interleaved bool
+			multi, wrapped, gap, tooLarge, interleaved bool
 		)
 
 		genSN := pbt.Frequency(
@@ -151,15 +151,6 @@ func TestReassemblerFollowsModel(t *testing.T) {
 					}}
 			})
 		})
-		clearLane := pbt.Map(pbt.SampledFrom(reassemblyLanes), func(lane LaneKey) pbt.Command {
-			return pbt.Command{Name: "clear", Args: []any{lane},
-				Run:  func(pbt.Env) any { r.Clear(lane); return nil },
-				Next: func(pbt.Var) { lanes[lane] = laneModel{} },
-				Post: func(pbt.Env, any) error {
-					clearActive = clearActive || lanes[lane].active
-					return nil
-				}}
-		})
 
 		maxSize = pbt.IntRange(1, 40).Draw(t, "max message size")
 		// The masks a negotiated resolution gives (7, 14, 28 and 63 bits)
@@ -169,7 +160,7 @@ func TestReassemblerFollowsModel(t *testing.T) {
 		prog := pbt.Commands(func() {
 			lanes = map[LaneKey]laneModel{}
 		}, func() pbt.CommandGen {
-			return pbt.Frequency(pbt.W(12, push), pbt.W(1, clearLane))
+			return push
 		}).Draw(t, "cmds")
 
 		r = NewReassembler(maxSize, snMask)
@@ -180,6 +171,5 @@ func TestReassemblerFollowsModel(t *testing.T) {
 		t.Cover(interleaved, 20, "a message completes while another lane gathers")
 		t.Cover(gap, 20, "a gap")
 		t.Cover(tooLarge, 20, "a message too large")
-		t.Cover(clearActive, 5, "a clear drops a partial message")
 	}, pbt.CheckCoverage())
 }

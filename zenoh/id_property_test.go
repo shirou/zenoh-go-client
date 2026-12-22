@@ -68,14 +68,14 @@ func TestIdConversionsAgreeWithBigInt(t *testing.T) {
 			t.Fatalf("NewIdFromHex(%q) = %v, want %v", spelled, fromHex, id)
 		}
 
-		w := id.ToWireID()
+		w := id.toWireID()
 		if !w.IsValid() || !bytes.Equal(w.Bytes, le) {
-			t.Fatalf("ToWireID() = % x, want % x", w.Bytes, le)
+			t.Fatalf("toWireID() = % x, want % x", w.Bytes, le)
 		}
 		padded := wire.ZenohID{Bytes: littleEndian(n, pad)}
-		back := IdFromWireID(padded)
+		back := idFromWireID(padded)
 		if !back.Equal(id) {
-			t.Fatalf("IdFromWireID(% x) = %v, want %v", padded.Bytes, back, id)
+			t.Fatalf("idFromWireID(% x) = %v, want %v", padded.Bytes, back, id)
 		}
 
 		// Neither Id shares memory with the slices going in or out.

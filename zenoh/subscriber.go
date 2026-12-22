@@ -36,11 +36,8 @@ type SubscriberOptions struct {
 // intersects it are delivered to the given handler. At most one opts is
 // used; without one, or with nil, the defaults apply.
 func (s *Session) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample], opts ...*SubscriberOptions) (*Subscriber, error) {
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 
 	origin := LocalityAny
@@ -125,7 +122,7 @@ func buildSample(p session.PushSample) Sample {
 		out.hasEnc = true
 	}
 	if p.Timestamp != nil {
-		out.ts = NewTimeStamp(p.Timestamp.NTP64, IdFromWireID(p.Timestamp.ZID))
+		out.ts = NewTimeStamp(p.Timestamp.NTP64, idFromWireID(p.Timestamp.ZID))
 		out.hasTS = true
 	}
 	if p.HasAttachment {

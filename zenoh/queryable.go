@@ -1,6 +1,7 @@
 package zenoh
 
 import (
+	"errors"
 	"log/slog"
 	"runtime/debug"
 	"sync/atomic"
@@ -41,14 +42,11 @@ type QueryHandler func(*Query)
 // DeclareQueryable registers a queryable on keyExpr. Queries whose key
 // expression intersects it are passed to handler.
 func (s *Session) DeclareQueryable(keyExpr KeyExpr, handler QueryHandler, opts *QueryableOptions) (*Queryable, error) {
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 	if handler == nil {
-		return nil, ErrInvalidKeyExpr // reuse; callers shouldn't pass nil
+		return nil, errors.New("zenoh: DeclareQueryable: nil handler")
 	}
 
 	id := s.inner.IDs().AllocQblsID()

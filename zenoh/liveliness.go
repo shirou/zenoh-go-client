@@ -38,11 +38,8 @@ type LivelinessToken struct {
 func (l *Liveliness) DeclareToken(keyExpr KeyExpr, opts *LivelinessTokenOptions) (*LivelinessToken, error) {
 	_ = opts // no fields yet; reserved for future use
 	s := l.session
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 	id := s.inner.IDs().AllocTokenID()
 	if err := s.inner.DeclareToken(id, keyExpr.internalKeyExpr()); err != nil {
@@ -93,11 +90,8 @@ type LivelinessSubscriber struct {
 // receives the changes of matching tokens.
 func (l *Liveliness) DeclareSubscriber(keyExpr KeyExpr, handler Handler[Sample], opts *LivelinessSubscriberOptions) (*LivelinessSubscriber, error) {
 	s := l.session
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 	history := opts != nil && opts.History
 
@@ -187,11 +181,8 @@ func (l *Liveliness) Get(keyExpr KeyExpr, opts *LivelinessGetOptions) (<-chan Re
 // ends the Get and closes the reply channel.
 func (l *Liveliness) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *LivelinessGetOptions) (<-chan Reply, error) {
 	s := l.session
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -219,7 +210,7 @@ func (l *Liveliness) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 	out := make(chan Reply, bufSize)
 	translatorExited := make(chan struct{})
 	if ctx.Done() != nil || timeout > 0 {
-		go s.runLivelinessCancel(ctx, timeout, id, translatorExited)
+		go runCancelWatcher(ctx, timeout, translatorExited, func() { s.inner.CancelLivelinessQuery(id) })
 	}
 	go func() {
 		defer close(out)
@@ -234,11 +225,4 @@ func (l *Liveliness) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 		})
 	}()
 	return out, nil
-}
-
-// runLivelinessCancel fires CancelLivelinessQuery on ctx cancel or
-// timeout; no-op when the translator exited first. Uses the shared
-// runCancelWatcher so the ctx/timer/exited race logic stays in one place.
-func (s *Session) runLivelinessCancel(ctx context.Context, timeout time.Duration, id uint32, translatorExited <-chan struct{}) {
-	runCancelWatcher(ctx, timeout, translatorExited, func() { s.inner.CancelLivelinessQuery(id) })
 }

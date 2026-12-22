@@ -82,7 +82,7 @@ func linkInfoFrom(rt *session.Runtime) (info LinkInfo, ok bool) {
 		LocalAddress:         rt.LinkLocalAddress(),
 		RemoteAddress:        loc.Address,
 		RemoteLocator:        loc.String(),
-		PeerZID:              IdFromWireID(rt.Result.PeerZID),
+		PeerZID:              idFromWireID(rt.Result.PeerZID),
 		PeerWhatAmI:          WhatAmI(rt.Result.PeerWhatAmI),
 		NegotiatedBatchSize:  rt.Result.NegotiatedBatchSize,
 		NegotiatedResolution: uint8(rt.Result.NegotiatedResolution),

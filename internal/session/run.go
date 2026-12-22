@@ -21,7 +21,6 @@ type RunConfig struct {
 	Link      link.Link
 	Result    *handshake.Result
 	OutQSize  int // buffered size of the outbound item queue
-	MaxMsgSz  int // cap for FRAGMENT reassembly
 	KeepAlive int // peer lease divisor (defaults to 4)
 	// Dispatch returns where the link's incoming network messages go; nil
 	// drops them.
@@ -36,7 +35,6 @@ type Runtime struct {
 	OutQ       chan<- transport.OutboundItem
 	Result     *handshake.Result
 	LinkClosed <-chan struct{} // closed when the reader goroutine exits
-	PeerClose  <-chan uint8    // fires with reason code on peer CLOSE
 	LastRecvMs *atomic.Int64
 
 	// Successor is the Runtime that replaced this one on a newer link to
@@ -182,13 +180,10 @@ func (s *Session) BeginHandshake() error {
 		case StateHandshaking:
 			return nil
 		case StateInit, StateReconnecting:
-			if !s.state.CAS(old, StateDialing) {
-				continue // someone raced us; reload
+			if s.state.CAS(old, StateHandshaking) {
+				return nil
 			}
-			if !s.state.CAS(StateDialing, StateHandshaking) {
-				return fmt.Errorf("session: state raced during handshake transition (now %s)", s.state.Load())
-			}
-			return nil
+			// someone raced us; reload
 		default:
 			return fmt.Errorf("session: cannot handshake from state %s", old)
 		}
@@ -240,19 +235,15 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	if cfg.OutQSize <= 0 {
 		cfg.OutQSize = 256
 	}
-	if cfg.MaxMsgSz <= 0 {
-		cfg.MaxMsgSz = 1 << 30
-	}
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 4
 	}
 
 	outQ := make(chan transport.OutboundItem, cfg.OutQSize)
-	peerClose := make(chan uint8, 1)
 	linkClosed := make(chan struct{})
 	lastRecv := new(atomic.Int64)
 	snMask := cfg.Result.NegotiatedResolution.Mask(wire.FieldFrameSN)
-	reasm := transport.NewReassembler(cfg.MaxMsgSz, snMask)
+	reasm := transport.NewReassembler(transport.DefaultMaxMessageSize, snMask)
 
 	// zenoh-rust reads each stream batch into a buffer of the negotiated
 	// size that also holds the length prefix, and drops the link when a
@@ -279,7 +270,6 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		OutQ:       outQ,
 		Result:     cfg.Result,
 		LinkClosed: linkClosed,
-		PeerClose:  peerClose,
 		LastRecvMs: lastRecv,
 		stop:       make(chan struct{}),
 		drain:      make(chan struct{}),
@@ -307,10 +297,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 			Stats:          &s.stats,
 			LastRecvUnixMs: lastRecv,
 			OnClose: func(reason uint8) {
-				select {
-				case peerClose <- reason:
-				default:
-				}
+				s.logger.Debug("peer closed the link", "reason", reason)
 				rt.Shutdown()
 			},
 		}, rt.stop)

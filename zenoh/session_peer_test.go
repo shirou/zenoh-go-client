@@ -224,7 +224,7 @@ func TestScoutedDialRejectsZIDMismatch(t *testing.T) {
 	}
 
 	fresh := stale
-	fresh.ZID = sB.ZId().ToWireID()
+	fresh.ZID = sB.ZId().toWireID()
 	sA.orch.DialDiscoveredPeer(fresh)
 	if !hasPeerZID(sA, sB.ZId()) {
 		t.Fatalf("HELLO with the listener's ZID did not connect")

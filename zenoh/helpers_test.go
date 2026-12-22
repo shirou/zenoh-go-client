@@ -146,7 +146,7 @@ func countRuntimes(s *Session) int {
 }
 
 func hasPeerZID(s *Session, peer Id) bool {
-	wireID := peer.ToWireID()
+	wireID := peer.toWireID()
 	for _, rt := range s.inner.SnapshotRuntimes() {
 		if got := rt.PeerZIDBytes(); fmt.Sprintf("%x", got) == fmt.Sprintf("%x", wireID.Bytes) {
 			return true

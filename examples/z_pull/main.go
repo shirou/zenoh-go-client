@@ -22,11 +22,8 @@ func main() {
 	interval := flag.Duration("interval", 5*time.Second, "delay between pulls")
 	flag.Parse()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	go func() { <-sig; cancel() }()
 
 	openCtx, openCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer openCancel()

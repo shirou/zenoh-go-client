@@ -217,9 +217,6 @@ func (s *Session) SnapshotRuntimes() []*Runtime {
 	return out
 }
 
-// State returns the current lifecycle state.
-func (s *Session) State() State { return s.state.Load() }
-
 // IsClosed reports whether the session has completed shutdown.
 func (s *Session) IsClosed() bool {
 	return s.state.Load() == StateClosed

@@ -38,7 +38,6 @@ type Config struct {
 	// extension, and one with it panics on FRAMEs from a peer without it
 	// (multicast/rx.rs).
 	QoS              bool
-	MaxMsgSz         int           // per-peer FRAGMENT reassembly cap; 0 → 1 GiB
 	OutQSize         int           // outbound buffer depth; 0 → 1024
 	EvictionInterval time.Duration // 0 → lease/4
 	// DispatchFor returns the callback for the network messages of one
@@ -62,31 +61,24 @@ type Config struct {
 // eviction loop. The outbound writer is the same transport.WriterLoop
 // the unicast Runtime uses; multicast just feeds it a UDPMulticastLink.
 type Runtime struct {
-	link     *link.UDPMulticastLink
-	table    *PeerTable
-	cancel   context.CancelFunc
-	wg       sync.WaitGroup
-	logger   *slog.Logger
-	closed   atomic.Bool
-	outQ     chan transport.OutboundItem
-	batcher  *transport.Batcher
-	selfZID  wire.ZenohID
-	maxMsgSz int
-	snMask   uint64
-	dropped  atomic.Uint64
+	link    *link.UDPMulticastLink
+	table   *PeerTable
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	logger  *slog.Logger
+	closed  atomic.Bool
+	outQ    chan transport.OutboundItem
+	batcher *transport.Batcher
+	snMask  uint64
+	dropped atomic.Uint64
 	// txLink is the link with its writes counted in stats.
 	txLink     link.Link
 	stats      *transport.TrafficStats
 	linkClosed chan struct{}
-	writerDone chan struct{}
 }
 
 // Table is the live peer table.
 func (rt *Runtime) Table() *PeerTable { return rt.table }
-
-// Dropped returns the cumulative count of best-effort outbound items
-// the multicast OutQ refused because it was full.
-func (rt *Runtime) Dropped() uint64 { return rt.dropped.Load() }
 
 // Enqueue queues item for transmission on the multicast group.
 // Non-blocking: returns true on accept, false on full-queue or
@@ -152,9 +144,6 @@ func Start(cfg Config) (*Runtime, error) {
 	if cfg.InitialSNs == (wire.LaneSNs{}) {
 		cfg.InitialSNs = wire.GenerateMulticastInitialSNs(cfg.Resolution)
 	}
-	if cfg.MaxMsgSz <= 0 {
-		cfg.MaxMsgSz = 1 << 30
-	}
 	if cfg.OutQSize <= 0 {
 		cfg.OutQSize = 1024
 	}
@@ -179,23 +168,19 @@ func Start(cfg Config) (*Runtime, error) {
 		logger:     cfg.Logger,
 		outQ:       make(chan transport.OutboundItem, cfg.OutQSize),
 		batcher:    batcher,
-		selfZID:    cfg.ZID,
-		maxMsgSz:   cfg.MaxMsgSz,
 		snMask:     snMask,
 		linkClosed: make(chan struct{}),
-		writerDone: make(chan struct{}),
 	}
 	joinInterval := time.Duration(cfg.LeaseMillis) * time.Millisecond / time.Duration(cfg.KeepAliveDivisor)
 
 	rt.wg.Go(func() { rt.runJoinSendLoop(ctx, cfg, joinInterval) })
 	rt.wg.Go(func() { rt.runReadLoop(ctx, cfg) })
 	rt.wg.Go(func() { rt.runEvictionLoop(ctx, cfg) })
-	// transport.WriterLoop's drain channel is never closed — multicast is
-	// fire-and-forget, no graceful flush semantics. linkClosed acts as
-	// the stop signal.
-	neverDrain := make(chan struct{})
+	// The writer gets no drain channel: multicast is fire-and-forget, so
+	// there is no graceful flush. linkClosed stops it, and Close waits
+	// through wg.
 	rt.wg.Go(func() {
-		transport.WriterLoop(rt.outQ, rt.batcher, rt.txLink, rt.linkClosed, neverDrain, rt.writerDone, rt.logger)
+		transport.WriterLoop(rt.outQ, rt.batcher, rt.txLink, rt.linkClosed, nil, make(chan struct{}), rt.logger)
 	})
 	return rt, nil
 }
@@ -218,30 +203,22 @@ func laneSeedsFromSNs(sns wire.LaneSNs) [8][2]uint64 {
 func (rt *Runtime) runJoinSendLoop(ctx context.Context, cfg Config, interval time.Duration) {
 	body, err := encodeJoin(cfg)
 	if err != nil {
-		rt.logger.Warn("multicast: encode initial JOIN failed", "err", err)
+		rt.logger.Warn("multicast: encode JOIN failed", "err", err)
 		return
-	}
-	if err := rt.txLink.WriteBatch(body); err != nil {
-		rt.logger.Debug("multicast: initial JOIN send failed", "err", err)
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
+		if err := rt.txLink.WriteBatch(body); err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			rt.logger.Debug("multicast: JOIN send failed", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			body, err := encodeJoin(cfg)
-			if err != nil {
-				rt.logger.Warn("multicast: encode JOIN failed", "err", err)
-				continue
-			}
-			if err := rt.txLink.WriteBatch(body); err != nil {
-				if errors.Is(err, net.ErrClosed) {
-					return
-				}
-				rt.logger.Debug("multicast: JOIN send failed", "err", err)
-			}
 		}
 	}
 }
@@ -383,7 +360,7 @@ func (rt *Runtime) pushFragment(entry *PeerEntry, lane transport.LaneKey, sn uin
 	entry.reasmMu.Lock()
 	defer entry.reasmMu.Unlock()
 	if entry.reasm == nil {
-		entry.reasm = transport.NewReassembler(rt.maxMsgSz, rt.snMask)
+		entry.reasm = transport.NewReassembler(transport.DefaultMaxMessageSize, rt.snMask)
 	}
 	complete, err := entry.reasm.Push(lane, sn, more, body)
 	if err != nil {

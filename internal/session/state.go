@@ -14,7 +14,6 @@ type State int32
 
 const (
 	StateInit State = iota
-	StateDialing
 	StateHandshaking
 	StateActive
 	StateReconnecting
@@ -25,8 +24,6 @@ func (s State) String() string {
 	switch s {
 	case StateInit:
 		return "Init"
-	case StateDialing:
-		return "Dialing"
 	case StateHandshaking:
 		return "Handshaking"
 	case StateActive:

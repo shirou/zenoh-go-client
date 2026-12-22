@@ -30,11 +30,8 @@ type PublisherOptions = PutOptions
 
 // DeclarePublisher returns a Publisher bound to keyExpr.
 func (s *Session) DeclarePublisher(keyExpr KeyExpr, opts *PublisherOptions) (*Publisher, error) {
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 	id := s.inner.IDs().AllocInterestID()
 

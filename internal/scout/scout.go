@@ -31,9 +31,6 @@ import (
 // matching zenoh-rust's DEFAULT_MULTICAST_IPV4_ADDRESS.
 const DefaultMulticastAddressV4 = "224.0.0.224:7446"
 
-// DefaultMulticastAddressV6 is the IPv6 equivalent (link-local scope).
-const DefaultMulticastAddressV6 = "[ff02::224]:7446"
-
 // DefaultInterval is the SCOUT retransmission period.
 const DefaultInterval = time.Second
 

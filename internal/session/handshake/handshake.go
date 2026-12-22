@@ -366,9 +366,8 @@ func sendClose(lnk link.Link, reason uint8) error {
 	return writeTransport(lnk, &wire.Close{Session: true, Reason: reason})
 }
 
-// CloseReasonErr is the internal-transport equivalent of zenoh.ZError with
-// a CLOSE reason code. Session-layer code wraps this into zenoh.ZError when
-// surfacing it to the public API.
+// CloseReasonErr reports that the handshake ended with a CLOSE, sent by
+// either side.
 type CloseReasonErr struct {
 	Reason uint8
 }

@@ -15,15 +15,11 @@ import (
 // the multicast group. Populated/refreshed by JOIN reception, evicted by
 // lease expiry.
 type PeerEntry struct {
-	ZID        wire.ZenohID
-	WhatAmI    wire.WhatAmI
-	LeaseMs    uint64
-	BatchSize  uint16
-	Resolution wire.Resolution
-	LaneSNs    *wire.LaneSNs // nil when JOIN omits the QoS lane SN ext
-	NextSNRel  uint64
-	NextSNBE   uint64
-	SrcAddr    *net.UDPAddr
+	ZID     wire.ZenohID
+	WhatAmI wire.WhatAmI
+	LeaseMs uint64
+	LaneSNs *wire.LaneSNs // nil when JOIN omits the QoS lane SN ext
+	SrcAddr *net.UDPAddr
 	// LastSeenUnixMs is the JOIN reception wallclock; eviction uses it
 	// against LeaseMs.
 	LastSeenUnixMs atomic.Int64
@@ -93,14 +89,10 @@ func (t *PeerTable) Insert(j *wire.Join, src *net.UDPAddr) (*PeerEntry, bool) {
 		leaseMs *= 1000
 	}
 	entry := &PeerEntry{
-		ZID:        wire.ZenohID{Bytes: bytes.Clone(j.ZID.Bytes)},
-		WhatAmI:    j.WhatAmI,
-		LeaseMs:    leaseMs,
-		BatchSize:  j.BatchSize,
-		Resolution: j.Resolution,
-		NextSNRel:  j.NextSNRel,
-		NextSNBE:   j.NextSNBE,
-		SrcAddr:    src,
+		ZID:     wire.ZenohID{Bytes: bytes.Clone(j.ZID.Bytes)},
+		WhatAmI: j.WhatAmI,
+		LeaseMs: leaseMs,
+		SrcAddr: src,
 	}
 	if t.dispatchFor != nil {
 		entry.dispatch = t.dispatchFor(entry.ZID)

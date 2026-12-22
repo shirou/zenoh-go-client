@@ -71,11 +71,8 @@ type Querier struct {
 
 // DeclareQuerier returns a Querier bound to keyExpr.
 func (s *Session) DeclareQuerier(keyExpr KeyExpr, opts *QuerierOptions) (*Querier, error) {
-	if s.closed.Load() {
-		return nil, ErrSessionClosed
-	}
-	if keyExpr.IsZero() {
-		return nil, ErrInvalidKeyExpr
+	if err := s.checkUsable(keyExpr); err != nil {
+		return nil, err
 	}
 	id := s.inner.IDs().AllocInterestID()
 	if opts == nil {

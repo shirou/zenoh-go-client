@@ -166,14 +166,3 @@ func (r *Reader) Skip(n int) error {
 	r.off += n
 	return nil
 }
-
-// SubReader returns a new Reader covering the next n bytes. The parent's
-// offset is advanced by n. Use this when parsing a length-prefixed payload
-// whose interior must not be over-read.
-func (r *Reader) SubReader(n int) (*Reader, error) {
-	b, err := r.ReadN(n)
-	if err != nil {
-		return nil, err
-	}
-	return NewReader(b), nil
-}

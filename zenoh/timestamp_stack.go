@@ -99,7 +99,7 @@ func (s TimestampStack) Records() []TimestampStackRecord {
 			if err != nil {
 				continue
 			}
-			rec.ts = NewTimeStamp(ts.NTP64, IdFromWireID(ts.ZID))
+			rec.ts = NewTimeStamp(ts.NTP64, idFromWireID(ts.ZID))
 		}
 		out = append(out, rec)
 	}

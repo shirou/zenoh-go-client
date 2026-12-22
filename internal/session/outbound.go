@@ -3,7 +3,6 @@ package session
 import (
 	"context"
 	"errors"
-	goruntime "runtime"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -124,9 +123,8 @@ func (s *Session) SendControlTo(target EntityReplayTarget, msg Message) error {
 // A message that congestion may drop (see SendQoS) and that a link had no
 // room for is counted in the traffic statistics. That is not an error.
 //
-// Multicast is best-effort: a full-OutQ drop is recorded against the
-// runtime's Dropped() counter and surfaces as a missed delivery, but is
-// never counted as delivered and never causes an error on its own.
+// Multicast is best-effort: a full-OutQ drop is counted in the traffic
+// statistics too, and never counts as delivered.
 func (s *Session) Broadcast(ctx context.Context, msg, aliasedMsg Message, alias *LocalAlias, qos SendQoS) error {
 	_, err := s.broadcast(ctx, msg, aliasedMsg, alias, qos)
 	return err
@@ -301,19 +299,6 @@ func (s *Session) sendToPeer(ctx context.Context, peerZID string, msg Message, q
 // then discarded (sent is false and err nil); any other message waits
 // until there is room, the link closes or ctx is done.
 func (s *Session) deliverEncoded(ctx context.Context, rt *Runtime, encoded []byte, qos SendQoS) (sent bool, err error) {
-	// The orchestrator never closes OutQ — shutdown is signalled solely
-	// through LinkClosed — so the select below cannot panic on send-to-
-	// closed. The recover stays as a narrow safety net in case a future
-	// regression reintroduces the close.
-	defer func() {
-		if r := recover(); r != nil {
-			if _, ok := r.(goruntime.Error); ok {
-				sent, err = false, ErrConnectionLost
-				return
-			}
-			panic(r)
-		}
-	}()
 	item := qos.outbound(encoded)
 	var giveUp <-chan time.Time
 	if qos.droppable() {
@@ -355,18 +340,8 @@ func (s *Session) BroadcastFarewellClose() {
 	}
 }
 
-// farewellTo enqueues closeBytes on rt without blocking. The orchestrator
-// never closes OutQ (shutdown is signalled solely through LinkClosed), so
-// the send cannot panic on send-to-closed; the recover stays as a narrow
-// safety net in case a future regression reintroduces the close.
+// farewellTo enqueues closeBytes on rt without blocking.
 func farewellTo(rt *Runtime, closeBytes []byte) {
-	defer func() {
-		if r := recover(); r != nil {
-			if _, ok := r.(goruntime.Error); !ok {
-				panic(r)
-			}
-		}
-	}()
 	select {
 	case <-rt.LinkClosed:
 		return

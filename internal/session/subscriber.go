@@ -16,14 +16,6 @@ import (
 // raw suffix text.
 //
 // Payload aliases the reader buffer unless the subscriber callback copies.
-//
-// SourceZID is populated when the PUSH was received over a multicast
-// transport (so the originating peer's ZID is meaningful and recoverable
-// from the datagram source). For unicast PUSHes it is the zero value —
-// the unicast Runtime is already keyed by peer ZID, so there is no
-// useful additional source information at this level. The field is not
-// yet surfaced through the public Sample API; it exists as a hook for
-// future per-peer matching-registry accounting and for tests.
 type PushSample struct {
 	KeyExpr       string
 	ParsedKeyExpr keyexpr.KeyExpr
@@ -31,7 +23,6 @@ type PushSample struct {
 	Payload       []byte
 	Encoding      *wire.Encoding
 	Timestamp     *wire.Timestamp
-	SourceZID     wire.ZenohID
 	// Attachment aliases the reader buffer like Payload.
 	Attachment    []byte
 	HasAttachment bool
@@ -70,7 +61,6 @@ type DeliverFn func(PushSample)
 
 // subscriberEntry tracks one registered subscriber.
 type subscriberEntry struct {
-	id      uint32
 	keyExpr keyexpr.KeyExpr
 	deliver DeliverFn
 	origin  Locality
@@ -103,7 +93,7 @@ func (s *Session) regSubscribers() *subscribers {
 func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver DeliverFn, origin Locality) {
 	reg := s.regSubscribers()
 	reg.mu.Lock()
-	reg.byID[id] = &subscriberEntry{id: id, keyExpr: ke, deliver: deliver, origin: origin}
+	reg.byID[id] = &subscriberEntry{keyExpr: ke, deliver: deliver, origin: origin}
 	reg.mu.Unlock()
 }
 
@@ -156,9 +146,6 @@ func (s *Session) hasMatchingSubscriber(pushKE keyexpr.KeyExpr, local bool) bool
 // source session dispatches locally before sending to the wire, and
 // zenohd's egress_filter prevents the wire echo from producing a second
 // delivery.
-//
-// SourceZID identifies the publishing session as the source for any
-// downstream per-peer accounting; callers pass their own ZID.
 func (s *Session) DispatchLocalPush(pushKE keyexpr.KeyExpr, sample PushSample) {
 	s.dispatchPush(pushKE, sample, true)
 }

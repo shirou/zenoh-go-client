@@ -50,7 +50,7 @@ func (s SourceInfo) Id() EntityGlobalId { return s.id }
 func (s SourceInfo) Sn() uint32 { return s.sn }
 
 func (s SourceInfo) toWire() wire.SourceInfo {
-	return wire.SourceInfo{ZID: s.id.zid.ToWireID(), EID: s.id.eid, SN: s.sn}
+	return wire.SourceInfo{ZID: s.id.zid.toWireID(), EID: s.id.eid, SN: s.sn}
 }
 
 // sourceInfoFromWire copies what w aliases. ok is false for a nil w.
@@ -58,5 +58,5 @@ func sourceInfoFromWire(w *wire.SourceInfo) (s SourceInfo, ok bool) {
 	if w == nil {
 		return SourceInfo{}, false
 	}
-	return NewSourceInfo(NewEntityGlobalId(IdFromWireID(w.ZID), w.EID), w.SN), true
+	return NewSourceInfo(NewEntityGlobalId(idFromWireID(w.ZID), w.EID), w.SN), true
 }

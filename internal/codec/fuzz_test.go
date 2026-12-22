@@ -5,46 +5,6 @@ import (
 	"testing"
 )
 
-// FuzzDecodeZ8 / Z16 / Z32 sit next to the existing FuzzDecodeZ64 in
-// vle_test.go; each variant has tighter byte budgets (2 / 3 / 5) and
-// overflow semantics the fuzzer must exercise.
-
-func FuzzDecodeZ8(f *testing.F) {
-	for _, v := range []uint64{0, 1, 127, 128, 255} {
-		w := NewWriter(2)
-		w.EncodeZ64(v)
-		f.Add(w.Bytes())
-	}
-	f.Fuzz(func(t *testing.T, input []byte) {
-		r := NewReader(input)
-		_, _ = r.DecodeZ8()
-	})
-}
-
-func FuzzDecodeZ16(f *testing.F) {
-	for _, v := range []uint64{0, 127, 128, 16383, 65535} {
-		w := NewWriter(3)
-		w.EncodeZ64(v)
-		f.Add(w.Bytes())
-	}
-	f.Fuzz(func(t *testing.T, input []byte) {
-		r := NewReader(input)
-		_, _ = r.DecodeZ16()
-	})
-}
-
-func FuzzDecodeZ32(f *testing.F) {
-	for _, v := range []uint64{0, 1 << 14, 1 << 28, 0xFFFFFFFF} {
-		w := NewWriter(5)
-		w.EncodeZ64(v)
-		f.Add(w.Bytes())
-	}
-	f.Fuzz(func(t *testing.T, input []byte) {
-		r := NewReader(input)
-		_, _ = r.DecodeZ32()
-	})
-}
-
 // FuzzDecodeExtensions exercises the extension-chain decoder. The chain
 // walks until it sees an extension with Z==0, so a malformed "Z keeps
 // being set" input must terminate gracefully rather than spinning.

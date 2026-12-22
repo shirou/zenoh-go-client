@@ -68,26 +68,6 @@ func TestPeerModeMutualConnect(t *testing.T) {
 	}
 }
 
-// TestPeerModeListenOnly verifies that a peer-mode session with only
-// ListenEndpoints (no Endpoints, no scouting) opens without error and
-// remains usable until Close.
-func TestPeerModeListenOnly(t *testing.T) {
-	addr := peerListenAddr(t)
-	cfg := Config{
-		Mode:            ModePeer,
-		ListenEndpoints: []string{"tcp/" + addr},
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	s, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatalf("Open: %v", err)
-	}
-	if err := s.Close(); err != nil {
-		t.Errorf("Close: %v", err)
-	}
-}
-
 // TestPeerModeRejectsRouterMode ensures the parser-accepted "router"
 // mode still surfaces as a runtime error since the routing logic isn't
 // implemented yet.

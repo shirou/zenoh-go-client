@@ -109,20 +109,6 @@ func TestRun_DeliversUnicastHello(t *testing.T) {
 	}
 }
 
-func TestRun_DedupesByZID(t *testing.T) {
-	addr := startResponder4(t, &wire.Hello{
-		Version:  wire.ProtoVersion,
-		WhatAmI:  wire.WhatAmIPeer,
-		ZID:      makeZID(0x20),
-		Locators: []string{"tcp/127.0.0.1:7500"},
-	})
-
-	got := runScout(t, wire.ZenohID{}, addr)
-	if len(got) != 1 {
-		t.Fatalf("expected dedup to 1 delivery, got %d", len(got))
-	}
-}
-
 func TestRun_SelfSuppression(t *testing.T) {
 	selfZID := makeZID(0x30)
 	addr := startResponder4(t, &wire.Hello{

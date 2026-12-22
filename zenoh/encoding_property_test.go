@@ -115,15 +115,3 @@ func TestEncodingWithSchemaProperties(t *testing.T) {
 		}
 	}, pbt.CheckCoverage())
 }
-
-// TestEncodingEmptySchemaLiteral keeps the counterexample that showed an
-// empty schema is dropped, saved under testdata/pbt as well.
-func TestEncodingEmptySchemaLiteral(t *testing.T) {
-	e := NewEncodingFromString("application/cbor;")
-	if e != EncodingApplicationCbor {
-		t.Fatalf("parse %q = %+v, want %+v", "application/cbor;", e, EncodingApplicationCbor)
-	}
-	if got := e.String(); got != "application/cbor" {
-		t.Fatalf("String = %q, want %q", got, "application/cbor")
-	}
-}

@@ -6,44 +6,11 @@ import (
 	"testing"
 )
 
-func TestParsePrimitives(t *testing.T) {
+// Lone surrogates, which TestParseReadsEveryJSON5Spelling does not generate.
+func TestParseLoneSurrogates(t *testing.T) {
 	cases := map[string]any{
-		`"abc"`:                     "abc",
-		`'abc'`:                     "abc",
-		`""`:                        "",
-		`'\n'`:                      "\n",
-		`"\t"`:                      "\t",
-		`"A"`:                       "A",
-		`"\x41"`:                    "A",
-		`"\xe9"`:                    "é", // a code point, not a byte
-		`"\ud83d\ude00"`:            "😀", // surrogate pair
-		`"\ud83d!"`:                 "\uFFFD!",
-		`"\ud83d\u0041"`:            "\uFFFDA",
-		`"line1\` + "\n" + `line2"`: "line1line2", // line continuation
-		`42`:                        int64(42),
-		`-7`:                        int64(-7),
-		`+5`:                        int64(5),
-		`0x10`:                      int64(16),
-		`0xDEADBEEF`:                int64(0xDEADBEEF),
-		`3.14`:                      3.14,
-		`-0.5`:                      -0.5,
-		`.5`:                        0.5,
-		`5.`:                        5.0,
-		`1e3`:                       1000.0,
-		`1.5e-2`:                    0.015,
-		`true`:                      true,
-		`false`:                     false,
-		`null`:                      nil,
-		`{}`:                        map[string]any{},
-		`[]`:                        []any(nil),
-		`[1, 2, 3,]`:                []any{int64(1), int64(2), int64(3)},
-		`{a: 1, b: 2,}`:             map[string]any{"a": int64(1), "b": int64(2)},
-		`{"quoted": 1}`:             map[string]any{"quoted": int64(1)},
-		`[[1, 2], [3]]`:             []any{[]any{int64(1), int64(2)}, []any{int64(3)}},
-		`{"a": {"b": 1}}`:           map[string]any{"a": map[string]any{"b": int64(1)}},
-
-		// A line continuation inside a surrogate pair adds nothing.
-		`"\ud83d\` + "\n" + `\ude00"`: "😀",
+		`"\ud83d!"`:      "\uFFFD!",
+		`"\ud83d\u0041"`: "\uFFFDA",
 	}
 	for src, want := range cases {
 		t.Run(src, func(t *testing.T) {
@@ -55,65 +22,6 @@ func TestParsePrimitives(t *testing.T) {
 				t.Errorf("Parse(%q) = %#v, want %#v", src, got, want)
 			}
 		})
-	}
-}
-
-func TestParseCommentVariants(t *testing.T) {
-	// Comments must be accepted between every structural token.
-	src := `
-		// before root
-		{
-			/* between fields */
-			a: 1, // inline after value
-			b /* between key and colon */ : /* between colon and value */ 2,
-			c: [
-				1, // inside array
-				/* between elements */
-				2,
-			],
-			d: { /* empty object with comment */ },
-		}
-		// trailing
-	`
-	v, err := Parse(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]any{
-		"a": int64(1),
-		"b": int64(2),
-		"c": []any{int64(1), int64(2)},
-		"d": map[string]any{},
-	}
-	if !reflect.DeepEqual(v, want) {
-		t.Errorf("parsed = %#v, want %#v", v, want)
-	}
-}
-
-func TestParseDeeplyNested(t *testing.T) {
-	// 16 levels of nesting exercises recursive descent without a stack limit.
-	const depth = 16
-	var b strings.Builder
-	for range depth {
-		b.WriteString("{ a: ")
-	}
-	b.WriteString("42")
-	for range depth {
-		b.WriteString(" }")
-	}
-	v, err := Parse(b.String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range depth {
-		m, ok := v.(map[string]any)
-		if !ok {
-			t.Fatalf("level %d not a map: %T", i, v)
-		}
-		v = m["a"]
-	}
-	if v != int64(42) {
-		t.Errorf("leaf = %v, want 42", v)
 	}
 }
 

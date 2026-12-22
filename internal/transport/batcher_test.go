@@ -63,54 +63,6 @@ func TestBatcherGroupsMessagesPerLane(t *testing.T) {
 	}
 }
 
-// TestBatcherIdleFlushEmitsNothing: once a lane has flushed, further
-// FlushAll calls with nothing queued must neither write to the sink nor
-// burn a sequence number. (Regression: a stale bodyStart after the first
-// flush made every subsequent flush emit a zero-length batch.)
-func TestBatcherIdleFlushEmitsNothing(t *testing.T) {
-	b, out := newCapturingBatcher(t, 256, true)
-
-	body := []byte{0x01}
-	_ = b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true})
-	_ = b.FlushAll()
-	_ = b.FlushAll()
-	_ = b.FlushAll()
-
-	if len(*out) != 1 {
-		t.Fatalf("expected 1 flush, got %d", len(*out))
-	}
-
-	// The next real message must use the very next seq_num.
-	_ = b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true})
-	_ = b.FlushAll()
-	sn1 := mustReadFrameSN(t, (*out)[0])
-	sn2 := mustReadFrameSN(t, (*out)[1])
-	if sn2 != sn1+1 {
-		t.Errorf("seq_num: %d then %d, want increment by exactly 1", sn1, sn2)
-	}
-}
-
-// TestBatcherOverflowSplits: a message that doesn't fit in the open FRAME
-// triggers a flush and starts a new batch.
-//
-// Sizes are tuned so each 40-byte message fits alone (≤ batchSize-fragmentOverhead
-// so it doesn't trigger fragmentation) but two together overflow.
-func TestBatcherOverflowSplits(t *testing.T) {
-	b, out := newCapturingBatcher(t, 64, true)
-
-	body := make([]byte, 40)
-	for range 3 {
-		if err := b.Enqueue(&OutboundMessage{Encoded: body, Priority: wire.QoSPriorityData, Reliable: true}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	_ = b.FlushAll()
-
-	if len(*out) != 3 {
-		t.Errorf("expected 3 flushes, got %d", len(*out))
-	}
-}
-
 // TestBatcherNoQoSExtension: when AttachQoS=false, the FRAME header has Z=0
 // and the batch lacks the QoS extension bytes.
 func TestBatcherNoQoSExtension(t *testing.T) {

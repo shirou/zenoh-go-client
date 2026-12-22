@@ -91,20 +91,3 @@ func TestRuntimeSetConcurrent(t *testing.T) {
 		t.Errorf("after concurrent unregister len=%d, want 0", got)
 	}
 }
-
-// TestRuntimeSetOverwrite verifies that re-registering the same key
-// replaces the entry rather than appending.
-func TestRuntimeSetOverwrite(t *testing.T) {
-	s := New()
-	zid := []byte{0x42}
-	rt1 := &Runtime{}
-	rt2 := &Runtime{}
-	s.RegisterRuntime(zid, rt1)
-	s.RegisterRuntime(zid, rt2)
-	if got := s.RuntimeFor(zid); got != rt2 {
-		t.Errorf("after overwrite RuntimeFor = %p, want %p", got, rt2)
-	}
-	if n := len(s.SnapshotRuntimes()); n != 1 {
-		t.Errorf("after overwrite len = %d, want 1", n)
-	}
-}

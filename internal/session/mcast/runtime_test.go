@@ -345,10 +345,9 @@ func TestEncodeJoinQoSExtension(t *testing.T) {
 func TestMulticastCountsQueueFullDrops(t *testing.T) {
 	var stats transport.TrafficStats
 	rt := &Runtime{
-		outQ:       make(chan transport.OutboundItem), // no reader: always full
-		linkClosed: make(chan struct{}),
-		stats:      &stats,
-		logger:     slog.New(slog.DiscardHandler),
+		outQ:   make(chan transport.OutboundItem), // no reader: always full
+		stats:  &stats,
+		logger: slog.New(slog.DiscardHandler),
 	}
 	if rt.Enqueue(transport.OutboundItem{NetworkMsg: &transport.OutboundMessage{Encoded: []byte{0x1d}}}) {
 		t.Fatal("Enqueue on a full queue succeeded")
@@ -356,6 +355,19 @@ func TestMulticastCountsQueueFullDrops(t *testing.T) {
 	rt.Enqueue(transport.OutboundItem{RawBatch: []byte{0x01}})
 	if got := stats.Snapshot().TxDropped; got != 1 {
 		t.Errorf("TxDropped = %d, want 1", got)
+	}
+}
+
+// A closed runtime takes nothing, though its queue has room.
+func TestEnqueueAfterClose(t *testing.T) {
+	_, rt := startMulticast(t, testGroup("224.0.0.237", 20200), wire.ZenohID{Bytes: []byte{1}})
+	if err := rt.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 32 { // a select that also sees the room picks at random
+		if rt.Enqueue(transport.OutboundItem{}) {
+			t.Fatal("Enqueue succeeded")
+		}
 	}
 }
 

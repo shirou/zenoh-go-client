@@ -299,12 +299,15 @@ func (s *Session) sendToPeer(ctx context.Context, peerZID string, msg Message, q
 // then discarded (sent is false and err nil); any other message waits
 // until there is room, the link closes or ctx is done.
 func (s *Session) deliverEncoded(ctx context.Context, rt *Runtime, encoded []byte, qos SendQoS) (sent bool, err error) {
+	// A select alone would pick at random between room in the queue and a
+	// link that is already closed.
+	if rt.sendsAreOver() {
+		return false, ErrConnectionLost
+	}
 	item := qos.outbound(encoded)
 	var giveUp <-chan time.Time
 	if qos.droppable() {
 		select {
-		case <-rt.LinkClosed:
-			return false, ErrConnectionLost
 		case rt.OutQ <- item:
 			return true, nil
 		default:
@@ -320,6 +323,10 @@ func (s *Session) deliverEncoded(ctx context.Context, rt *Runtime, encoded []byt
 		s.stats.AddTxDropped(1)
 		return false, nil
 	case <-rt.LinkClosed:
+		return false, ErrConnectionLost
+	case <-rt.writerDone:
+		// LinkClosed is not enough: the reader sends too, and would wait
+		// here for its own exit.
 		return false, ErrConnectionLost
 	case <-ctx.Done():
 		return false, ctx.Err()
@@ -342,14 +349,11 @@ func (s *Session) BroadcastFarewellClose() {
 
 // farewellTo enqueues closeBytes on rt without blocking.
 func farewellTo(rt *Runtime, closeBytes []byte) {
-	select {
-	case <-rt.LinkClosed:
+	if rt.sendsAreOver() {
 		return
-	default:
 	}
 	select {
 	case rt.OutQ <- transport.OutboundItem{RawBatch: closeBytes}:
-	case <-rt.LinkClosed:
 	default:
 	}
 }

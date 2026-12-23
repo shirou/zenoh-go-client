@@ -28,10 +28,29 @@ type EntityReplayTarget interface {
 // The hot Put / Get paths still use deliverEncoded directly because
 // they need caller-context cancellation as well.
 func (rt *Runtime) Enqueue(item transport.OutboundItem) bool {
+	if rt.sendsAreOver() {
+		return false // the select may prefer room in the queue
+	}
 	select {
 	case rt.OutQ <- item:
 		return true
 	case <-rt.LinkClosed:
+		return false
+	case <-rt.writerDone:
+		return false
+	}
+}
+
+// sendsAreOver reports whether nothing queued from now on will be sent:
+// the reader exited, or the writer did. On a shutdown the writer goes
+// first, and the reader finishes the message it is dispatching.
+func (rt *Runtime) sendsAreOver() bool {
+	select {
+	case <-rt.LinkClosed:
+		return true
+	case <-rt.writerDone:
+		return true
+	default:
 		return false
 	}
 }

@@ -47,15 +47,25 @@ func TestParseMetadata(t *testing.T) {
 	}
 }
 
-// zenoh's locator syntax does not define a '#' fragment separator. The
-// parser must not try to interpret '#'; '#' inside an address or metadata
-// value is passed through unchanged.
-func TestParseNoFragmentHandling(t *testing.T) {
-	// '#' before '?' is part of the address — but '#' is not a valid char
-	// in a host:port address so validateHostPort will reject it. Test that
-	// the parser doesn't silently strip it.
+func TestParseSerial(t *testing.T) {
+	loc, err := Parse("serial//dev/ttyUSB0?rel=1#baudrate=115200;exclusive=false")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loc.Address != "/dev/ttyUSB0" || loc.Metadata["rel"] != "1" ||
+		loc.Config["baudrate"] != "115200" || loc.Config["exclusive"] != "false" {
+		t.Errorf("Parse = %+v", loc)
+	}
+}
+
+// Only serial links have settings after '#'. For the others the parser must
+// not drop them silently.
+func TestParseRejectsConfigOfOtherSchemes(t *testing.T) {
 	if _, err := Parse("quic/host:7443#a=1"); err == nil {
 		t.Error("Parse should reject '#' in address")
+	}
+	if loc, err := Parse("unixsock-stream//tmp/z#1.sock"); err != nil || loc.Address != "/tmp/z#1.sock" {
+		t.Errorf("Unix socket path with '#': %+v, %v", loc, err)
 	}
 }
 

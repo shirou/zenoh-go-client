@@ -150,8 +150,8 @@ Runnable variants live under [`examples/`](examples/):
 ### Transport
 
 - TCP, [TLS](#tls) including mutual TLS, [Unix domain sockets](#unix-socket),
-  [UDP](#udp) and [WebSocket](#websocket), for dialing and, in peer mode, for
-  listening;
+  [UDP](#udp), [serial lines](#serial) (Linux only) and
+  [WebSocket](#websocket), for dialing and, in peer mode, for listening;
   WebSocket over TLS (`wss/`) for dialing through a proxy
 - [UDP multicast](#multicast-peer) between peers
 - [User/password authentication](#authentication) and
@@ -548,7 +548,7 @@ it learns through scouting or gossip. For TLS-only operation, turn both off
 (`MulticastMode: MulticastOff`, `Gossip.Disabled`) and list only `tls/` endpoints;
 `transport/link/protocols` is not supported. `use_public_pki`,
 `so_sndbuf` / `so_rcvbuf` and per-endpoint settings after `#` in a
-locator are not supported either.
+`tls/` locator are not supported either.
 
 ### Unix socket
 
@@ -589,6 +589,36 @@ That includes declarations: a subscriber whose declaration is lost receives
 nothing until the session reconnects. Use UDP on networks that rarely drop
 packets, or for data where a late sample is worth less than a lost one. The
 reliable variant of zenoh-rust (`?rel=1`, which is QUIC) is not supported.
+
+### Serial
+
+`serial/<device>` reaches a zenohd or a zenoh-pico board at the other end of a
+serial line, on Linux only. One side listens and the other dials. A board that
+dials needs no router: a peer can listen for it.
+
+```go
+cfg := zenoh.Config{
+    Mode:            zenoh.ModePeer,
+    ListenEndpoints: []string{"serial//dev/ttyUSB0#baudrate=115200"},
+}
+```
+
+The settings after `#`, separated by `;`, are `baudrate` (9600 if left out) and
+`exclusive` (`true` if left out), which keeps other programs from opening the
+device. `tout` and `release_on_close` of zenoh-rust are accepted and ignored;
+any other setting is an error. An absolute path makes the locator start with
+`serial//`.
+
+A listener keeps the device open between links, since opening it restarts many
+boards, and opens it again after a USB adapter was unplugged.
+
+A line carries one link at a time. Damaged frames are dropped and nothing is
+retransmitted, so what applies to a lost datagram under [UDP](#udp) applies here
+too. Neither end notices that the other is gone until the lease expires, unless
+the other says so or dials again.
+
+The Docker images of zenohd are built without serial support. Build zenohd with
+`--features zenoh/transport_serial`.
 
 ### WebSocket
 
@@ -780,7 +810,7 @@ prometheus.MustRegister(prometheus.NewCounterFunc(
 - **Queries over multicast** — Get, replies, and requests for the state of
   other peers are ignored on a multicast group
 - **`CancellationToken`** on `Querier.Get` and `Liveliness.Get`
-- **QUIC**, reliable UDP (`udp/…?rel=1`) and **serial** transports
+- **QUIC** and reliable UDP (`udp/…?rel=1`) transports
 - **Multihop gossip** (`scouting/gossip/multihop`)
 - **Public-key authentication** (`transport/auth/pubkey`)
 - **Low-latency mode**

@@ -1,5 +1,5 @@
 // Package locator parses zenoh locator strings of the form
-// "<scheme>/<address>[?metadata]".
+// "<scheme>/<address>[?metadata]", for serial also with "#config" at the end.
 //
 // All schemes defined by zenoh are accepted by the parser from day 1 so that
 // configuration files stay compatible when new transport backends are added.
@@ -47,6 +47,7 @@ type Locator struct {
 	Scheme   Scheme
 	Address  string            // host:port, /path/socket, device-name, ...
 	Metadata map[string]string // ?k=v;k=v (optional, parsed but not interpreted)
+	Config   map[string]string // #k=v;k=v (serial only)
 }
 
 // Parse parses a locator string.
@@ -59,8 +60,15 @@ type Locator struct {
 //	tls/host:7447?cert_name=foo
 //	quic/host:7443?iface=en0
 //	unixsock-stream//tmp/zenoh.sock
+//	serial//dev/ttyUSB0#baudrate=115200
 func Parse(s string) (Locator, error) {
-	rest, metaStr, _ := strings.Cut(s, "?")
+	// The settings after '#' are not supported for the other schemes, and a
+	// Unix socket path may contain it.
+	rest, configStr := s, ""
+	if strings.HasPrefix(s, string(SchemeSerial)+"/") {
+		rest, configStr, _ = strings.Cut(s, "#")
+	}
+	rest, metaStr, _ := strings.Cut(rest, "?")
 
 	scheme, address, ok := strings.Cut(rest, "/")
 	if !ok {
@@ -87,10 +95,12 @@ func Parse(s string) (Locator, error) {
 		Scheme:   sch,
 		Address:  address,
 		Metadata: parseKV(metaStr),
+		Config:   parseKV(configStr),
 	}, nil
 }
 
-// String reconstructs the locator canonical string (without metadata).
+// String reconstructs the locator canonical string (without metadata and
+// config).
 func (l Locator) String() string {
 	return string(l.Scheme) + "/" + l.Address
 }

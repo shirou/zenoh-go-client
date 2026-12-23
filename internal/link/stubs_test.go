@@ -15,14 +15,7 @@ func TestStubDialers(t *testing.T) {
 			if d == nil {
 				t.Fatalf("no dialer for %q", s)
 			}
-			var addr string
-			switch s {
-			case locator.SchemeSerial:
-				addr = "/dev/null"
-			default:
-				addr = "example.com:7447"
-			}
-			_, err := d.Dial(context.Background(), locator.Locator{Scheme: s, Address: addr}, LinkConfig{})
+			_, err := d.Dial(context.Background(), locator.Locator{Scheme: s, Address: "example.com:7447"}, LinkConfig{})
 			if err == nil {
 				t.Fatalf("%q stub dial should fail", s)
 			}
@@ -44,9 +37,5 @@ func TestStubListenerFactoryFails(t *testing.T) {
 		if err == nil {
 			t.Errorf("stub scheme %q.Listen should fail", s)
 		}
-	}
-	// Serial intentionally has no listener factory.
-	if f := ListenerFactoryFor(locator.SchemeSerial); f != nil {
-		t.Errorf("serial should have no listener factory, got %T", f)
 	}
 }

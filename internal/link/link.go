@@ -1,7 +1,8 @@
 // Package link provides the physical link abstraction over which Zenoh
-// batches are exchanged: TCP, TLS, Unix sockets, WebSocket, UDP unicast
-// and UDP multicast. A Link moves opaque batches; it knows nothing about the
-// messages inside them, so this package does not depend on internal/wire.
+// batches are exchanged: TCP, TLS, Unix sockets, WebSocket, UDP unicast and
+// multicast, and serial lines. A Link moves opaque batches; it knows nothing
+// about the messages inside them, so this package does not depend on
+// internal/wire.
 // Concrete implementations register themselves via RegisterDialer and
 // RegisterListenerFactory.
 package link
@@ -125,7 +126,7 @@ type ListenerFactory interface {
 var dialers = map[locator.Scheme]Dialer{}
 
 // listenerFactories is populated by init() functions of concrete link
-// files. Schemes that cannot listen (e.g. serial) simply do not register one.
+// files. A scheme that cannot listen does not register one.
 var listenerFactories = map[locator.Scheme]ListenerFactory{}
 
 // RegisterDialer registers a dialer for a given scheme. Called by link

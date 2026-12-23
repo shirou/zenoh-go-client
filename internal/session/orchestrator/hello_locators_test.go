@@ -30,7 +30,7 @@ func TestHelloLocators(t *testing.T) {
 		{"specific address", "192.0.2.7", []string{"tcp/198.51.100.1:7447"}, []string{"tcp/198.51.100.1:7447"}},
 		{"loopback address, scouter elsewhere", "192.0.2.7", []string{"tcp/127.0.0.1:7447"}, nil},
 		{"loopback address, scouter on this host", "192.0.2.1", []string{"tcp/127.0.0.1:7447"}, []string{"tcp/127.0.0.1:7447"}},
-		{"unix socket", "192.0.2.7", []string{"unixsock-stream//tmp/z.sock", "ws/192.0.2.1:80"}, []string{"ws/192.0.2.1:80"}},
+		{"paths on this host", "192.0.2.7", []string{"unixsock-stream//tmp/z.sock", "serial//dev/ttyS0", "ws/192.0.2.1:80"}, []string{"ws/192.0.2.1:80"}},
 		{"IPv4 wildcard, nearest first", "192.0.2.7", []string{"tcp/0.0.0.0:7447"},
 			[]string{"tcp/192.0.2.1:7447", "tcp/172.17.0.1:7447"}},
 		{"dual-stack wildcard", "2001:db8::7", []string{"tls/[::]:7447"},

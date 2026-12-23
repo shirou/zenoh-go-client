@@ -51,8 +51,8 @@ func helloLocators(bound []locator.Locator, ifaceAddrs []net.Addr, src net.IP) [
 
 	var out []string
 	for _, loc := range bound {
-		if loc.Scheme == locator.SchemeUnix {
-			continue
+		if loc.Scheme == locator.SchemeUnix || loc.Scheme == locator.SchemeSerial {
+			continue // a path on this host
 		}
 		ap, err := netip.ParseAddrPort(loc.Address)
 		if err != nil || !ap.Addr().IsUnspecified() {

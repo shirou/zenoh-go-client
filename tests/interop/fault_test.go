@@ -3,6 +3,7 @@
 package interop
 
 import (
+	"bytes"
 	"fmt"
 	"testing"
 	"time"
@@ -144,13 +145,12 @@ func TestFaultLatencyDelivery(t *testing.T) {
 }
 
 // TestFaultBandwidthLimit bounds the link to 1 Mbps (= 125 KB/s) and
-// publishes a payload several times that cap. The assertion is that the
-// whole payload arrives — not that it arrives in exactly one RTT — so
-// the test proves no bytes are dropped under backpressure.
+// publishes a payload that takes seconds to cross it. The assertion is
+// that the whole payload arrives, not how fast.
 func TestFaultBandwidthLimit(t *testing.T) {
 	tp := setupFaultProxy(t)
 	// 128 KB/s is close enough to 1 Mbps that a 256 KB payload completes
-	// under the 15 s ioTimeout even when router / encoding overhead is
+	// within the 15 s wait below even when router / encoding overhead is
 	// added on top.
 	addToxicPair(t, tp, "bw", "bandwidth", map[string]any{"rate": 128})
 
@@ -169,11 +169,9 @@ func TestFaultBandwidthLimit(t *testing.T) {
 	for i := range payload {
 		payload[i] = byte(i)
 	}
-	done := make(chan int, 1)
+	done := make(chan zenoh.Sample, 1)
 	sub, err := subSess.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
-		Call: func(s zenoh.Sample) {
-			done <- len(s.Payload().Bytes())
-		},
+		Call: func(s zenoh.Sample) { done <- s },
 	})
 	if err != nil {
 		t.Fatalf("DeclareSubscriber: %v", err)
@@ -182,7 +180,11 @@ func TestFaultBandwidthLimit(t *testing.T) {
 
 	time.Sleep(zenohtest.SubPropagationDelay)
 
-	pub, err := pubSess.DeclarePublisher(ke, nil)
+	// With the default, CongestionControlDrop, the router may drop the
+	// payload when the slow link to the subscriber is congested.
+	pub, err := pubSess.DeclarePublisher(ke, &zenoh.PublisherOptions{
+		CongestionControl: zenoh.CongestionControlBlock, HasCongestion: true,
+	})
 	if err != nil {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
@@ -195,8 +197,13 @@ func TestFaultBandwidthLimit(t *testing.T) {
 
 	select {
 	case got := <-done:
-		if got != payloadSize {
-			t.Errorf("payload size = %d, want %d", got, payloadSize)
+		if b := got.Payload().Bytes(); !bytes.Equal(b, payload) {
+			t.Errorf("payload differs from what was sent: got %d bytes, want %d", len(b), payloadSize)
+		}
+		// The router often delivers a droppable payload of this size too,
+		// so the arrival alone does not show that Block was in effect.
+		if cc := got.CongestionControl(); cc != zenoh.CongestionControlBlock {
+			t.Errorf("congestion control = %v, want Block", cc)
 		}
 		// Lower-bound sanity: 256 KB at 128 KB/s is at least ~1 s each
 		// way through the proxy. The upper bound is the 15 s timeout.
@@ -204,7 +211,9 @@ func TestFaultBandwidthLimit(t *testing.T) {
 			t.Logf("note: received in %v, bandwidth cap may not have applied", elapsed)
 		}
 	case <-time.After(15 * time.Second):
-		t.Fatal("no sample within 15s under 1 Mbps cap")
+		ps, ss := pubSess.Stats(), subSess.Stats()
+		t.Fatalf("no sample within 15s under 1 Mbps cap: publisher sent %d bytes and dropped %d messages, subscriber received %d bytes",
+			ps.TxBytes, ps.TxDropped, ss.RxBytes)
 	}
 }
 

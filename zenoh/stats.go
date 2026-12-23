@@ -15,12 +15,12 @@ type Stats struct {
 	// RxBytes and RxBatches count the batches read from links, likewise.
 	RxBytes   uint64 `json:"rx_bytes"`
 	RxBatches uint64 `json:"rx_batches"`
-	// TxDropped counts network messages queued for sending that never
-	// reached the link: those in a batch whose write failed, those
-	// discarded after it, and those refused by a full multicast queue.
-	// Each message queued on a link counts once, here or in Priorities,
-	// except one queued in the instant its link closes, which can be
-	// lost uncounted.
+	// TxDropped counts network messages that never reached the link:
+	// those dropped by congestion (see CongestionControlDrop), those in a
+	// batch whose write failed, those discarded after it, and those
+	// refused by a full multicast queue. Each message queued on a link
+	// counts once, here or in Priorities, except one queued in the instant
+	// its link closes, which can be lost uncounted.
 	TxDropped uint64 `json:"tx_dropped"`
 	// Priorities holds the network-message counters of each priority,
 	// indexed by Priority.

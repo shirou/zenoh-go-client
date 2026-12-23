@@ -323,7 +323,8 @@ sub, err := zenohext.Ext(session).DeclareAdvancedSubscriber(ke, zenoh.NewFifoCha
   token is dropped or the session ends
 - `DeclareSubscriber(keyExpr, handler, opts)` — a `Put` Sample for every
   matching token that appears and a `Delete` Sample when it is gone.
-  `opts.History` also delivers the tokens that already exist
+  `opts.History` also delivers the tokens that already exist. A client gets
+  no `Delete` for a token that went away while its link was down
 - `Get(keyExpr, opts)` / `GetWithContext` — one reply per token that is alive
 
 ### Matching Listener
@@ -464,7 +465,7 @@ goes out on `site/a/temp`, and a subscriber on `**` sees only what is below
 
 Keys this client does not know (e.g. most of `transport/*`, `routing/*`) are
 ignored, so a config file written for `zenohd` can be reused; a wrong value
-type at a known key is an error.
+type at a known key is an error. `InsertJSON5` also rejects an unknown key.
 
 ### TLS
 
@@ -685,8 +686,8 @@ has had since `Open` (unicast and multicast, across reconnects):
 - `Priorities[p]`: network messages and their encoded bytes on each
   priority. A message counts as sent once the batch carrying it is
   written to the link, and as received once it is handed to the session
-- `TxDropped`: network messages queued for sending that never reached the
-  link, because a write failed or the multicast queue was full
+- `TxDropped`: network messages that never reached the link, because
+  congestion dropped them, a write failed or the multicast queue was full
 
 Every message queued on a link counts once, either in `Priorities[p]` or
 in `TxDropped` (one queued in the instant its link closes can be lost

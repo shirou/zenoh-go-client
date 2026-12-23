@@ -43,27 +43,15 @@ type Session struct {
 	// multicast, for the session's whole life.
 	stats transport.TrafficStats
 
-	// Lazily-initialised registries — survive reconnects so entity
-	// re-declaration can iterate them.
-	subsOnce sync.Once
-	subs     *subscribers
-	qblsOnce sync.Once
-	qbls     *queryables
-
-	livelinessSubsOnce sync.Once
-	livelinessSubs     *livelinessSubs
-
-	localAliasesOnce sync.Once
-	localAliases     *localAliases
-
-	inboundTokensOnce sync.Once
-	inboundTokens     *inboundTokens
-
-	tokensOnce sync.Once
-	tokens     *tokens
-
-	matchingOnce sync.Once
-	matching     *matchingRegistry
+	// These registries survive reconnects so entity re-declaration can
+	// iterate them.
+	subs           *subscribers
+	qbls           *queryables
+	livelinessSubs *livelinessSubs
+	localAliases   *localAliases
+	inboundTokens  *inboundTokens
+	tokens         *tokens
+	matching       *matchingRegistry
 
 	// The Gets that still wait for replies.
 	gets           *gets
@@ -114,6 +102,18 @@ func New(opts ...Option) *Session {
 		userClose: make(chan struct{}),
 		logger:    slog.Default(),
 		runtimes:  make(map[string]*Runtime),
+
+		subs:           &subscribers{byID: map[uint32]*subscriberEntry{}},
+		qbls:           &queryables{byID: map[uint32]*queryableEntry{}},
+		livelinessSubs: &livelinessSubs{byID: map[uint32]*livelinessSubEntry{}},
+		localAliases: &localAliases{
+			byKey: map[string]*LocalAlias{},
+			byID:  map[uint16]*LocalAlias{},
+			past:  map[uint16]string{},
+		},
+		inboundTokens: &inboundTokens{byKey: map[inboundTokenKey]*inboundToken{}},
+		tokens:        &tokens{byID: map[uint32]localToken{}},
+		matching:      &matchingRegistry{byID: map[uint32]*matchingEntry{}},
 
 		gets:           newGets(),
 		livelinessGets: newGets(),

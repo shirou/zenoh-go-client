@@ -103,13 +103,6 @@ type matchingRegistry struct {
 	byID map[uint32]*matchingEntry
 }
 
-func (s *Session) regMatching() *matchingRegistry {
-	s.matchingOnce.Do(func() {
-		s.matching = &matchingRegistry{byID: map[uint32]*matchingEntry{}}
-	})
-	return s.matching
-}
-
 // RegisterMatching creates a tracking entry for an INTEREST that the
 // caller has already (or will shortly) send. The entry starts empty
 // (matchCount=0, initialDone=false) so the first delivery — at
@@ -119,7 +112,7 @@ func (s *Session) regMatching() *matchingRegistry {
 // querier INTEREST on a fresh link, so every outstanding INTEREST needs
 // an entry here, whether or not a matching listener is attached.
 func (s *Session) RegisterMatching(interestID uint32, ke keyexpr.KeyExpr, kind MatchingKind) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	reg.byID[interestID] = &matchingEntry{
@@ -134,7 +127,7 @@ func (s *Session) RegisterMatching(interestID uint32, ke keyexpr.KeyExpr, kind M
 // attached listener's onEntryRemoved hook so the zenoh layer can tear
 // down any handler-side resources (channels, dispatcher goroutines).
 func (s *Session) UnregisterMatching(interestID uint32) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	entry, ok := reg.byID[interestID]
 	if ok {
@@ -167,7 +160,7 @@ func (s *Session) UnregisterMatching(interestID uint32) {
 // parent entry. Use it to close handler channels so consumers don't
 // block on a dead subscription.
 func (s *Session) AttachMatchingListener(interestID uint32, deliver MatchingDeliverFn, onEntryRemoved func()) (MatchingListenerID, bool) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	entry, ok := reg.byID[interestID]
@@ -186,7 +179,7 @@ func (s *Session) AttachMatchingListener(interestID uint32, deliver MatchingDeli
 // DetachMatchingListener removes one listener without affecting the
 // underlying INTEREST. Safe to call on an already-torn-down entry.
 func (s *Session) DetachMatchingListener(interestID uint32, listenerID MatchingListenerID) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	entry, ok := reg.byID[interestID]
@@ -202,7 +195,7 @@ func (s *Session) DetachMatchingListener(interestID uint32, listenerID MatchingL
 // has yet been observed, the raw Matching=false flag is reported rather
 // than an explicit "not ready" signal — matching zenoh-go's C binding.
 func (s *Session) GetMatchingStatus(interestID uint32) (MatchingStatus, bool) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	entry, ok := reg.byID[interestID]
@@ -220,7 +213,7 @@ func (s *Session) GetMatchingStatus(interestID uint32) (MatchingStatus, bool) {
 // Re-declarations of the same (srcZID, entityID) are noops — required
 // for multicast where OnPeerJoin re-floods on every JOIN.
 func (s *Session) onMatchingDeclare(kind MatchingKind, srcZID wire.ZenohID, entityID uint32, remoteKE keyexpr.KeyExpr) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for _, entry := range reg.byID {
@@ -235,7 +228,7 @@ func (s *Session) onMatchingDeclare(kind MatchingKind, srcZID wire.ZenohID, enti
 // U_QUERYABLE. Only the id counts: zenohd commonly sends these without a
 // key. Removing a (srcZID, entityID) we never saw is a noop.
 func (s *Session) onMatchingUndeclare(kind MatchingKind, srcZID wire.ZenohID, entityID uint32) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for _, entry := range reg.byID {
@@ -248,7 +241,7 @@ func (s *Session) onMatchingUndeclare(kind MatchingKind, srcZID wire.ZenohID, en
 
 // forgetPeerMatching removes every declaration of a peer that went away.
 func (s *Session) forgetPeerMatching(peer string) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for _, entry := range reg.byID {
@@ -286,7 +279,7 @@ func (e *matchingEntry) snapshotDone() {
 
 // armMatching tells the entry which nodes its INTEREST reached.
 func (s *Session) armMatching(interestID uint32, responders []*Runtime) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	if e, ok := reg.byID[interestID]; ok && e.responders.arm(responders) {
@@ -297,7 +290,7 @@ func (s *Session) armMatching(interestID uint32, responders []*Runtime) {
 // matchingResponderDone records that a node has sent all its matching
 // declarations.
 func (s *Session) matchingResponderDone(interestID uint32, responder *Runtime) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	if e, ok := reg.byID[interestID]; ok && e.responders.finish(responder) {
@@ -307,7 +300,7 @@ func (s *Session) matchingResponderDone(interestID uint32, responder *Runtime) {
 
 // matchingResponderGone is matchingResponderDone for every entry.
 func (s *Session) matchingResponderGone(responder *Runtime) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for _, e := range reg.byID {
@@ -320,7 +313,7 @@ func (s *Session) matchingResponderGone(responder *Runtime) {
 // forEachMatching lets the replay re-emit the INTEREST of every
 // publisher and querier on a fresh link.
 func (s *Session) forEachMatching(fn func(id uint32, ke keyexpr.KeyExpr, kind MatchingKind)) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for id, e := range reg.byID {
@@ -333,7 +326,7 @@ func (s *Session) forEachMatching(fn func(id uint32, ke keyexpr.KeyExpr, kind Ma
 // snapshot starts from a clean count. Listeners are preserved and will
 // be re-notified once the fresh DeclareFinal of router arrives.
 func (s *Session) ResetMatching(router *Runtime) {
-	reg := s.regMatching()
+	reg := s.matching
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for _, entry := range reg.byID {

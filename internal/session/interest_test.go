@@ -68,7 +68,7 @@ func TestInterestAnswer(t *testing.T) {
 	if err := s.DeclareToken(5, mustKE(t, "a/4")); err != nil {
 		t.Fatal(err)
 	}
-	s.regTokens().byID[6] = localToken{ke: mustKE(t, "a/5")} // still being announced
+	s.tokens.byID[6] = localToken{ke: mustKE(t, "a/5")} // still being announced
 
 	all := wire.InterestFilter{KeyExprs: true, Subscribers: true, Queryables: true, Tokens: true}
 	restricted := &wire.WireExpr{Suffix: "ns/a/*"}

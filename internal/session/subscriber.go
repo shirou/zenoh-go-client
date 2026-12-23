@@ -78,20 +78,13 @@ type subscribers struct {
 	byID map[uint32]*subscriberEntry
 }
 
-func (s *Session) regSubscribers() *subscribers {
-	s.subsOnce.Do(func() {
-		s.subs = &subscribers{byID: map[uint32]*subscriberEntry{}}
-	})
-	return s.subs
-}
-
 // RegisterSubscriber adds a subscriber to the session's registry. It gets
 // the samples whose key intersects ke and that come from where origin
 // allows. RegisterSubscriber does
 // NOT send a D_SUBSCRIBER message — the public zenoh.DeclareSubscriber
 // layer orchestrates the wire side before/after calling this.
 func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver DeliverFn, origin Locality) {
-	reg := s.regSubscribers()
+	reg := s.subs
 	reg.mu.Lock()
 	reg.byID[id] = &subscriberEntry{keyExpr: ke, deliver: deliver, origin: origin}
 	reg.mu.Unlock()
@@ -99,7 +92,7 @@ func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver Deli
 
 // UnregisterSubscriber removes a subscriber from the registry.
 func (s *Session) UnregisterSubscriber(id uint32) {
-	reg := s.regSubscribers()
+	reg := s.subs
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()
@@ -110,7 +103,7 @@ func (s *Session) UnregisterSubscriber(id uint32) {
 // registry RLock is held. Used by the replay to re-emit D_SUBSCRIBER on a
 // fresh link.
 func (s *Session) forEachSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
-	reg := s.regSubscribers()
+	reg := s.subs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for id, sub := range reg.byID {
@@ -121,7 +114,7 @@ func (s *Session) forEachSubscriber(fn func(id uint32, ke keyexpr.KeyExpr)) {
 }
 
 func (s *Session) hasSubscriber(id uint32) bool {
-	reg := s.regSubscribers()
+	reg := s.subs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	_, ok := reg.byID[id]
@@ -129,7 +122,7 @@ func (s *Session) hasSubscriber(id uint32) bool {
 }
 
 func (s *Session) hasMatchingSubscriber(pushKE keyexpr.KeyExpr, local bool) bool {
-	reg := s.regSubscribers()
+	reg := s.subs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {
@@ -159,7 +152,7 @@ func (s *Session) dispatchPush(pushKE keyexpr.KeyExpr, sample PushSample, local 
 	if sample.TimestampStack != nil && s.hasMatchingSubscriber(pushKE, local) {
 		sample.TimestampStack = s.Stamp(sample.TimestampStack, wire.InterceptionReceive)
 	}
-	reg := s.regSubscribers()
+	reg := s.subs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {

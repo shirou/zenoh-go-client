@@ -72,23 +72,12 @@ type localAliases struct {
 	last  uint16 // last id handed out; 0 is the global scope
 }
 
-func (s *Session) regLocalAliases() *localAliases {
-	s.localAliasesOnce.Do(func() {
-		s.localAliases = &localAliases{
-			byKey: map[string]*LocalAlias{},
-			byID:  map[uint16]*LocalAlias{},
-			past:  map[uint16]string{},
-		}
-	})
-	return s.localAliases
-}
-
 // AcquireLocalAlias returns the alias for key, creating it when no other
 // holder has one; created tells the caller to send its D_KEYEXPR. It
 // returns nil when every id is in use, and the caller then sends the key
 // in full.
 func (s *Session) AcquireLocalAlias(key string) (a *LocalAlias, created bool) {
-	reg := s.regLocalAliases()
+	reg := s.localAliases
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	if a := reg.byKey[key]; a != nil {
@@ -124,7 +113,7 @@ func (reg *localAliases) nextID() (uint16, bool) {
 // LocalAliasLive reports whether a is still held, not released by its
 // last holder.
 func (s *Session) LocalAliasLive(a *LocalAlias) bool {
-	reg := s.regLocalAliases()
+	reg := s.localAliases
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	return reg.byID[a.ID] == a && a.refs > 0
@@ -133,7 +122,7 @@ func (s *Session) LocalAliasLive(a *LocalAlias) bool {
 // ReleaseLocalAlias drops one hold on a. When it was the last, the
 // caller sends U_KEYEXPR on the links that have a and then frees it.
 func (s *Session) ReleaseLocalAlias(a *LocalAlias) (last bool) {
-	reg := s.regLocalAliases()
+	reg := s.localAliases
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	if reg.byID[a.ID] != a || a.refs == 0 {
@@ -150,7 +139,7 @@ func (s *Session) ReleaseLocalAlias(a *LocalAlias) (last bool) {
 // FreeLocalAlias lets a's id be reused, once a is released and its
 // U_KEYEXPR queued on every link.
 func (s *Session) FreeLocalAlias(a *LocalAlias) {
-	reg := s.regLocalAliases()
+	reg := s.localAliases
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	if reg.byID[a.ID] == a && a.refs == 0 {
@@ -162,7 +151,7 @@ func (s *Session) FreeLocalAlias(a *LocalAlias) {
 // forEachLocalAlias calls fn for every held alias, for replay on a new
 // link. fn runs after the table lock is released.
 func (s *Session) forEachLocalAlias(fn func(*LocalAlias)) {
-	reg := s.regLocalAliases()
+	reg := s.localAliases
 	reg.mu.RLock()
 	live := make([]*LocalAlias, 0, len(reg.byKey))
 	for _, a := range reg.byKey {
@@ -175,7 +164,7 @@ func (s *Session) forEachLocalAlias(fn func(*LocalAlias)) {
 }
 
 func (s *Session) localAliasKey(id uint16) (string, bool) {
-	reg := s.regLocalAliases()
+	reg := s.localAliases
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	if a := reg.byID[id]; a != nil {

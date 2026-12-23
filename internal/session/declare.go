@@ -37,15 +37,8 @@ type localToken struct {
 	announced bool // its D_TOKEN was sent to every peer
 }
 
-func (s *Session) regTokens() *tokens {
-	s.tokensOnce.Do(func() {
-		s.tokens = &tokens{byID: map[uint32]localToken{}}
-	})
-	return s.tokens
-}
-
 func (s *Session) forEachToken(fn func(id uint32, tok localToken)) {
-	reg := s.regTokens()
+	reg := s.tokens
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for id, tok := range reg.byID {
@@ -54,7 +47,7 @@ func (s *Session) forEachToken(fn func(id uint32, tok localToken)) {
 }
 
 func (s *Session) hasToken(id uint32) bool {
-	reg := s.regTokens()
+	reg := s.tokens
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	_, ok := reg.byID[id]
@@ -174,7 +167,7 @@ func (s *Session) SendUndeclareQueryable(id uint32, ke keyexpr.KeyExpr) error {
 // DeclareToken records the liveliness token id for replay and sends its
 // D_TOKEN. On a send error the token is forgotten again.
 func (s *Session) DeclareToken(id uint32, ke keyexpr.KeyExpr) error {
-	reg := s.regTokens()
+	reg := s.tokens
 	reg.mu.Lock()
 	reg.byID[id] = localToken{ke: ke}
 	reg.mu.Unlock()
@@ -191,7 +184,7 @@ func (s *Session) DeclareToken(id uint32, ke keyexpr.KeyExpr) error {
 
 // UndeclareToken forgets the token id and sends its U_TOKEN.
 func (s *Session) UndeclareToken(id uint32, ke keyexpr.KeyExpr) error {
-	reg := s.regTokens()
+	reg := s.tokens
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()

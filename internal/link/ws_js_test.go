@@ -47,8 +47,11 @@ func installFakeWS(t *testing.T) {
 }
 
 func dialFake(ctx context.Context, addr string, cfg LinkConfig) (Link, error) {
-	loc := locator.Locator{Scheme: locator.SchemeWS, Address: addr}
-	return DialerFor(locator.SchemeWS).Dial(ctx, loc, cfg)
+	return dialFakeScheme(ctx, locator.SchemeWS, addr, cfg)
+}
+
+func dialFakeScheme(ctx context.Context, scheme locator.Scheme, addr string, cfg LinkConfig) (Link, error) {
+	return DialerFor(scheme).Dial(ctx, locator.Locator{Scheme: scheme, Address: addr}, cfg)
 }
 
 // openFake returns a connected link and the fake WebSocket under it.
@@ -103,6 +106,22 @@ func TestWSJSBatchIsOneBinaryMessage(t *testing.T) {
 		if n, err := l.ReadBatch(buf); err != nil || !bytes.Equal(buf[:n], batch) {
 			t.Errorf("ReadBatch = %d bytes, %v; want the %d-byte batch", n, err, size)
 		}
+	}
+}
+
+func TestWSJSDialsWSS(t *testing.T) {
+	installFakeWS(t)
+	time.AfterFunc(0, acceptFake)
+	l, err := dialFakeScheme(t.Context(), locator.SchemeWSS, "router:8443", LinkConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if got := js.Global().Get("lastFakeWS").Get("url").String(); got != "wss://router:8443/" {
+		t.Errorf("url = %q", got)
+	}
+	if got := l.RemoteLocator().String(); got != "wss/router:8443" {
+		t.Errorf("RemoteLocator = %q", got)
 	}
 }
 

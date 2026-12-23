@@ -19,7 +19,7 @@ func init() {
 	RegisterListenerFactory(tlsListenerFactory{})
 }
 
-// TLSOptions holds the tls scheme settings with every certificate and key
+// TLSOptions holds the tls and wss settings with every certificate and key
 // already loaded as PEM. Field meanings follow zenoh's
 // transport/link/tls config keys.
 type TLSOptions struct {
@@ -55,7 +55,7 @@ type TLSOptions struct {
 // whether the config omits it or there is no TLS config at all.
 var errNoListenCert = errors.New("tls: listening requires listen_certificate and listen_private_key")
 
-// TLSConfig is the tls scheme's share of LinkConfig, built by NewTLSConfig.
+// TLSConfig is the TLS share of LinkConfig, built by NewTLSConfig.
 // A side that could not be configured (for example listening without a
 // certificate) keeps the reason and returns it from Dial or Listen, so one
 // session can still dial over TLS without being able to listen, and the
@@ -189,27 +189,34 @@ type tlsDialer struct{}
 func (tlsDialer) Scheme() locator.Scheme { return locator.SchemeTLS }
 
 func (tlsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Link, error) {
-	base := &tls.Config{MinVersion: tls.VersionTLS12}
-	closeOnExpiration := false
+	tc, err := dialTLSConn(ctx, loc.Address, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
+	}
+	return newTLSLink(tc, loc, cfg.TLS != nil && cfg.TLS.closeOnExpiration), nil
+}
+
+// dialTLSConn connects to addr and completes the TLS handshake. ctx bounds
+// the TCP connect, and cfg's handshake context the handshake.
+func dialTLSConn(ctx context.Context, addr string, cfg LinkConfig) (*tls.Conn, error) {
+	conf := &tls.Config{MinVersion: tls.VersionTLS12}
 	if cfg.TLS != nil {
 		if cfg.TLS.clientErr != nil {
 			return nil, cfg.TLS.clientErr
 		}
-		base = cfg.TLS.client
-		closeOnExpiration = cfg.TLS.closeOnExpiration
+		conf = cfg.TLS.client.Clone()
 	}
-	host, _, err := net.SplitHostPort(loc.Address)
+	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
+		return nil, err
 	}
-	conf := base.Clone()
 	if conf.ServerName == "" {
 		conf.ServerName = host
 	}
 	var nd net.Dialer
-	raw, err := nd.DialContext(ctx, "tcp", loc.Address)
+	raw, err := nd.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
+		return nil, err
 	}
 	setNoDelay(raw)
 	hctx, cancel := cfg.handshakeContext(ctx)
@@ -217,9 +224,9 @@ func (tlsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) 
 	tc := tls.Client(raw, conf)
 	if err := tc.HandshakeContext(hctx); err != nil {
 		_ = raw.Close()
-		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
+		return nil, err
 	}
-	return newTLSLink(tc, loc, closeOnExpiration), nil
+	return tc, nil
 }
 
 type tlsListenerFactory struct{}
@@ -278,9 +285,7 @@ type tlsLink struct {
 	// links). Both zenoh handshake roles read right after the link is
 	// set up, so the timer starts as soon as the peer is known.
 	armOnce sync.Once
-	mu      sync.Mutex
-	timer   *time.Timer
-	closed  bool
+	expiry  expiryTimer
 }
 
 func newTLSLink(tc *tls.Conn, loc locator.Locator, closeOnExpiration bool) *tlsLink {
@@ -293,23 +298,34 @@ func (l *tlsLink) ReadBatch(buf []byte) (int, error) {
 	// completes TLS and then sends nothing would outlive its certificate
 	// until the zenoh handshake deadline.
 	l.armOnce.Do(func() {
-		if l.tc.Handshake() == nil {
-			l.armExpiry()
+		if l.closeOnExpiration && l.tc.Handshake() == nil {
+			l.expiry.arm(l.tc.ConnectionState(), func() { _ = l.Close() })
 		}
 	})
 	return l.streamLink.ReadBatch(buf)
 }
 
-func (l *tlsLink) armExpiry() {
-	if !l.closeOnExpiration {
-		return
-	}
+func (l *tlsLink) Close() error {
+	l.expiry.stop()
+	return l.streamLink.Close()
+}
+
+// expiryTimer closes a link when the peer certificate expires. The zero
+// value is ready to use.
+type expiryTimer struct {
+	mu      sync.Mutex
+	timer   *time.Timer
+	stopped bool
+}
+
+// arm schedules closeLink for the expiry of the chain in cs, unless stop
+// was called before.
+func (e *expiryTimer) arm(cs tls.ConnectionState, closeLink func()) {
 	// The chain stops verifying when any certificate in it expires, not
 	// only the leaf, so close at the earliest NotAfter. VerifiedChains
 	// includes the trusted root the peer does not send; it is empty when
 	// crypto/tls skipped verification for a dial without name checking,
 	// and then the certificates the peer sent are the best available.
-	cs := l.tc.ConnectionState()
 	certs := cs.PeerCertificates
 	if len(cs.VerifiedChains) > 0 {
 		certs = cs.VerifiedChains[0]
@@ -323,20 +339,19 @@ func (l *tlsLink) armExpiry() {
 			expiry = c.NotAfter
 		}
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stopped {
 		return
 	}
-	l.timer = time.AfterFunc(time.Until(expiry), func() { _ = l.Close() })
+	e.timer = time.AfterFunc(time.Until(expiry), closeLink)
 }
 
-func (l *tlsLink) Close() error {
-	l.mu.Lock()
-	l.closed = true
-	if l.timer != nil {
-		l.timer.Stop()
+func (e *expiryTimer) stop() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.stopped = true
+	if e.timer != nil {
+		e.timer.Stop()
 	}
-	l.mu.Unlock()
-	return l.streamLink.Close()
 }

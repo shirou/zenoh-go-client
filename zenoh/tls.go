@@ -9,9 +9,12 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
 
-// TLSConfig configures the tls/ scheme. Fields map to zenoh-rust's
-// transport/link/tls config keys, so the same certificates and settings
-// work for zenohd and for this client.
+// TLSConfig configures the tls/ scheme and dialing wss/. Under js/wasm
+// leave it zero: the browser does the TLS of wss/ by its own settings, but
+// Open still loads and checks what is set here.
+//
+// Fields map to zenoh-rust's transport/link/tls config keys, so the same
+// certificates and settings work for zenohd and for this client.
 //
 // Every certificate and key is PEM. Each one can be given as a file path or
 // as the base64 encoding of the PEM text (the *Base64 fields, matching the
@@ -84,7 +87,7 @@ func (t TLSConfig) redacted() tlsConfigFields {
 }
 
 // buildLinkConfig loads the certificate material named in c.TLS and checks
-// that every tls/ endpoint the session will dial or listen on has what it
+// that every tls/ or wss/ endpoint the session will use has what it
 // needs. Problems surface from Open rather than from a background dial loop.
 //
 // Material is read only for the side that uses it, so one config file can
@@ -125,7 +128,9 @@ func buildLinkConfig(c Config) (link.LinkConfig, error) {
 	if err != nil {
 		return link.LinkConfig{}, fmt.Errorf("zenoh: %w", err)
 	}
-	if hasScheme(c.connectLocators(), locator.SchemeTLS) && tc.ClientErr() != nil {
+	connect := c.connectLocators()
+	dialing := hasScheme(connect, locator.SchemeTLS) || hasScheme(connect, locator.SchemeWSS)
+	if dialing && tc.ClientErr() != nil {
 		return link.LinkConfig{}, fmt.Errorf("zenoh: %w", tc.ClientErr())
 	}
 	if listening && tc.ServerErr() != nil {

@@ -4,6 +4,7 @@ package link
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -19,37 +20,42 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
 
-func init() {
-	RegisterDialer(wsDialer{})
-	RegisterListenerFactory(wsListenerFactory{})
-}
-
-type wsDialer struct{}
-
-func (wsDialer) Scheme() locator.Scheme { return locator.SchemeWS }
-
 func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Link, error) {
 	// A Transport per dial, so the TCP connection the handshake runs on
 	// can be kept for LocalAddress. No proxy: zenoh-link-ws does not use
-	// one either. The TCP connect is bounded by ctx and the upgrade by the
-	// handshake context, as for tls.
-	var tcp net.Conn
+	// one either. The TCP connect is bounded by ctx, and the TLS handshake
+	// and the upgrade together by one handshake context.
+	hctx, cancel := cfg.handshakeContext(ctx)
+	defer cancel()
+	var nc net.Conn
 	tr := &http.Transport{
 		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
 			var d net.Dialer
 			c, err := d.DialContext(ctx, network, addr)
 			if err == nil {
 				setNoDelay(c)
-				tcp = c
+				nc = c
 			}
 			return c, err
+		},
+		// Used for wss, to connect as the tls scheme does and to keep the
+		// certificates for the expiry timer.
+		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+			tlsCfg := cfg
+			tlsCfg.NewHandshakeContext = func() (context.Context, context.CancelFunc) {
+				return hctx, func() {}
+			}
+			c, err := dialTLSConn(ctx, loc.Address, tlsCfg)
+			if err != nil {
+				return nil, err
+			}
+			nc = c
+			return c, nil
 		},
 	}
 	// An upgrade that fails can leave its connection idle in the pool.
 	defer tr.CloseIdleConnections()
-	hctx, cancel := cfg.handshakeContext(ctx)
-	defer cancel()
-	conn, _, err := websocket.Dial(hctx, wsURL(loc.Address), &websocket.DialOptions{
+	conn, _, err := websocket.Dial(hctx, wsURL(loc), &websocket.DialOptions{
 		HTTPClient: &http.Client{
 			Transport: tr,
 			// A redirect would take the link somewhere other than the
@@ -60,24 +66,27 @@ func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("ws dial %q: %w", loc.Address, err)
+		return nil, fmt.Errorf("%s dial %q: %w", loc.Scheme, loc.Address, err)
 	}
 	var local net.Addr
-	if tcp != nil {
-		local = tcp.LocalAddr()
+	if nc != nil {
+		local = nc.LocalAddr()
 	}
-	return newWSLink(conn, loc, local), nil
+	l := newWSLink(conn, loc, local)
+	if tc, ok := nc.(*tls.Conn); ok && cfg.TLS != nil && cfg.TLS.closeOnExpiration {
+		l.expiry.arm(tc.ConnectionState(), func() { _ = l.Close() })
+	}
+	return l, nil
 }
 
 // wsLink is a Link over one WebSocket connection. It carries one batch per
 // binary WebSocket message, with no length prefix, as zenoh-link-ws does.
-// zenoh has no wss scheme: TLS over WebSocket is left to a proxy in front
-// of the listener.
 type wsLink struct {
 	conn   *websocket.Conn
 	loc    locator.Locator
 	local  net.Addr
 	closed atomic.Bool
+	expiry expiryTimer // armed only for wss
 }
 
 func newWSLink(conn *websocket.Conn, loc locator.Locator, local net.Addr) *wsLink {
@@ -153,6 +162,7 @@ func (l *wsLink) Close() error {
 	if l.closed.Swap(true) {
 		return nil
 	}
+	l.expiry.stop()
 	return l.conn.CloseNow()
 }
 

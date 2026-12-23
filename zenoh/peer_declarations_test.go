@@ -14,10 +14,7 @@ func TestPeerDeclaresBeforeConnect(t *testing.T) {
 	if err := a.Put(ke, NewZBytesFromString("nobody"), nil); err != nil {
 		t.Errorf("Put: %v", err)
 	}
-	sub, err := a.DeclareSubscriber(ke, NewFifoChannel[Sample](1), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	samples := subscribe(t, a, ke.String())
 	declareQueryable(t, a, "demo/q", nil, func(q *Query) {
 		_ = q.Reply(q.KeyExpr(), NewZBytesFromString("r"), nil)
 	})
@@ -47,16 +44,14 @@ func TestPeerDeclaresBeforeConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	receive(t, alive.Handler().(<-chan Sample), "token")
-	if _, err := b.DeclareSubscriber(mustKeyExpr(t, "demo/b"), NewFifoChannel[Sample](1), nil); err != nil {
-		t.Fatal(err)
-	}
+	subscribe(t, b, "demo/b")
 	if m := receive(t, matching.Handler(), "matching subscriber"); !m.Matching {
 		t.Error("the subscriber of the new peer does not match")
 	}
 	if err := b.Put(ke, NewZBytesFromString("x"), nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := receive(t, sub.Handler().(<-chan Sample), "sample"); string(got.Payload().Bytes()) != "x" {
+	if got := receive(t, samples, "sample"); string(got.Payload().Bytes()) != "x" {
 		t.Errorf("payload = %q", got.Payload().Bytes())
 	}
 	if replies, err = b.Get(mustKeyExpr(t, "demo/q"), nil); err != nil {
@@ -70,9 +65,7 @@ func TestPeerDeclaresBeforeConnect(t *testing.T) {
 func TestPeerAsksForExistingDeclarations(t *testing.T) {
 	a, b := openMutualPeers(t)
 	ke := mustKeyExpr(t, "demo/a")
-	if _, err := b.DeclareSubscriber(ke, NewFifoChannel[Sample](1), nil); err != nil {
-		t.Fatal(err)
-	}
+	subscribe(t, b, ke.String())
 	if _, err := b.Liveliness().DeclareToken(ke, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +101,7 @@ func TestPeerLeaves(t *testing.T) {
 	b := openPeer(t, epB, Config{})
 	c := openPeer(t, epC, Config{})
 	ke := mustKeyExpr(t, "demo/a")
-	if _, err := b.DeclareSubscriber(ke, NewFifoChannel[Sample](1), nil); err != nil {
-		t.Fatal(err)
-	}
+	subscribe(t, b, ke.String())
 	if _, err := b.Liveliness().DeclareToken(ke, nil); err != nil {
 		t.Fatal(err)
 	}

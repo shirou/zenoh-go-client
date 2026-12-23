@@ -11,15 +11,6 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-func mustKeyExpr(t *testing.T, s string) KeyExpr {
-	t.Helper()
-	ke, err := NewKeyExpr(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ke
-}
-
 func declareQueryable(t *testing.T, s *Session, key string, opts *QueryableOptions, h QueryHandler) *Queryable {
 	t.Helper()
 	q, err := s.DeclareQueryable(mustKeyExpr(t, key), h, opts)
@@ -28,28 +19,6 @@ func declareQueryable(t *testing.T, s *Session, key string, opts *QueryableOptio
 	}
 	t.Cleanup(q.Drop)
 	return q
-}
-
-// collect reads replies until the channel closes and returns the payloads
-// of the data replies in sorted order.
-func collect(t *testing.T, replies <-chan Reply) []string {
-	t.Helper()
-	var out []string
-	deadline := time.After(3 * time.Second)
-	for {
-		select {
-		case r, ok := <-replies:
-			if !ok {
-				slices.Sort(out)
-				return out
-			}
-			if s, ok := r.Sample(); ok {
-				out = append(out, s.Payload().String())
-			}
-		case <-deadline:
-			t.Fatalf("the Get did not finish; got %q so far", out)
-		}
-	}
 }
 
 // Every optional part of a query crosses a real link, and the reply comes
@@ -171,7 +140,9 @@ func TestGetReachesQueryablesOfTheSameSession(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := collect(t, replies); !slices.Equal(got, tc.want) {
+		got := collect(t, replies)
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
 			t.Errorf("%v: replies = %q, want %q", tc.dest, got, tc.want)
 		}
 	}
@@ -325,12 +296,7 @@ func TestSampleMetadata(t *testing.T) {
 	ts := client.NewTimestamp()
 
 	for name, s := range map[string]*Session{"local": client, "remote": peer} {
-		sub, err := s.DeclareSubscriber(ke, NewFifoChannel[Sample](4))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer sub.Drop()
-		ch := sub.Handler().(<-chan Sample)
+		ch := subscribe(t, s, ke.String())
 		if err := pub.Put(NewZBytesFromString("v"), &PublisherOptions{
 			CongestionControl: CongestionControlBlock, HasCongestion: true, IsExpress: true,
 			TimeStamp: ts, HasTimeStamp: true, SourceInfo: src, HasSourceInfo: true,
@@ -361,15 +327,11 @@ func TestSampleMetadata(t *testing.T) {
 // A sample from a publisher that sets nothing has the protocol defaults.
 func TestSampleDefaultQoS(t *testing.T) {
 	router, sess := openMockSession(t)
-	sub, err := sess.DeclareSubscriber(mustKeyExpr(t, "demo/**"), NewFifoChannel[Sample](4))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Drop()
+	samples := subscribe(t, sess, "demo/**")
 	receive(t, router.declared, "D_SUBSCRIBER")
 	router.inject(t, &wire.Push{KeyExpr: wire.WireExpr{Suffix: "demo/a"}, Body: &wire.PutBody{},
 		Extensions: []codec.Extension{}})
-	got := receive(t, sub.Handler().(<-chan Sample), "sample")
+	got := receive(t, samples, "sample")
 	if got.Priority() != PriorityDefault || got.CongestionControl() != CongestionControlDrop || got.IsExpress() {
 		t.Errorf("QoS = %v %v express=%v", got.Priority(), got.CongestionControl(), got.IsExpress())
 	}

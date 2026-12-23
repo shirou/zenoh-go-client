@@ -10,16 +10,6 @@ import (
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-func subscribe(t *testing.T, s *Session, key string) <-chan Sample {
-	t.Helper()
-	sub, err := s.DeclareSubscriber(mustKeyExpr(t, key), NewFifoChannel[Sample](16))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sub.Drop)
-	return sub.Handler().(<-chan Sample)
-}
-
 func expectSample(t *testing.T, ch <-chan Sample, key, payload string) {
 	t.Helper()
 	if s := receive(t, ch, "sample on "+key); s.KeyExpr().String() != key || s.Payload().String() != payload {

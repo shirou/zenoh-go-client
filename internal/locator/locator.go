@@ -42,6 +42,9 @@ var knownSchemes = map[Scheme]bool{
 	SchemeSerial: true,
 }
 
+// IsKnown reports whether Parse accepts locators with the scheme s.
+func (s Scheme) IsKnown() bool { return knownSchemes[s] }
+
 // Locator is a parsed zenoh locator.
 type Locator struct {
 	Scheme   Scheme
@@ -68,7 +71,7 @@ func Parse(s string) (Locator, error) {
 	}
 
 	sch := Scheme(scheme)
-	if !knownSchemes[sch] {
+	if !sch.IsKnown() {
 		return Locator{}, fmt.Errorf("locator: unknown scheme %q", scheme)
 	}
 	if address == "" {

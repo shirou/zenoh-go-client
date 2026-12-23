@@ -544,11 +544,21 @@ scouting or gossip are not known at `Open`, so a TLS problem dialing one shows u
 only as a failed dial in the debug log.
 
 Enabling TLS does not forbid plain TCP: a peer still dials `tcp/` locators
-it learns through scouting or gossip. For TLS-only operation, turn both off
-(`MulticastMode: MulticastOff`, `Gossip.Disabled`) and list only `tls/` endpoints;
-`transport/link/protocols` is not supported. `use_public_pki`,
-`so_sndbuf` / `so_rcvbuf` and per-endpoint settings after `#` in a
-locator are not supported either.
+it learns through scouting or gossip. For TLS-only operation, set `Protocols`
+(JSON5 `transport/link/protocols`):
+
+```go
+cfg.Protocols = []string{"tls"} // also: tcp, udp, ws, wss, unixsock-stream
+```
+
+Links then use only the protocols listed. `Open` fails if an endpoint in the
+config uses another one (a `udp/` multicast group counts as `udp`), and a node
+that is found only at such locators is not dialed. Scouting itself still sends
+and answers UDP messages, unencrypted.
+zenoh-rust does not know `wss` and ignores it.
+
+`use_public_pki`, `so_sndbuf` / `so_rcvbuf` and per-endpoint settings after `#`
+in a locator are not supported.
 
 ### Unix socket
 

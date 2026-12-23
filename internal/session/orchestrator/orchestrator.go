@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/link"
+	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/session/handshake"
@@ -42,6 +43,9 @@ type Config struct {
 	// Link is handed to every dial and listen (TLS material already
 	// loaded).
 	Link link.LinkConfig
+	// Protocols are the schemes a discovered node may be dialled with; nil
+	// allows all. The caller has checked the configured endpoints.
+	Protocols []locator.Scheme
 	// UsrPwd authenticates handshakes; nil when it is off.
 	UsrPwd *handshake.UsrPwd
 	// Compression offers or accepts LZ4 batch compression.

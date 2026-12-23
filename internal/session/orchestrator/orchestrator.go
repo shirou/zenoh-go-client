@@ -60,7 +60,9 @@ type Config struct {
 	// multicast group of Scout, which must be set.
 	AnswerScouting bool
 	// AutoconnectMask selects which scouted nodes to dial: bit
-	// 1<<WhatAmI set means dial nodes of that role.
+	// 1<<WhatAmI set means dial nodes of that role. With no bit set the
+	// peer sends no SCOUT, but still answers those of others if
+	// AnswerScouting is set.
 	AutoconnectMask uint8
 }
 

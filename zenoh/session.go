@@ -137,11 +137,11 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 
 // peerScoutConfig builds the scouting a peer runs until Close, and the
 // mask of the roles it dials. The mask defaults to WhatDefault
-// (router|peer) when unset. A scouting setup error is logged and turns
-// scouting off.
+// (router|peer) when unset, and is 0 with DisableAutoconnect. A scouting
+// setup error is logged and turns scouting off.
 func peerScoutConfig(cfg Config, zid Id, logger *slog.Logger) (*scout.Options, uint8) {
 	mask := cfg.AutoconnectMask
-	if mask == 0 {
+	if mask == 0 || cfg.DisableAutoconnect {
 		mask = WhatDefault
 	}
 	opts, err := buildScoutOptions(cfg, &ScoutOptions{What: mask})
@@ -154,6 +154,10 @@ func peerScoutConfig(cfg Config, zid Id, logger *slog.Logger) (*scout.Options, u
 	// A peer whose link was lost must be dialled again when it answers.
 	opts.Repeat = true
 	opts.ZID = zid.toWireID()
+	if cfg.DisableAutoconnect {
+		// The options are still needed to answer the scouting of others.
+		mask = 0
+	}
 	return &opts, uint8(mask)
 }
 

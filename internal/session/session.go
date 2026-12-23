@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"sync"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session/mcast"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
@@ -74,6 +75,9 @@ type Session struct {
 	// can drive multiple parallel handshakes against different peers
 	// without one runtime's Active state blocking the next handshake.
 	multiRuntime bool
+
+	// onLinkStates is set by HandleLinkStates.
+	onLinkStates func(rt *Runtime, body []byte)
 }
 
 // Option configures a Session at construction time.
@@ -123,6 +127,28 @@ func New(opts ...Option) *Session {
 		opt(s)
 	}
 	return s
+}
+
+// HandleLinkStates makes fn get the body of every link-state OAM that arrives
+// on a unicast link; without it they are ignored. fn runs on the reader of
+// the link, must not block and must not keep body. Call it before the first
+// Run.
+func (s *Session) HandleLinkStates(fn func(rt *Runtime, body []byte)) {
+	s.onLinkStates = fn
+}
+
+// SendLinkStates sends states to the node at the other end of rt.
+func (s *Session) SendLinkStates(rt *Runtime, states []wire.LinkState) error {
+	body, err := wire.EncodeLinkStates(states)
+	if err != nil {
+		return err
+	}
+	return s.SendControlTo(rt, &wire.OAM{
+		ID:         wire.OAMIDLinkState,
+		Encoding:   codec.ExtEncZBuf,
+		ZBuf:       body,
+		Extensions: []codec.Extension{controlQoS.Ext()},
+	})
 }
 
 // RegisterRuntime stores rt under the given peer ZenohID. It overwrites

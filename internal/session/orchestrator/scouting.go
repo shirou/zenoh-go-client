@@ -55,9 +55,9 @@ func (o *Orchestrator) runScoutDiscovery() {
 	}
 }
 
-// maxScoutDials bounds the goroutines that HELLOs can start, as anyone on
-// the network can send them with made-up ZIDs. A peer beyond it is picked up
-// by a later HELLO.
+// maxScoutDials bounds the goroutines that HELLOs and gossip can start, as
+// anyone on the network can send HELLOs with made-up ZIDs. A peer beyond it is
+// picked up by a later HELLO or gossip.redialLoop.
 const maxScoutDials = 64
 
 // onHello is the deliver callback for scout.Run. It filters the reply
@@ -82,29 +82,35 @@ func (o *Orchestrator) onHello(h scout.Hello) {
 	if h.Locators = dialableLocators(h.Locators); len(h.Locators) == 0 {
 		return
 	}
-	key := string(h.ZID.Bytes)
-	o.scoutDialsMu.Lock()
-	defer o.scoutDialsMu.Unlock()
-	if _, busy := o.scoutDials[key]; busy {
-		return
-	}
-	if len(o.scoutDials) >= maxScoutDials {
-		o.inner.Logger().Debug("too many scouted peers being dialled, peer skipped", "limit", maxScoutDials)
-		return
-	}
-	o.scoutDials[key] = struct{}{}
-	o.peerWG.Go(func() {
+	o.startDiscoveredDial(string(h.ZID.Bytes), func() {
 		o.DialDiscoveredPeer(h)
 		if o.inner.RuntimeFor(h.ZID.Bytes) == nil {
-			select {
-			case <-time.After(time.Duration(o.cfg.Reconnect.MaxMs) * time.Millisecond):
-			case <-o.userCloseCtx().Done():
-			}
+			o.sleep(o.dialWindow())
 		}
+	})
+}
+
+// startDiscoveredDial runs dial in the background, unless one for the node
+// with the ZID zid is running or there are too many. It reports whether it
+// did.
+func (o *Orchestrator) startDiscoveredDial(zid string, dial func()) bool {
+	o.scoutDialsMu.Lock()
+	defer o.scoutDialsMu.Unlock()
+	if _, busy := o.scoutDials[zid]; busy {
+		return false
+	}
+	if len(o.scoutDials) >= maxScoutDials {
+		o.inner.Logger().Debug("too many discovered peers being dialled, peer skipped", "limit", maxScoutDials)
+		return false
+	}
+	o.scoutDials[zid] = struct{}{}
+	o.peerWG.Go(func() {
+		dial()
 		o.scoutDialsMu.Lock()
 		defer o.scoutDialsMu.Unlock()
-		delete(o.scoutDials, key)
+		delete(o.scoutDials, zid)
 	})
+	return true
 }
 
 // dialableLocators returns the locators of a HELLO that are worth dialling.
@@ -132,12 +138,21 @@ func dialableLocators(locators []string) []string {
 // the first successful handshake. Failures are logged at Debug since
 // scouting can produce noisy "down peer" results.
 func (o *Orchestrator) DialDiscoveredPeer(h scout.Hello) {
+	o.dialDiscoveredUntil(h, time.Time{})
+}
+
+// dialDiscoveredUntil is DialDiscoveredPeer, but goes on to no further locator
+// after until, unless that is zero.
+func (o *Orchestrator) dialDiscoveredUntil(h scout.Hello, until time.Time) {
 	closeCtx := o.userCloseCtx()
 	for _, ep := range dialableLocators(h.Locators) {
 		select {
 		case <-closeCtx.Done():
 			return
 		default:
+		}
+		if !until.IsZero() && time.Now().After(until) {
+			return
 		}
 		// Bail out if a parallel direction (incoming connection or another
 		// HELLO) already established the runtime.
@@ -150,6 +165,6 @@ func (o *Orchestrator) DialDiscoveredPeer(h scout.Hello) {
 		if err == nil {
 			return
 		}
-		o.inner.Logger().Debug("scout-driven dial failed", "endpoint", ep, "err", err)
+		o.inner.Logger().Debug("dialing a discovered peer failed", "endpoint", ep, "err", err)
 	}
 }

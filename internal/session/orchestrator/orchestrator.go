@@ -3,7 +3,7 @@
 // declarations onto fresh links, and redials when a link drops. In client
 // mode it keeps one link to the first reachable endpoint; in peer mode it
 // binds listeners, keeps a dial loop per connect endpoint or oneOf group,
-// joins UDP multicast groups, and dials peers found by scouting.
+// joins UDP multicast groups, and dials peers found by scouting or gossip.
 package orchestrator
 
 import (
@@ -65,6 +65,12 @@ type Config struct {
 	// peer sends no SCOUT, but still answers those of others if
 	// AnswerScouting is set.
 	AutoconnectMask uint8
+	// Gossip makes a peer tell the routers and peers it is linked to about
+	// each other, and listen to what they tell.
+	Gossip bool
+	// GossipAutoconnectMask is AutoconnectMask for the nodes known from
+	// gossip.
+	GossipAutoconnectMask uint8
 }
 
 // closeDrainTimeout bounds how long Close waits for each runtime to flush
@@ -119,8 +125,11 @@ type Orchestrator struct {
 	listenersMu sync.Mutex
 	listeners   []link.Listener
 
-	// scoutDials holds the ZIDs of the scouted peers that are being
-	// dialled, or that could not be reached a moment ago.
+	// gossip is nil unless Config.Gossip is set.
+	gossip *gossip
+
+	// scoutDials holds the ZIDs of the scouted or gossiped nodes that are
+	// being dialled, or that could not be reached a moment ago.
 	scoutDialsMu sync.Mutex
 	scoutDials   map[string]struct{}
 }

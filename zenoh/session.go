@@ -126,6 +126,17 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		ocfg.Scout, ocfg.AutoconnectMask = peerScoutConfig(cfg, zid, inner.Logger())
 		ocfg.AnswerScouting = !cfg.Scouting.DisableReplies
 	}
+	if g := cfg.Scouting.Gossip; cfg.Mode == ModePeer && !g.Disabled {
+		ocfg.Gossip = true
+		if mask := g.AutoconnectMask; mask != 0 {
+			ocfg.GossipAutoconnectMask = uint8(mask)
+		} else {
+			ocfg.GossipAutoconnectMask = uint8(WhatDefault)
+		}
+		if g.DisableAutoconnect {
+			ocfg.GossipAutoconnectMask = 0
+		}
+	}
 	orch, err := orchestrator.Start(ctx, inner, ocfg)
 	if err != nil {
 		_ = inner.Close()

@@ -80,7 +80,7 @@ func subscribe(t *testing.T, s *Session, key string) <-chan Sample {
 
 // noScouting keeps routers and peers elsewhere on the network out of a
 // peer-mode test.
-var noScouting = ScoutingConfig{MulticastMode: MulticastOff}
+var noScouting = ScoutingConfig{MulticastMode: MulticastOff, Gossip: GossipConfig{Disabled: true}}
 
 // openPeer opens a peer-mode session that listens on endpoint and does
 // not scout. cfg holds its other settings.

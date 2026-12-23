@@ -78,8 +78,12 @@ func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayT
 		case wire.IDNetworkOAM:
 			// Decode exactly one OAM so the messages after it in the same
 			// batch (routers send link-state OAM next to DECLAREs) survive.
-			if _, err := wire.DecodeOAM(r, h); err != nil {
+			m, err := wire.DecodeOAM(r, h)
+			if err != nil {
 				return fmt.Errorf("dispatch OAM: %w", err)
+			}
+			if s.onLinkStates != nil && link != nil && m.ID == wire.OAMIDLinkState && m.Encoding == codec.ExtEncZBuf {
+				s.onLinkStates(link, m.ZBuf)
 			}
 			return nil
 		default:

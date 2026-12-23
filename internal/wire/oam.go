@@ -7,9 +7,9 @@ import (
 )
 
 // OAM is the network-layer OAM message (ID 0x1F). Rust routers and peers
-// use it for gossip / link-state; the client does not act on it, but it
-// must be decoded exactly so the network messages that follow it in the
-// same FRAME are not lost.
+// use it for gossip, see LinkState. One with another ID is ignored, but must
+// be decoded exactly so the network messages that follow it in the same FRAME
+// are not lost.
 //
 //	 7 6 5 4 3 2 1 0
 //	+-+-+-+-+-+-+-+-+

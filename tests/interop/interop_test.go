@@ -4,6 +4,7 @@ package interop
 
 import (
 	"fmt"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -13,6 +14,21 @@ import (
 )
 
 // Run interop tests with: `make interop-up && go test -tags interop ./tests/interop/...`.
+
+// zenohdIsAtLeast110 reports whether the router under test is zenoh 1.10 or
+// later. The compose files default to 1.0.0. A tag that is no version, such as
+// "latest", counts as recent.
+func zenohdIsAtLeast110() bool {
+	v := os.Getenv("ZENOHD_VERSION")
+	if v == "" {
+		return false
+	}
+	var major, minor int
+	if _, err := fmt.Sscanf(v, "%d.%d", &major, &minor); err != nil {
+		return true
+	}
+	return major > 1 || major == 1 && minor >= 10
+}
 
 // startPython runs a script in the python service of docker-compose.yml.
 func startPython(t *testing.T, script string, args ...string) *pyProc {

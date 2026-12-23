@@ -35,6 +35,10 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 		return fmt.Errorf("listen endpoint: %w", err)
 	}
 
+	if o.cfg.Gossip {
+		o.gossip = newGossip(o)
+		o.inner.HandleLinkStates(o.gossip.receive)
+	}
 	for _, ep := range o.cfg.ListenEndpoints {
 		ln, err := o.bindListener(ctx, ep)
 		if err != nil {
@@ -416,6 +420,9 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 	}
 
 	o.installRuntime(rt)
+	if o.gossip != nil {
+		o.gossip.linkUp(rt)
+	}
 	if replaced != nil {
 		replaced.Successor = rt
 	}
@@ -439,6 +446,9 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 		o.peerInstallMu.Lock()
 		defer o.peerInstallMu.Unlock()
 		o.uninstallRuntime(rt)
+		if o.gossip != nil {
+			o.gossip.linkDown(rt)
+		}
 	})
 	return rt, nil
 }

@@ -377,14 +377,42 @@ the TLS one fails.
 By default a peer also scouts, and dials the nodes it finds whose role is in
 `AutoconnectMask` (peers and routers unless set). `Config.DisableAutoconnect`
 (JSON5 `scouting/multicast/autoconnect: []`) keeps it from dialing any, while
-others can still find it. It answers the scouting of others with its
-`ListenEndpoints`, so peers on one network connect without knowing each other's
-locators. A listener on `0.0.0.0` or `[::]` is announced with the addresses of
-the host's interfaces, except loopback and IPv6 link-local ones. A Unix socket
-is not announced. `Config.Scouting.DisableReplies` (JSON5
+others can still find it by multicast. It answers the scouting of others with
+its `ListenEndpoints`, so peers on one network connect without knowing each
+other's locators. A listener on `0.0.0.0` or `[::]` is announced with the
+addresses of the host's interfaces, except loopback and IPv6 link-local ones. A
+Unix socket is not announced. `Config.Scouting.DisableReplies` (JSON5
 `scouting/multicast/listen: false`) keeps a peer from answering, and
-`Scouting.MulticastMode = MulticastOff` turns scouting off altogether. When two
-peers dial each other at the same time, one of the links is kept.
+`Scouting.MulticastMode = MulticastOff` turns multicast scouting off
+altogether. When two peers dial each other at the same time, one of the links
+is kept.
+
+#### Gossip
+
+A peer also finds nodes through those it is connected to, without multicast.
+It tells the routers and peers it is linked to its own locators, and the peers
+also those of the others, and it dials the nodes it hears of. So peers that
+share only a router or one other peer end up connected to each other:
+
+```go
+cfg := zenoh.Config{
+    Mode:            zenoh.ModePeer,
+    ListenEndpoints: []string{"tcp/0.0.0.0:7447"},
+    Endpoints:       []string{"tcp/router.example:7447"},
+    Scouting:        zenoh.ScoutingConfig{MulticastMode: zenoh.MulticastOff},
+}
+```
+
+- `Config.Scouting.Gossip` has settings of its own, apart from those for
+  multicast: `AutoconnectMask`, `DisableAutoconnect` (JSON5
+  `scouting/gossip/autoconnect`) and `Disabled` (`scouting/gossip/enabled:
+  false`). It is on by default, as in zenoh-rust
+- Peers of one router should be able to reach each other. A zenohd 1.10 does
+  not forward data between two of its peers at all, and an older one only if it
+  knows from gossip that they are not connected, so not with `Disabled`. Nodes
+  that cannot reach each other should be clients
+- A node hears of the neighbours of its neighbours, not of nodes further
+  away: `scouting/gossip/multihop` is not supported
 
 ### Multicast peer
 
@@ -448,8 +476,9 @@ locators in order.
 
 These keys also take a value per role, of which the one for `mode` is used:
 `connect/endpoints`, `connect/retry/*`, `listen/endpoints`,
-`scouting/multicast/listen` and `scouting/multicast/autoconnect`. A role that
-is left out gets the default. With `InsertJSON5`, insert `mode` first.
+`scouting/multicast/listen`, `scouting/multicast/autoconnect` and
+`scouting/gossip/autoconnect`. A role that is left out gets the default. With
+`InsertJSON5`, insert `mode` first.
 
 ```json5
 {
@@ -511,12 +540,12 @@ A router's config can therefore be reused for a client that has none of
 the router's key files. What is read must exist, be non-empty and parse,
 or `Open` fails; it also fails when a configured `tls/` endpoint, or a
 `wss/` one to connect to, lacks what that side needs. Peers found by
-scouting are not known at `Open`, so a TLS problem dialing one shows up
+scouting or gossip are not known at `Open`, so a TLS problem dialing one shows up
 only as a failed dial in the debug log.
 
 Enabling TLS does not forbid plain TCP: a peer still dials `tcp/` locators
-it learns through scouting. For TLS-only operation, turn scouting off
-(`MulticastMode: MulticastOff`) and list only `tls/` endpoints;
+it learns through scouting or gossip. For TLS-only operation, turn both off
+(`MulticastMode: MulticastOff`, `Gossip.Disabled`) and list only `tls/` endpoints;
 `transport/link/protocols` is not supported. `use_public_pki`,
 `so_sndbuf` / `so_rcvbuf` and per-endpoint settings after `#` in a
 locator are not supported either.
@@ -537,8 +566,8 @@ does, and removes both files on `Close`. If the socket file is left behind
 by a process that exited without removing it, `Open` replaces it; a socket
 another process still listens on, or a file that is not a socket, makes
 `Open` fail. A relative path is resolved against the working directory at
-`Open`. Unix socket locators learned through scouting are not dialed,
-since the HELLO may come from another host. The socket's permissions follow
+`Open`. Unix socket locators learned through scouting or gossip are not
+dialed, since they may belong to another host. The socket's permissions follow
 the process umask, so restrict who may connect through the permissions
 of the directory that holds it. The path must fit the OS limit for
 socket addresses (about 100 bytes).
@@ -752,6 +781,7 @@ prometheus.MustRegister(prometheus.NewCounterFunc(
   other peers are ignored on a multicast group
 - **`CancellationToken`** on `Querier.Get` and `Liveliness.Get`
 - **QUIC**, reliable UDP (`udp/…?rel=1`) and **serial** transports
+- **Multihop gossip** (`scouting/gossip/multihop`)
 - **Public-key authentication** (`transport/auth/pubkey`)
 - **Low-latency mode**
 - **Router mode**

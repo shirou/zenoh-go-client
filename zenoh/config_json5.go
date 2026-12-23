@@ -28,6 +28,7 @@ const (
 	keyPeriodIncreaseFactor = "period_increase_factor"
 	keyTimeout              = "timeout"
 	keyMulticast            = "multicast"
+	keyGossip               = "gossip"
 	keyEnabled              = "enabled"
 	keyAddress              = "address"
 	keyInterface            = "interface"
@@ -83,6 +84,8 @@ const (
 //	scouting/multicast/ttl                  // number
 //	scouting/multicast/listen               // bool, per role
 //	scouting/multicast/autoconnect          // []string of roles, per role
+//	scouting/gossip/enabled                 // bool
+//	scouting/gossip/autoconnect             // []string of roles, per role
 //	transport/unicast/compression/enabled             // bool
 //	transport/multicast/qos/enabled                   // bool
 //	transport/link/tls/root_ca_certificate[_base64]   // string
@@ -361,6 +364,16 @@ var scoutingHandlers = subtree{
 		}), func(c *Config) {
 			c.AutoconnectMask = 0
 			c.DisableAutoconnect = false
+		}),
+	},
+	keyGossip: subtree{
+		keyEnabled: set(asBool, func(c *Config, b bool) { c.Scouting.Gossip.Disabled = !b }),
+		keyAutoconnect: perRole(set(parseAutoconnect, func(c *Config, mask What) {
+			c.Scouting.Gossip.AutoconnectMask = mask
+			c.Scouting.Gossip.DisableAutoconnect = mask == 0
+		}), func(c *Config) {
+			c.Scouting.Gossip.AutoconnectMask = 0
+			c.Scouting.Gossip.DisableAutoconnect = false
 		}),
 	},
 }

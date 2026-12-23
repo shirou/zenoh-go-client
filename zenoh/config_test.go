@@ -370,7 +370,7 @@ func TestPerRoleValues(t *testing.T) {
 		scouting: { multicast: {
 			listen: { peer: true, client: false },
 			autoconnect: { peer: ["router"], client: [] },
-		} },
+		}, gossip: { enabled: false, autoconnect: { peer: [], client: ["peer"] } } },
 	}`
 	for mode, want := range map[string]Config{
 		"peer": {
@@ -381,15 +381,17 @@ func TestPerRoleValues(t *testing.T) {
 			ReconnectInitial: 100 * time.Millisecond,
 			ReconnectMax:     time.Second,
 			ReconnectFactor:  1.5,
-			Scouting:         ScoutingConfig{MulticastListen: true},
-			AutoconnectMask:  WhatRouter,
+			Scouting: ScoutingConfig{MulticastListen: true,
+				Gossip: GossipConfig{Disabled: true, DisableAutoconnect: true}},
+			AutoconnectMask: WhatRouter,
 		},
 		"client": {
-			Endpoints:          []string{"tcp/c:1"},
-			ReconnectInitial:   200 * time.Millisecond,
-			ReconnectMax:       2 * time.Second,
-			ReconnectFactor:    3,
-			Scouting:           ScoutingConfig{DisableReplies: true},
+			Endpoints:        []string{"tcp/c:1"},
+			ReconnectInitial: 200 * time.Millisecond,
+			ReconnectMax:     2 * time.Second,
+			ReconnectFactor:  3,
+			Scouting: ScoutingConfig{DisableReplies: true,
+				Gossip: GossipConfig{Disabled: true, AutoconnectMask: WhatPeer}},
 			DisableAutoconnect: true,
 		},
 	} {
@@ -428,6 +430,7 @@ func TestPerRoleInsertReplaces(t *testing.T) {
 		{"scouting/multicast/listen", `false`, `{ client: false }`},
 		{"scouting/multicast/autoconnect", `["router"]`, `{ client: ["peer"] }`},
 		{"scouting/multicast/autoconnect", `[]`, `{ client: [] }`},
+		{"scouting/gossip/autoconnect", `[]`, `{ client: [] }`},
 	} {
 		mustInsert(t, &c, kv.path, kv.own)
 		mustInsert(t, &c, kv.path, kv.other)

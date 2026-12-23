@@ -50,14 +50,15 @@ type Config struct {
 	// timeout, matching zenoh-rust defaults.
 	Scouting ScoutingConfig
 
-	// AutoconnectMask selects the roles of the discovered nodes that a peer
-	// connects to. Zero means WhatDefault (routers and peers).
+	// AutoconnectMask selects the roles of the nodes that a peer connects to
+	// when it finds them by multicast scouting. Zero means WhatDefault
+	// (routers and peers). Scouting.Gossip has its own setting.
 	AutoconnectMask What
 
-	// DisableAutoconnect keeps a peer from connecting to discovered nodes,
-	// whatever AutoconnectMask is. Others can still find it and connect to
-	// it; see Scouting.DisableReplies. An empty array under the JSON5 key
-	// scouting/multicast/autoconnect sets it.
+	// DisableAutoconnect keeps a peer from connecting to nodes it finds by
+	// multicast scouting, whatever AutoconnectMask is. Others can still find
+	// it and connect to it; see Scouting.DisableReplies. An empty array under
+	// the JSON5 key scouting/multicast/autoconnect sets it.
 	DisableAutoconnect bool
 
 	// TLS configures tls/ endpoints, both dialed and listened on, and
@@ -199,6 +200,29 @@ type ScoutingConfig struct {
 
 	// Timeout is the overall Scout duration. 0 = default (3s).
 	Timeout time.Duration
+
+	// Gossip governs how a peer finds nodes through those it is connected to.
+	Gossip GossipConfig
+}
+
+// GossipConfig is the gossip a peer takes part in (scouting/gossip). The zero
+// value has it on, as in zenoh-rust. It tells the routers and peers it is
+// linked to its own locators, and the peers also those of the others, and it
+// connects to the nodes it hears of. So peers that share one neighbour find each
+// other without multicast. A client takes no part.
+type GossipConfig struct {
+	// Disabled turns gossip off. A router then does not forward this peer's
+	// data to its other peers; since zenoh 1.10 it does not do so in any case.
+	Disabled bool
+
+	// AutoconnectMask selects the roles of the nodes that the peer connects
+	// to when it hears of them. Zero means WhatDefault (routers and peers).
+	AutoconnectMask What
+
+	// DisableAutoconnect keeps the peer from connecting to any of them. It
+	// still passes on what it knows, so others can connect to it. An empty
+	// array under the JSON5 key scouting/gossip/autoconnect sets it.
+	DisableAutoconnect bool
 }
 
 // NewConfig returns a Config with no endpoints. Caller fills in fields as

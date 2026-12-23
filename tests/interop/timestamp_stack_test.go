@@ -3,8 +3,6 @@
 package interop
 
 import (
-	"fmt"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,21 +10,6 @@ import (
 	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
 )
-
-// zenohdKeepsTimestampStacks reports whether the router under test knows
-// the extension, which zenoh 1.10 added. The compose files default to 1.0.0.
-// A tag that is no version, such as "latest", counts as recent.
-func zenohdKeepsTimestampStacks() bool {
-	v := os.Getenv("ZENOHD_VERSION")
-	if v == "" {
-		return false
-	}
-	var major, minor int
-	if _, err := fmt.Sscanf(v, "%d.%d", &major, &minor); err != nil {
-		return true
-	}
-	return major > 1 || major == 1 && minor >= 10
-}
 
 // stackPoints lists the points of stack and which of the sessions a and b
 // recorded them, such as "Send(a) Route Receive(b)". Repeated Routes are
@@ -72,7 +55,7 @@ func TestTimestampStackThroughZenohd(t *testing.T) {
 	}
 	check := func(what string, stack zenoh.TimestampStack, ok bool, want string) {
 		t.Helper()
-		if !zenohdKeepsTimestampStacks() {
+		if !zenohdIsAtLeast110() {
 			if ok {
 				t.Errorf("%s has a timestamp stack from a router that drops them: %+v", what, stack)
 			}

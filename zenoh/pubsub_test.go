@@ -85,7 +85,7 @@ func TestGetTimeoutClosesReplies(t *testing.T) {
 
 	req := receive(t, router.requests, "REQUEST")
 	router.injectReplyWithTS(t, req.requestID, "demo/test/a", "first", 0)
-	if got := collectPayloads(t, replies, 3*time.Second); !slices.Equal(got, []string{"first"}) {
+	if got := collect(t, replies); !slices.Equal(got, []string{"first"}) {
 		t.Errorf("replies = %q, want [first]", got)
 	}
 	if elapsed := time.Since(start); elapsed < timeout {
@@ -135,12 +135,7 @@ func TestDeclareLivelinessTokenEmitsDAndU(t *testing.T) {
 func TestReconnectReplaysEntities(t *testing.T) {
 	router, sess := openMockSession(t, fastReconnect)
 
-	subKE, _ := NewKeyExpr("demo/sub/**")
-	sub, err := sess.DeclareSubscriber(subKE, NewFifoChannel[Sample](4))
-	if err != nil {
-		t.Fatalf("DeclareSubscriber: %v", err)
-	}
-	defer sub.Drop()
+	samples := subscribe(t, sess, "demo/sub/**")
 
 	qblKE, _ := NewKeyExpr("demo/qbl/**")
 	qbl, err := sess.DeclareQueryable(qblKE, func(*Query) {}, &QueryableOptions{Complete: true})
@@ -219,8 +214,7 @@ func TestReconnectReplaysEntities(t *testing.T) {
 	// still reach the subscriber — proves the registry replay restored
 	// not just the wire declarations but the end-to-end dispatch.
 	router.injectPush(t, "demo/sub/hello", "post-reconnect")
-	ch := sub.Handler().(<-chan Sample)
-	sample := receive(t, ch, "sample")
+	sample := receive(t, samples, "sample")
 	if got := string(sample.Payload().Bytes()); got != "post-reconnect" {
 		t.Errorf("post-reconnect sample = %q, want %q", got, "post-reconnect")
 	}
@@ -375,7 +369,7 @@ func TestGetConsolidation(t *testing.T) {
 				router.injectResponseFinal(t, req.requestID)
 			}
 
-			got := collectPayloads(t, replies, 2*time.Second)
+			got := collect(t, replies)
 			if tc.unordered {
 				slices.Sort(got)
 			}
@@ -383,26 +377,6 @@ func TestGetConsolidation(t *testing.T) {
 				t.Errorf("delivered %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-func collectPayloads(t *testing.T, ch <-chan Reply, timeout time.Duration) []string {
-	t.Helper()
-	deadline := time.After(timeout)
-	var out []string
-	for {
-		select {
-		case r, ok := <-ch:
-			if !ok {
-				return out
-			}
-			if s, hasSample := r.Sample(); hasSample {
-				out = append(out, string(s.Payload().Bytes()))
-			}
-		case <-deadline:
-			t.Fatal("timeout collecting replies")
-			return out
-		}
 	}
 }
 
@@ -610,12 +584,7 @@ func TestOpenHonoursContextDuringHandshake(t *testing.T) {
 func TestReconnectHandshakeNotBoundByReconnectMax(t *testing.T) {
 	router, sess := openMockSession(t, fastReconnect)
 
-	ke, _ := NewKeyExpr("demo/slow/**")
-	sub, err := sess.DeclareSubscriber(ke, NewFifoChannel[Sample](4))
-	if err != nil {
-		t.Fatalf("DeclareSubscriber: %v", err)
-	}
-	defer sub.Drop()
+	subscribe(t, sess, "demo/slow/**")
 	expectDeclared(t, router.declared, "demo/slow/**")
 
 	router.initAckDelay.Store(int64(200 * time.Millisecond))

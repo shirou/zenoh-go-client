@@ -1,7 +1,6 @@
 package zenoh
 
 import (
-	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -567,18 +566,11 @@ func openMockSession(t *testing.T, tweaks ...func(*Config)) (*mockRouter, *Sessi
 	t.Helper()
 	router := newMockRouter(t)
 	t.Cleanup(router.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	cfg := NewConfig().WithEndpoint("tcp/" + router.Addr())
 	for _, tweak := range tweaks {
 		tweak(&cfg)
 	}
-	sess, err := Open(ctx, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = sess.Close() })
-	return router, sess
+	return router, mustOpen(t, cfg)
 }
 
 // fastReconnect makes a session redial a dropped link almost at once.

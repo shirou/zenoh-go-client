@@ -36,6 +36,48 @@ func expectRepliesClosed(t *testing.T, replies <-chan Reply) {
 	}
 }
 
+func mustKeyExpr(t *testing.T, s string) KeyExpr {
+	t.Helper()
+	ke, err := NewKeyExpr(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ke
+}
+
+// collect reads replies until the channel closes and returns the payloads
+// of the data replies in the order they came.
+func collect(t *testing.T, replies <-chan Reply) []string {
+	t.Helper()
+	var out []string
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case r, ok := <-replies:
+			if !ok {
+				return out
+			}
+			if s, ok := r.Sample(); ok {
+				out = append(out, s.Payload().String())
+			}
+		case <-deadline:
+			t.Fatalf("the Get did not finish; got %q so far", out)
+		}
+	}
+}
+
+// subscribe declares a subscriber that lasts until the test ends and
+// returns the channel its samples arrive on.
+func subscribe(t *testing.T, s *Session, key string) <-chan Sample {
+	t.Helper()
+	sub, err := s.DeclareSubscriber(mustKeyExpr(t, key), NewFifoChannel[Sample](16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sub.Drop)
+	return sub.Handler().(<-chan Sample)
+}
+
 // noScouting keeps routers and peers elsewhere on the network out of a
 // peer-mode test.
 var noScouting = ScoutingConfig{MulticastMode: MulticastOff}

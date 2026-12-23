@@ -88,13 +88,7 @@ func TestPublisherPerCallAttachmentOverridesDefault(t *testing.T) {
 
 func TestSubscriberReceivesAttachment(t *testing.T) {
 	router, sess := openMockSession(t)
-	ke, _ := NewKeyExpr("demo/**")
-	fifo := NewFifoChannel[Sample](4)
-	sub, err := sess.DeclareSubscriber(ke, fifo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Drop()
+	samples := subscribe(t, sess, "demo/**")
 	receive(t, router.declared, "D_SUBSCRIBER")
 
 	router.inject(t, &wire.Push{
@@ -112,10 +106,9 @@ func TestSubscriberReceivesAttachment(t *testing.T) {
 		},
 	})
 
-	ch := sub.Handler().(<-chan Sample)
 	var got []Sample
 	for len(got) < 3 {
-		got = append(got, receive(t, ch, "sample"))
+		got = append(got, receive(t, samples, "sample"))
 	}
 	if s := got[0]; s.KeyExpr().String() != "demo/a" || s.Payload().String() != "x" || s.Kind() != SampleKindPut {
 		t.Errorf("first sample = %v %q %v, want demo/a, x, Put", s.KeyExpr(), s.Payload(), s.Kind())
@@ -136,13 +129,7 @@ func TestSubscriberReceivesAttachment(t *testing.T) {
 
 func TestLocalSelfDeliveryCarriesAttachment(t *testing.T) {
 	router, sess := openMockSession(t)
-	ke, _ := NewKeyExpr("demo/self/**")
-	fifo := NewFifoChannel[Sample](4)
-	sub, err := sess.DeclareSubscriber(ke, fifo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Drop()
+	samples := subscribe(t, sess, "demo/self/**")
 	receive(t, router.declared, "D_SUBSCRIBER")
 
 	putKE, _ := NewKeyExpr("demo/self/x")
@@ -160,7 +147,7 @@ func TestLocalSelfDeliveryCarriesAttachment(t *testing.T) {
 		att, payload string
 		kind         SampleKind
 	}{{"local-att", "v", SampleKindPut}, {"local-del-att", "", SampleKindDelete}} {
-		s := receive(t, sub.Handler().(<-chan Sample), "sample")
+		s := receive(t, samples, "sample")
 		if att, ok := s.Attachment(); !ok || att.String() != want.att {
 			t.Errorf("attachment = %q, %v; want %s, true", att.String(), ok, want.att)
 		}

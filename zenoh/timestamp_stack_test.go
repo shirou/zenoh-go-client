@@ -47,24 +47,10 @@ func checkStack(t *testing.T, what string, stack TimestampStack, ok bool, want .
 	}
 }
 
-func sampleChan(t *testing.T, s *Session, ke KeyExpr) <-chan Sample {
-	t.Helper()
-	ch := make(chan Sample, 8)
-	sub, err := s.DeclareSubscriber(ke, Closure[Sample]{Call: func(s Sample) { ch <- s }})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sub.Drop)
-	return ch
-}
-
 func TestTimestampStackPubSub(t *testing.T) {
 	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
-	ke, err := NewKeyExpr("demo/stack")
-	if err != nil {
-		t.Fatal(err)
-	}
-	local, remote := sampleChan(t, client, ke), sampleChan(t, peer, ke)
+	ke := mustKeyExpr(t, "demo/stack")
+	local, remote := subscribe(t, client, ke.String()), subscribe(t, peer, ke.String())
 	pub, err := client.DeclarePublisher(ke, &PublisherOptions{TimestampInstrumentation: sendReceive})
 	if err != nil {
 		t.Fatal(err)
@@ -140,10 +126,7 @@ func TestTimestampStackPubSub(t *testing.T) {
 
 func TestTimestampStackQueryReply(t *testing.T) {
 	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
-	ke, err := NewKeyExpr("demo/stack")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ke := mustKeyExpr(t, "demo/stack")
 	type queryStack struct {
 		stack TimestampStack
 		ok    bool
@@ -237,11 +220,8 @@ func TestTimestampCallback(t *testing.T) {
 			return []byte("received")
 		},
 	})
-	ke, err := NewKeyExpr("demo/stack")
-	if err != nil {
-		t.Fatal(err)
-	}
-	samples := sampleChan(t, peer, ke)
+	ke := mustKeyExpr(t, "demo/stack")
+	samples := subscribe(t, peer, ke.String())
 
 	custom := func() (points []InterceptionPoint, times []string) {
 		t.Helper()
@@ -284,11 +264,8 @@ func TestTimestampCallback(t *testing.T) {
 // no room for another one.
 func TestTimestampStackFromOtherNodes(t *testing.T) {
 	router, sess := openMockSession(t)
-	ke, err := NewKeyExpr("demo/stack")
-	if err != nil {
-		t.Fatal(err)
-	}
-	samples := sampleChan(t, sess, ke)
+	ke := mustKeyExpr(t, "demo/stack")
+	samples := subscribe(t, sess, ke.String())
 	inject := func(body []byte) Sample {
 		t.Helper()
 		router.inject(t, &wire.Push{

@@ -207,6 +207,30 @@ func TestRun_DedupAcrossSockets(t *testing.T) {
 	}
 }
 
+// TestRun_Repeat: with Repeat a node is delivered again when it answers a
+// later SCOUT.
+func TestRun_Repeat(t *testing.T) {
+	addr := startResponder4(t, &wire.Hello{Version: wire.ProtoVersion, ZID: makeZID(0x50)})
+	ctx, cancel := context.WithCancel(t.Context())
+	n := 0
+	err := Run(ctx, Options{
+		UnicastAddresses: []string{addr},
+		Repeat:           true,
+		Interval:         20 * time.Millisecond,
+		Timeout:          3 * time.Second,
+	}, func(Hello) {
+		if n++; n == 2 {
+			cancel()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < 2 {
+		t.Errorf("%d HELLOs delivered, want at least 2", n)
+	}
+}
+
 // TestRun_IPv6Unicast exercises the v6 send/receive path. Skipped when the
 // runtime does not have working IPv6 loopback (CI runners sometimes don't).
 func TestRun_IPv6Unicast(t *testing.T) {

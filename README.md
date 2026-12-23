@@ -372,11 +372,15 @@ A group that mixes `tls/` and `tcp/` falls back to an unencrypted link when
 the TLS one fails.
 
 By default a peer also scouts, and dials the nodes it finds whose role is in
-`AutoconnectMask` (peers and routers unless set). It does not answer the
-scouting of others, so two peers of this library do not find each other that
-way: give one of them the other's locator, or let them share a multicast group.
-`Scouting.MulticastMode = MulticastOff` turns scouting off. When two peers dial
-each other at the same time, one of the links is kept.
+`AutoconnectMask` (peers and routers unless set). It answers the scouting of
+others with its `ListenEndpoints`, so peers on one network connect without
+knowing each other's locators. A listener on `0.0.0.0` or `[::]` is announced
+with the addresses of the host's interfaces, except loopback and IPv6
+link-local ones. A Unix socket is not announced.
+`Config.Scouting.DisableReplies` (JSON5 `scouting/multicast/listen: false`)
+keeps a peer from answering, and `Scouting.MulticastMode = MulticastOff` turns
+scouting off altogether. When two peers dial each other at the same time, one
+of the links is kept.
 
 ### Multicast peer
 
@@ -724,7 +728,6 @@ prometheus.MustRegister(prometheus.NewCounterFunc(
 
 - **Queries over multicast** — Get, replies, and requests for the state of
   other peers are ignored on a multicast group
-- **Answering scouting** — a session finds other nodes but cannot be found
 - **`Session.DeclareKeyExpr`** — only Publishers and Queriers alias their key
 - **`CancellationToken`** on `Querier.Get` and `Liveliness.Get`
 - **QUIC** and **serial** transports
@@ -748,8 +751,8 @@ any is missing; `make interop-certs-clean` stops zenohd and discards them. The
 Unix socket test skips on Docker Desktop, which does not pass sockets through
 bind mounts.
 
-The multicast suite covers scouting and samples from a Python peer to a Go
-one. It needs host networking, so it runs on Linux only:
+The multicast suite covers scouting in both directions and samples from a
+Python peer to a Go one. It needs host networking, so it runs on Linux only:
 
 ```sh
 make interop-multicast-test

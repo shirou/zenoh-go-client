@@ -5,6 +5,8 @@
 // scouter's WhatAmIMatcher answers with a HELLO that advertises its ZenohID
 // and locators.
 //
+// Run is the scouter's side, and Responder the side that answers.
+//
 // This package is session-independent: it only speaks the SCOUT/HELLO wire
 // format from internal/wire and plain UDP sockets. Higher layers wrap Run in
 // a handler-based API (see zenoh.Scout).
@@ -38,7 +40,9 @@ const DefaultInterval = time.Second
 // falls back to this.
 const DefaultTimeout = 3 * time.Second
 
-const readBufSize = 4096
+// readBufSize holds any UDP datagram: a HELLO that lists many locators must
+// not be cut off.
+const readBufSize = 65535
 
 // Hello is a decoded HELLO reply enriched with a synthesised locator when the
 // peer omitted L==1.
@@ -91,6 +95,10 @@ type Options struct {
 	// self-suppression of our own HELLOs. Zero-value disables both.
 	ZID wire.ZenohID
 
+	// Repeat delivers every HELLO instead of only the first of each ZID, for
+	// a caller that acts on nodes that are still there or came back.
+	Repeat bool
+
 	// Interval is the SCOUT retransmit period. Zero maps to DefaultInterval.
 	Interval time.Duration
 
@@ -99,13 +107,13 @@ type Options struct {
 	Timeout time.Duration
 }
 
-// Run sends SCOUT messages and delivers each unique HELLO (deduplicated by
-// ZID) via deliver. It returns when ctx is cancelled, the timeout elapses, or
-// socket setup fails.
+// Run sends SCOUT messages and delivers the HELLOs via deliver, one for each
+// ZID unless opts.Repeat is set. It returns when ctx is cancelled, the
+// timeout elapses, or socket setup fails.
 //
-// deliver is serialised across all receive sockets and may be called for any
-// HELLO whose ZID has not yet been seen. Callers that perform heavy work
-// inside deliver should push into a channel to avoid stalling the receivers.
+// deliver is serialised across all receive sockets. Callers that perform
+// heavy work inside deliver should push into a channel to avoid stalling
+// the receivers.
 func Run(ctx context.Context, opts Options, deliver func(Hello)) error {
 	interval := opts.Interval
 	if interval <= 0 {
@@ -159,7 +167,7 @@ func Run(ctx context.Context, opts Options, deliver func(Hello)) error {
 		defer deadlineCancel()
 	}
 
-	dispatcher := newDispatcher(opts.ZID, deliver)
+	dispatcher := newDispatcher(opts.ZID, opts.Repeat, deliver)
 
 	var wg sync.WaitGroup
 	if sockets.SendV4 != nil {
@@ -213,36 +221,40 @@ func sendLoop(ctx context.Context, conn *net.UDPConn, body []byte, targets []*ne
 }
 
 // dispatcher serialises HELLO delivery across multiple receive sockets and
-// drops HELLOs whose ZIDs have already been reported.
+// drops HELLOs whose ZIDs have already been reported, unless repeat is set.
 type dispatcher struct {
 	mu      sync.Mutex
 	seen    map[string]struct{}
 	selfZID wire.ZenohID
+	repeat  bool
 	deliver func(Hello)
 }
 
-func newDispatcher(selfZID wire.ZenohID, deliver func(Hello)) *dispatcher {
+func newDispatcher(selfZID wire.ZenohID, repeat bool, deliver func(Hello)) *dispatcher {
 	return &dispatcher{
 		seen:    make(map[string]struct{}),
 		selfZID: selfZID,
+		repeat:  repeat,
 		deliver: deliver,
 	}
 }
 
-// tryDeliver deduplicates by ZID and invokes deliver under the dispatcher's
-// mutex so user callbacks observe a well-defined order even when multiple
-// sockets receive HELLOs concurrently.
+// tryDeliver drops our own HELLOs, and repeated ones unless repeat is set. It
+// invokes deliver under the dispatcher's mutex so user callbacks observe a
+// well-defined order even when multiple sockets receive HELLOs concurrently.
 func (d *dispatcher) tryDeliver(h Hello) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.selfZID.IsValid() && h.ZID.Equal(d.selfZID) {
 		return
 	}
-	key := string(h.ZID.Bytes)
-	if _, dup := d.seen[key]; dup {
-		return
+	if !d.repeat {
+		key := string(h.ZID.Bytes)
+		if _, dup := d.seen[key]; dup {
+			return
+		}
+		d.seen[key] = struct{}{}
 	}
-	d.seen[key] = struct{}{}
 	d.deliver(h)
 }
 

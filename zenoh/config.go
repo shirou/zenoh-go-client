@@ -56,7 +56,8 @@ type Config struct {
 
 	// AutoconnectMask selects the roles of the discovered nodes that a peer
 	// connects to. Zero means WhatDefault (routers and peers); to connect to
-	// none, set Scouting.MulticastMode to MulticastOff.
+	// none, set Scouting.MulticastMode to MulticastOff, which also keeps
+	// other nodes from finding this one.
 	AutoconnectMask What
 
 	// TLS configures tls/ endpoints, both dialed and listened on, and
@@ -112,7 +113,8 @@ const (
 	// peer at a time and does not accept incoming connections.
 	ModeClient SessionMode = iota
 	// ModePeer accepts incoming connections, dials configured endpoints,
-	// and (when scouting is enabled) auto-connects to discovered peers.
+	// and (when scouting is enabled) auto-connects to discovered peers and
+	// lets others discover it.
 	ModePeer
 	// ModeRouter is not implemented: Open fails with it.
 	ModeRouter
@@ -152,8 +154,9 @@ const (
 	// MulticastAuto sends to MulticastAddress (or the default group when empty).
 	MulticastAuto MulticastMode = iota
 	// MulticastOff does not scout MulticastAddress: Scout asks only the udp/
-	// locators of Config.Endpoints, and a peer does not look for nodes to
-	// connect to. A peer still joins the groups in Config.Endpoints.
+	// locators of Config.Endpoints, and a peer neither looks for nodes to
+	// connect to nor answers those that look for it. A peer still joins the
+	// groups in Config.Endpoints.
 	MulticastOff
 )
 
@@ -181,8 +184,18 @@ type ScoutingConfig struct {
 	// MulticastListen, when true, opens an additional socket bound to the
 	// multicast group, which also hears the nodes that announce themselves
 	// periodically. Answers to the session's own scouting arrive without
-	// it.
+	// it, and it has no influence on DisableReplies.
 	MulticastListen bool
+
+	// DisableReplies keeps a peer from answering the scouting of other
+	// nodes. By default a peer tells them its ListenEndpoints; one on 0.0.0.0
+	// or [::] stands for the addresses of the host's interfaces, and a Unix
+	// socket is left out. A client never answers.
+	//
+	// The JSON5 key scouting/multicast/listen, which in zenoh-rust turns
+	// answering on and off, sets this field to its opposite as well as
+	// MulticastListen.
+	DisableReplies bool
 
 	// Timeout is the overall Scout duration. 0 = default (3s).
 	Timeout time.Duration
@@ -555,8 +568,13 @@ var scoutingHandlers = subtree{
 			c.Scouting.MulticastInterface = s
 		}),
 		keyTTL: set(asUint, func(c *Config, n uint64) { c.Scouting.MulticastTTL = int(n) }),
-		keyListen: perRole(set(asBool, func(c *Config, b bool) { c.Scouting.MulticastListen = b }),
-			func(c *Config) { c.Scouting.MulticastListen = false }),
+		keyListen: perRole(set(asBool, func(c *Config, b bool) {
+			c.Scouting.MulticastListen = b
+			c.Scouting.DisableReplies = !b
+		}), func(c *Config) {
+			c.Scouting.MulticastListen = false
+			c.Scouting.DisableReplies = false
+		}),
 		keyAutoconnect: perRole(set(parseAutoconnect, func(c *Config, mask What) { c.AutoconnectMask = mask }),
 			func(c *Config) { c.AutoconnectMask = 0 }),
 	},

@@ -259,7 +259,7 @@ func TestGetCompletesWhenEveryResponderIsDone(t *testing.T) {
 		if isClosed(ch) {
 			t.Fatal("the Get ended before its request was sent")
 		}
-		s.armGet(1, []*Runtime{rt})
+		s.gets.arm(1, []*Runtime{rt})
 		if !isClosed(ch) {
 			t.Error("the early final was lost")
 		}
@@ -272,7 +272,7 @@ func TestGetCompletesWhenEveryResponderIsDone(t *testing.T) {
 		addPeer(s, 1, 4)
 		onNew := request(s, 3, LocalityRemote)
 		s.UnregisterRuntime([]byte{1}, old)
-		s.armGet(2, []*Runtime{s.RuntimeFor([]byte{1})})
+		s.gets.arm(2, []*Runtime{s.RuntimeFor([]byte{1})})
 		if !isClosed(onOld) {
 			t.Error("the Get waits for the old link")
 		}
@@ -285,7 +285,7 @@ func TestGetCompletesWhenEveryResponderIsDone(t *testing.T) {
 		closed := make(chan struct{})
 		close(closed)
 		ch := s.RegisterGet(1, mustKE(t, "a"), false, 1)
-		s.armGet(1, []*Runtime{{LinkClosed: closed}})
+		s.gets.arm(1, []*Runtime{{LinkClosed: closed}})
 		if !isClosed(ch) {
 			t.Error("the Get waits for a closed link")
 		}

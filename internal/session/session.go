@@ -49,13 +49,9 @@ type Session struct {
 	subs     *subscribers
 	qblsOnce sync.Once
 	qbls     *queryables
-	getsOnce sync.Once
-	gets     *gets
 
-	livelinessSubsOnce    sync.Once
-	livelinessSubs        *livelinessSubs
-	livelinessQueriesOnce sync.Once
-	livelinessQueries     *livelinessQueries
+	livelinessSubsOnce sync.Once
+	livelinessSubs     *livelinessSubs
 
 	localAliasesOnce sync.Once
 	localAliases     *localAliases
@@ -68,6 +64,10 @@ type Session struct {
 
 	matchingOnce sync.Once
 	matching     *matchingRegistry
+
+	// The Gets that still wait for replies.
+	gets           *gets
+	livelinessGets *gets
 
 	// runtimes tracks every live Runtime, keyed by the peer's ZenohID.
 	// In client mode this holds at most one entry; peer mode holds one
@@ -114,6 +114,9 @@ func New(opts ...Option) *Session {
 		userClose: make(chan struct{}),
 		logger:    slog.Default(),
 		runtimes:  make(map[string]*Runtime),
+
+		gets:           newGets(),
+		livelinessGets: newGets(),
 	}
 	s.state.Store(StateInit)
 	for _, opt := range opts {

@@ -9,7 +9,8 @@ import (
 )
 
 // InboundReply is the internal representation of one reply delivered to a
-// Get call. Exactly one of Put / Del / Err is non-nil.
+// Get call. Exactly one of Put / Del / Err is non-nil, except that a token
+// found by a liveliness Get has only its key.
 //
 // ParsedKeyExpr is the canonical-form KeyExpr the dispatcher parsed once;
 // the zenoh layer reuses it to avoid re-parsing per reply. KeyExpr is the
@@ -25,8 +26,8 @@ type InboundReply struct {
 	TimestampStack *wire.TimestampStack
 }
 
-// getCollector tracks an in-flight Get: the channel where replies are
-// pushed and the responders that have not finished yet.
+// getCollector tracks an in-flight Get or liveliness Get: the channel
+// where replies are pushed and the responders that have not finished yet.
 type getCollector struct {
 	keyExpr keyexpr.KeyExpr
 	anyKey  bool // accept replies whose key does not intersect keyExpr
@@ -112,16 +113,74 @@ func (q *replyQueue) pump(out chan<- InboundReply) {
 	}
 }
 
+// gets holds the in-flight Gets by the id their answers carry. A session
+// has one for Gets and one for liveliness Gets, whose ids are independent.
 type gets struct {
-	mu    sync.RWMutex
-	byReq map[uint32]*getCollector
+	mu   sync.RWMutex
+	byID map[uint32]*getCollector
 }
 
-func (s *Session) regGets() *gets {
-	s.getsOnce.Do(func() {
-		s.gets = &gets{byReq: map[uint32]*getCollector{}}
-	})
-	return s.gets
+func newGets() *gets { return &gets{byID: map[uint32]*getCollector{}} }
+
+func (g *gets) add(id uint32, c *getCollector) {
+	g.mu.Lock()
+	g.byID[id] = c
+	g.mu.Unlock()
+}
+
+// arm tells the Get which responders its query reached. A Get that nobody
+// is left to answer completes here.
+func (g *gets) arm(id uint32, responders []*Runtime) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if c, ok := g.byID[id]; ok && c.responders.arm(responders) {
+		g.end(id, c)
+	}
+}
+
+// responderDone records that responder sends no more replies to the Get,
+// and completes it when it was the last one.
+func (g *gets) responderDone(id uint32, responder *Runtime) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if c, ok := g.byID[id]; ok && c.responders.finish(responder) {
+		g.end(id, c)
+	}
+}
+
+// responderGone is responderDone for every Get.
+func (g *gets) responderGone(responder *Runtime) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id, c := range g.byID {
+		if c.responders.finish(responder) {
+			g.end(id, c)
+		}
+	}
+}
+
+// cancel ends the Get if it is not over yet.
+func (g *gets) cancel(id uint32) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if c, ok := g.byID[id]; ok {
+		g.end(id, c)
+	}
+}
+
+func (g *gets) cancelAll() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for id, c := range g.byID {
+		g.end(id, c)
+	}
+}
+
+// end removes the Get and closes its channel. The caller holds the write
+// lock.
+func (g *gets) end(id uint32, c *getCollector) {
+	delete(g.byID, id)
+	c.close()
 }
 
 // RegisterGet starts tracking a new in-flight Get on ke. The caller ranges
@@ -144,10 +203,7 @@ func (s *Session) RegisterGet(requestID uint32, ke keyexpr.KeyExpr, anyKey bool,
 	if c.overflow != nil {
 		go c.overflow.pump(c.replies)
 	}
-	reg := s.regGets()
-	reg.mu.Lock()
-	reg.byReq[requestID] = c
-	reg.mu.Unlock()
+	s.gets.add(requestID, c)
 	return c.replies
 }
 
@@ -171,111 +227,60 @@ func (s *Session) SendRequest(ctx context.Context, req, aliased *wire.Request, a
 	if dest != LocalityRemote {
 		responders = append(responders, localResponder)
 	}
-	s.armGet(req.RequestID, responders)
+	s.gets.arm(req.RequestID, responders)
 	return nil
-}
-
-// armGet tells the Get which responders its query reached. A Get that
-// nobody is left to answer completes here.
-func (s *Session) armGet(requestID uint32, responders []*Runtime) {
-	reg := s.regGets()
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	if c, ok := reg.byReq[requestID]; ok && c.responders.arm(responders) {
-		reg.complete(requestID, c)
-	}
-}
-
-// responderDone records that responder sends no more replies for the
-// request, and completes the Get when it was the last one.
-func (s *Session) responderDone(requestID uint32, responder *Runtime) {
-	reg := s.regGets()
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	if c, ok := reg.byReq[requestID]; ok && c.responders.finish(responder) {
-		reg.complete(requestID, c)
-	}
 }
 
 // responderGone ends the wait for a link that is down in every in-flight Get,
 // liveliness Get and matching snapshot: the answers cannot arrive on
 // another one.
 func (s *Session) responderGone(responder *Runtime) {
-	reg := s.regGets()
-	reg.mu.Lock()
-	for id, c := range reg.byReq {
-		if c.responders.finish(responder) {
-			reg.complete(id, c)
-		}
-	}
-	reg.mu.Unlock()
-	s.livelinessResponderGone(responder)
+	s.gets.responderGone(responder)
+	s.livelinessGets.responderGone(responder)
 	if s.multiRuntime {
 		// A client's snapshot starts over on the next link instead.
 		s.matchingResponderGone(responder)
 	}
 }
 
-// complete ends a Get that every responder has answered. The caller holds
-// the write lock.
-func (g *gets) complete(requestID uint32, c *getCollector) {
-	delete(g.byReq, requestID)
-	c.close()
-}
-
-// deliverReply hands one reply to the Get that asked for it. The reply is
-// dropped when that Get is over, when its key does not match, or when the
-// Get's buffer is full.
-//
-// The read lock is held across the push so the Get cannot complete, which
-// closes its channel under the write lock, at the same time. The push
-// itself does not block.
+// deliverReply hands one reply to the Get that asked for it.
 func (s *Session) deliverReply(requestID uint32, reply InboundReply) {
 	reply.TimestampStack = s.Stamp(reply.TimestampStack, wire.InterceptionReceive)
-	reg := s.regGets()
+	s.deliverTo(s.gets, requestID, reply)
+}
+
+// deliverTo hands one reply to the Get id of reg, and reports whether that
+// Get is still in flight. The reply is dropped when it is not, when its key
+// does not match, or when the Get's buffer is full.
+//
+// The read lock is held across the push so the Get cannot end, which
+// closes its channel under the write lock, at the same time. The push
+// itself does not block.
+func (s *Session) deliverTo(reg *gets, id uint32, reply InboundReply) (inFlight bool) {
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
-	c, ok := reg.byReq[requestID]
+	c, ok := reg.byID[id]
 	if !ok {
-		return
+		return false
 	}
 	if reply.Err == nil && !c.anyKey && !c.keyExpr.IsZero() && !c.keyExpr.Intersects(reply.ParsedKeyExpr) {
 		s.logger.Debug("dropping a reply on a key that does not match the query",
 			"key", reply.KeyExpr, "query", c.keyExpr.String())
-		return
+		return true
 	}
 	if !c.push(reply) {
 		s.logger.Debug("get reply buffer full, dropping reply", "key", reply.KeyExpr)
 	}
+	return true
 }
 
 // CancelGet ends a Get from the public-API side (e.g. context cancel).
 // Safe to call for a Get that is already over.
-func (s *Session) CancelGet(requestID uint32) {
-	reg := s.regGets()
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	if c, ok := reg.byReq[requestID]; ok {
-		delete(reg.byReq, requestID)
-		c.close()
-	}
-}
+func (s *Session) CancelGet(requestID uint32) { s.gets.cancel(requestID) }
 
-// cancelAllGets finalises every outstanding in-flight Get. Called during
-// session teardown so translator goroutines on the zenoh side stop
-// blocking on never-to-be-closed collector channels.
-func (s *Session) cancelAllGets() {
-	reg := s.regGets()
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	for id, c := range reg.byReq {
-		delete(reg.byReq, id)
-		c.close()
-	}
-}
-
-// CancelQueries ends every in-flight Get and liveliness Get.
+// CancelQueries ends every in-flight Get and liveliness Get, so that the
+// goroutines reading their channels exit.
 func (s *Session) CancelQueries() {
-	s.cancelAllGets()
-	s.cancelAllLivelinessQueries()
+	s.gets.cancelAll()
+	s.livelinessGets.cancelAll()
 }

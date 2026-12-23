@@ -1,8 +1,6 @@
 package session
 
 import (
-	"maps"
-	"slices"
 	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/keyexpr"
@@ -251,134 +249,16 @@ func (s *Session) ResetInboundTokens() {
 	reg.mu.Unlock()
 }
 
-// ---- Liveliness Get (INTEREST[Current, T=1]) registry ----
-
-type livelinessQueryEntry struct {
-	replies    chan LivelinessEvent
-	closeOnce  sync.Once
-	responders responderSet
-}
-
-type livelinessQueries struct {
-	mu   sync.RWMutex
-	byID map[uint32]*livelinessQueryEntry
-}
-
-func (s *Session) regLivelinessQueries() *livelinessQueries {
-	s.livelinessQueriesOnce.Do(func() {
-		s.livelinessQueries = &livelinessQueries{byID: map[uint32]*livelinessQueryEntry{}}
-	})
-	return s.livelinessQueries
-}
-
 // RegisterLivelinessQuery starts tracking an in-flight liveliness Get
-// keyed on the INTEREST's id. The returned channel yields every matching
-// live-token, then closes once SendLivelinessQuery was called and every
-// node it reached has sent its D_FINAL, or on explicit cancel.
-func (s *Session) RegisterLivelinessQuery(interestID uint32, bufferSize int) <-chan LivelinessEvent {
-	if bufferSize <= 0 {
-		bufferSize = 16
-	}
-	e := &livelinessQueryEntry{replies: make(chan LivelinessEvent, bufferSize)}
-	reg := s.regLivelinessQueries()
-	reg.mu.Lock()
-	reg.byID[interestID] = e
-	reg.mu.Unlock()
-	return e.replies
+// keyed on the INTEREST's id. The returned channel yields every token
+// found, then closes once SendLivelinessQuery was called and every node it
+// reached has sent its D_FINAL, or on CancelLivelinessQuery. A token that
+// finds bufferSize tokens unread is dropped; bufferSize must be positive.
+func (s *Session) RegisterLivelinessQuery(interestID uint32, bufferSize int) <-chan InboundReply {
+	c := &getCollector{anyKey: true, replies: make(chan InboundReply, bufferSize)}
+	s.livelinessGets.add(interestID, c)
+	return c.replies
 }
 
-// deliverLivelinessReply pushes one event onto the query's channel. It
-// reports whether interestID names an in-flight liveliness Get.
-//
-// The read lock is held across the send so finaliseLivelinessQuery (which
-// closes the channel under the write lock) can never run concurrently with
-// it — otherwise the non-blocking send races with close(replies) and can
-// panic with "send on closed channel" whenever a liveliness Get is
-// cancelled while a token arrives. Same discipline as get_collector.go.
-func (s *Session) deliverLivelinessReply(interestID uint32, ev LivelinessEvent) bool {
-	reg := s.regLivelinessQueries()
-	reg.mu.RLock()
-	defer reg.mu.RUnlock()
-	e, ok := reg.byID[interestID]
-	if !ok {
-		return false
-	}
-	select {
-	case e.replies <- ev:
-	default:
-		// Full — drop silently (no Budget mechanism for liveliness get today).
-	}
-	return true
-}
-
-// armLivelinessQuery tells the Get which nodes its INTEREST reached.
-func (s *Session) armLivelinessQuery(interestID uint32, responders []*Runtime) {
-	s.updateLivelinessQuery(interestID, func(r *responderSet) bool { return r.arm(responders) })
-}
-
-// livelinessResponderDone records that a node has sent all its tokens.
-func (s *Session) livelinessResponderDone(interestID uint32, responder *Runtime) {
-	s.updateLivelinessQuery(interestID, func(r *responderSet) bool { return r.finish(responder) })
-}
-
-// livelinessResponderGone is livelinessResponderDone for every Get.
-func (s *Session) livelinessResponderGone(responder *Runtime) {
-	reg := s.regLivelinessQueries()
-	reg.mu.RLock()
-	ids := slices.Collect(maps.Keys(reg.byID))
-	reg.mu.RUnlock()
-	for _, id := range ids {
-		s.livelinessResponderDone(id, responder)
-	}
-}
-
-func (s *Session) updateLivelinessQuery(interestID uint32, update func(*responderSet) (done bool)) {
-	reg := s.regLivelinessQueries()
-	reg.mu.Lock()
-	e, ok := reg.byID[interestID]
-	done := ok && update(&e.responders)
-	reg.mu.Unlock()
-	if done {
-		s.finaliseLivelinessQuery(interestID)
-	}
-}
-
-// finaliseLivelinessQuery closes the query's channel and removes it.
-// Called once every node has answered and on CancelLivelinessQuery.
-//
-// close(replies) runs while the write lock is held, mutually exclusive
-// with any in-flight deliverLivelinessReply. closeOnce guards against
-// double-close from racing finalise callers.
-func (s *Session) finaliseLivelinessQuery(interestID uint32) {
-	reg := s.regLivelinessQueries()
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	e, ok := reg.byID[interestID]
-	if ok {
-		delete(reg.byID, interestID)
-	}
-	if e != nil {
-		e.closeOnce.Do(func() { close(e.replies) })
-	}
-}
-
-// CancelLivelinessQuery finalises a liveliness Get from the public side.
-func (s *Session) CancelLivelinessQuery(interestID uint32) {
-	s.finaliseLivelinessQuery(interestID)
-}
-
-// cancelAllLivelinessQueries finalises every in-flight liveliness Get.
-// Called from the runtime orchestrator on teardown, alongside
-// cancelAllGets, so translator goroutines wake up and exit.
-func (s *Session) cancelAllLivelinessQueries() {
-	reg := s.regLivelinessQueries()
-	reg.mu.Lock()
-	ids := make([]uint32, 0, len(reg.byID))
-	for id := range reg.byID {
-		ids = append(ids, id)
-	}
-	reg.mu.Unlock()
-	for _, id := range ids {
-		s.finaliseLivelinessQuery(id)
-	}
-}
+// CancelLivelinessQuery is CancelGet for a liveliness Get.
+func (s *Session) CancelLivelinessQuery(interestID uint32) { s.livelinessGets.cancel(interestID) }

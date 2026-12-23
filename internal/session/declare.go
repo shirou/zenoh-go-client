@@ -234,7 +234,7 @@ func (s *Session) SendLivelinessQuery(id uint32, ke keyexpr.KeyExpr) error {
 	if err != nil {
 		return err
 	}
-	s.armLivelinessQuery(id, reached)
+	s.livelinessGets.arm(id, reached)
 	return nil
 }
 

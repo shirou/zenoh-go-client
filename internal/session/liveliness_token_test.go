@@ -82,7 +82,7 @@ func TestLivelinessGetReplyNotFannedOut(t *testing.T) {
 	replies := h.s.RegisterLivelinessQuery(50, 4)
 
 	h.declare(new(uint32(50)), 0, "g/a")
-	h.s.finaliseLivelinessQuery(50)
+	h.s.CancelLivelinessQuery(50)
 	var got []string
 	for ev := range replies {
 		got = append(got, ev.KeyExpr)

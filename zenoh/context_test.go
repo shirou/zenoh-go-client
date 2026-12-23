@@ -85,6 +85,18 @@ func TestUnusableCalls(t *testing.T) {
 	}
 }
 
+// A Get whose reader gave up first, which a cancelled context can cause,
+// must still be taken off the session's list.
+func TestCancelWatcherCancelsAfterTranslator(t *testing.T) {
+	exited := make(chan struct{})
+	close(exited)
+	cancelled := false
+	runCancelWatcher(context.Background(), 0, exited, func() { cancelled = true })
+	if !cancelled {
+		t.Error("the Get was not cancelled")
+	}
+}
+
 // TestOpenCancelAbortsDial dials a TEST-NET-1 address (RFC 5737), where a
 // connection attempt normally stays unanswered.
 func TestOpenCancelAbortsDial(t *testing.T) {

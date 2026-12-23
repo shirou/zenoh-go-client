@@ -432,7 +432,7 @@ func runReplyTranslator(ctx context.Context, inboundCh <-chan session.InboundRep
 }
 
 func runStreamTranslator(ctx context.Context, inboundCh <-chan session.InboundReply, out chan<- Reply) {
-	streamRepliesGeneric(ctx, inboundCh, out, func(raw session.InboundReply) (Reply, bool) {
+	streamReplies(ctx, inboundCh, out, func(raw session.InboundReply) (Reply, bool) {
 		return buildPublicReply(raw), true
 	})
 }
@@ -445,7 +445,7 @@ func runStreamTranslator(ctx context.Context, inboundCh <-chan session.InboundRe
 // ConsolidationNone, which matches zenoh-rust.
 func runMonotonicTranslator(ctx context.Context, inboundCh <-chan session.InboundReply, out chan<- Reply) {
 	latest := make(map[string]uint64)
-	streamRepliesGeneric(ctx, inboundCh, out, func(raw session.InboundReply) (Reply, bool) {
+	streamReplies(ctx, inboundCh, out, func(raw session.InboundReply) (Reply, bool) {
 		reply := buildPublicReply(raw)
 		if reply.hasSample {
 			if t, hasTS := reply.sample.TimeStamp(); hasTS {
@@ -461,13 +461,11 @@ func runMonotonicTranslator(ctx context.Context, inboundCh <-chan session.Inboun
 	})
 }
 
-// streamRepliesGeneric reads inbound events of any type, runs each
-// through decide to get the public Reply and a keep flag, and forwards
-// accepted ones to out. Exits cleanly on inboundCh close or ctx cancel.
-// Shared by the Get / Liveliness-Get translators — only the decide
-// closure differs.
-func streamRepliesGeneric[In any](ctx context.Context, inboundCh <-chan In,
-	out chan<- Reply, decide func(In) (Reply, bool)) {
+// streamReplies runs each inbound reply through decide to get the public
+// Reply and a keep flag, and forwards the kept ones to out. It returns when
+// inboundCh closes or ctx is cancelled.
+func streamReplies(ctx context.Context, inboundCh <-chan session.InboundReply,
+	out chan<- Reply, decide func(session.InboundReply) (Reply, bool)) {
 	for raw := range inboundCh {
 		reply, keep := decide(raw)
 		if !keep {
@@ -562,30 +560,23 @@ func mergeCancelContexts(a, b context.Context) (context.Context, func()) {
 	}
 }
 
-// runCancelWatcher is the shared "race ctx / timer / exited-naturally"
-// loop used by Get and Liveliness Get cancel paths. On the first of
-// ctx.Done / timeout / translator exit, it invokes onCancel (a no-op
-// when the translator finished first).
+// runCancelWatcher calls onCancel on the first of ctx being done, timeout
+// (if positive) and translatorExited. A translator that stops early, as
+// when ctx is done, leaves the Get registered; for one that read all the
+// replies onCancel has nothing left to do.
 func runCancelWatcher(ctx context.Context, timeout time.Duration, translatorExited <-chan struct{}, onCancel func()) {
-	var timer *time.Timer
 	var timerC <-chan time.Time
 	if timeout > 0 {
-		timer = time.NewTimer(timeout)
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
 		timerC = timer.C
 	}
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
 	select {
 	case <-ctx.Done():
-		onCancel()
 	case <-timerC:
-		onCancel()
 	case <-translatorExited:
-		// Translator already exited; nothing to cancel.
 	}
+	onCancel()
 }
 
 func buildPublicReply(raw session.InboundReply) Reply {

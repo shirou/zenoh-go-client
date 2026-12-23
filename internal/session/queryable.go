@@ -195,7 +195,7 @@ func (s *Session) FinishQuery(q *QueryReceived) {
 		return
 	}
 	if q.IsLocal() {
-		s.responderDone(q.RequestID, localResponder)
+		s.gets.responderDone(q.RequestID, localResponder)
 		return
 	}
 	rf := &wire.ResponseFinal{RequestID: q.RequestID, Extensions: q.QoS.AppendExt(nil)}

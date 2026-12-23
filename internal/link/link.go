@@ -9,7 +9,6 @@ package link
 import (
 	"context"
 	"errors"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
@@ -52,12 +51,21 @@ type LinkConfig struct {
 	// and no client certificate, and refuses to listen. zenoh.Open always
 	// sets it; nil is what a bare LinkConfig{} gets.
 	TLS *TLSConfig
-	// HandshakeTimeout, when positive, gives a TLS or WebSocket handshake
-	// its own budget instead of the remainder of the dial context's
-	// deadline, so a short dial window cannot cut every handshake short.
-	// Cancelling the dial context still aborts the handshake. Zero bounds
-	// the handshake by the dial context alone.
-	HandshakeTimeout time.Duration
+	// HandshakeContext, when set, makes the context that bounds a TLS or
+	// WebSocket handshake in place of the dial context, so a short dial
+	// window cannot cut every handshake short. The dial context cannot
+	// abort the handshake then: once its deadline has passed, it no longer
+	// reports a cancellation. The returned context must do that itself.
+	HandshakeContext func() (context.Context, context.CancelFunc)
+}
+
+// handshakeContext returns the context that bounds a handshake of the
+// dial running under ctx.
+func (c LinkConfig) handshakeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if c.HandshakeContext == nil {
+		return ctx, func() {}
+	}
+	return c.HandshakeContext()
 }
 
 // Dialer establishes a new Link to the given locator.

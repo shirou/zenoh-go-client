@@ -617,3 +617,40 @@ func TestReconnectCloseAbortsStalledHandshake(t *testing.T) {
 		t.Fatal("Close blocked on a stalled reconnect handshake")
 	}
 }
+
+// TestReconnectCloseAbortsStalledUpgrade: Close must also abort a link
+// handshake (here a WebSocket upgrade) that has outlived ReconnectMax,
+// which bounds the dial.
+func TestReconnectCloseAbortsStalledUpgrade(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if c, err := silent.Accept(); err == nil {
+			accepted <- c
+		}
+	}()
+
+	router, sess := openMockSession(t, fastReconnect, func(cfg *Config) {
+		cfg.Endpoints = append(cfg.Endpoints, "ws/"+silent.Addr().String())
+	})
+	router.ln.Close() // the reconnect falls through to the silent endpoint
+	router.currentConn().Close()
+	c := receive(t, accepted, "connection to the silent endpoint")
+	defer c.Close()
+	time.Sleep(200 * time.Millisecond) // well past ReconnectMax
+
+	closed := make(chan struct{})
+	go func() {
+		_ = sess.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked on a stalled WebSocket upgrade")
+	}
+}

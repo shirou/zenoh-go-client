@@ -358,10 +358,9 @@ func TestTLSDialRespectsContext(t *testing.T) {
 	}
 }
 
-// TestTLSHandshakeTimeout: a positive HandshakeTimeout lets a slow
-// handshake outlive the dial context's deadline, while cancelling the
-// dial context still aborts it.
-func TestTLSHandshakeTimeout(t *testing.T) {
+// TestTLSHandshakeContext: HandshakeContext lets a slow handshake outlive
+// the dial context's deadline, and cancelling it aborts the handshake.
+func TestTLSHandshakeContext(t *testing.T) {
 	certs := mustCerts(t, "127.0.0.1")
 	server := mustTLSConfig(t, serverOptions(certs, false))
 	client := mustTLSConfig(t, TLSOptions{RootCA: certs.CA, VerifyName: true})
@@ -388,8 +387,8 @@ func TestTLSHandshakeTimeout(t *testing.T) {
 		}()
 		return ln.Addr()
 	}
-	dial := func(ctx context.Context, loc locator.Locator, budget time.Duration) error {
-		link, err := DialerFor(locator.SchemeTLS).Dial(ctx, loc, LinkConfig{TLS: client, HandshakeTimeout: budget})
+	dial := func(ctx context.Context, loc locator.Locator, hctx func() (context.Context, context.CancelFunc)) error {
+		link, err := DialerFor(locator.SchemeTLS).Dial(ctx, loc, LinkConfig{TLS: client, HandshakeContext: hctx})
 		if err == nil {
 			_ = link.Close()
 		}
@@ -400,7 +399,7 @@ func TestTLSHandshakeTimeout(t *testing.T) {
 		loc := slowServer(t, 300*time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		if err := dial(ctx, loc, 5*time.Second); err != nil {
+		if err := dial(ctx, loc, handshakeBudget(5*time.Second)); err != nil {
 			t.Fatalf("dial: %v", err)
 		}
 	})
@@ -408,16 +407,18 @@ func TestTLSHandshakeTimeout(t *testing.T) {
 		loc := slowServer(t, 300*time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
-		if err := dial(ctx, loc, 0); err == nil {
+		if err := dial(ctx, loc, nil); err == nil {
 			t.Fatal("dial outlived its deadline")
 		}
 	})
-	t.Run("cancel still aborts", func(t *testing.T) {
+	t.Run("cancel aborts after the dial deadline", func(t *testing.T) {
 		loc := slowServer(t, 3*time.Second)
-		ctx, cancel := context.WithCancel(context.Background())
-		time.AfterFunc(100*time.Millisecond, cancel)
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		hctx, abort := context.WithCancel(context.Background())
+		time.AfterFunc(100*time.Millisecond, abort)
 		start := time.Now()
-		if err := dial(ctx, loc, 5*time.Second); err == nil {
+		if err := dial(ctx, loc, func() (context.Context, context.CancelFunc) { return hctx, abort }); err == nil {
 			t.Fatal("dial succeeded")
 		}
 		if d := time.Since(start); d > 2*time.Second {

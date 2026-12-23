@@ -359,12 +359,15 @@ func (o *Orchestrator) runInitiatorHandshake(ctx context.Context, ownBudget bool
 }
 
 // linkConfig returns the transport configuration for one dial. With
-// ownHandshakeBudget a TLS handshake gets handshakeTimeout of its own, as
-// the zenoh handshake does, instead of whatever the dial window has left.
+// ownHandshakeBudget a TLS or WebSocket handshake gets handshakeTimeout of
+// its own, as the zenoh handshake does, instead of whatever the dial window
+// has left.
 func (o *Orchestrator) linkConfig(ownHandshakeBudget bool) link.LinkConfig {
 	cfg := o.cfg.Link
 	if ownHandshakeBudget {
-		cfg.HandshakeTimeout = handshakeTimeout
+		cfg.HandshakeContext = func() (context.Context, context.CancelFunc) {
+			return o.dialContext(handshakeTimeout)
+		}
 	}
 	return cfg
 }

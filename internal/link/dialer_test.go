@@ -74,3 +74,10 @@ func TestDialFirstUnknownScheme(t *testing.T) {
 		t.Fatal("expected unknown-scheme failure")
 	}
 }
+
+// handshakeBudget is a LinkConfig.HandshakeContext bounded by d.
+func handshakeBudget(d time.Duration) func() (context.Context, context.CancelFunc) {
+	return func() (context.Context, context.CancelFunc) {
+		return context.WithTimeout(context.Background(), d)
+	}
+}

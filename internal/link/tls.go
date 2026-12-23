@@ -212,7 +212,7 @@ func (tlsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) 
 		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
 	}
 	setNoDelay(raw)
-	hctx, cancel := handshakeContext(ctx, cfg.HandshakeTimeout)
+	hctx, cancel := cfg.handshakeContext(ctx)
 	defer cancel()
 	tc := tls.Client(raw, conf)
 	if err := tc.HandshakeContext(hctx); err != nil {
@@ -220,25 +220,6 @@ func (tlsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) 
 		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
 	}
 	return newTLSLink(tc, loc, closeOnExpiration), nil
-}
-
-// handshakeContext bounds a TLS handshake. With a positive budget it
-// replaces ctx's deadline with its own, but still ends when ctx is
-// cancelled (for instance by Session.Close).
-func handshakeContext(ctx context.Context, budget time.Duration) (context.Context, context.CancelFunc) {
-	if budget <= 0 {
-		return ctx, func() {}
-	}
-	hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), budget)
-	stop := context.AfterFunc(ctx, func() {
-		if errors.Is(ctx.Err(), context.Canceled) {
-			cancel()
-		}
-	})
-	return hctx, func() {
-		stop()
-		cancel()
-	}
 }
 
 type tlsListenerFactory struct{}

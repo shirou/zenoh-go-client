@@ -1,4 +1,4 @@
-.PHONY: all build test vet fmt lint vuln clean interop interop-stress interop-fault interop-chain interop-certs interop-certs-clean
+.PHONY: all build test test-js vet fmt lint vuln clean interop interop-js-test interop-stress interop-fault interop-chain interop-certs interop-certs-clean
 
 # Build tag conventions for tests/interop/:
 #   interop           — default interop suite, runs against default compose
@@ -15,6 +15,14 @@ build:
 test:
 	go test -race ./...
 	go test -race -tags zenoh_unstable ./zenoh/...
+
+# js/wasm tests, run by Node.js. env -i because Go's js runtime refuses to
+# start with a large environment.
+GO_TEST_JS = env -i HOME="$$HOME" PATH="$$PATH:$$(go env GOROOT)/lib/wasm" GOOS=js GOARCH=wasm go test
+
+test-js:
+	GOOS=js GOARCH=wasm go vet -tags interop ./...
+	$(GO_TEST_JS) -count=1 -run WSJS -v ./internal/link
 
 vet:
 	go vet ./...
@@ -68,6 +76,11 @@ interop-down:
 
 interop-test: interop-up
 	go test -race -tags interop -count=1 -v ./tests/interop/...
+
+# A js/wasm client against zenohd's WebSocket listener. Needs Node.js 22 or
+# later for its WebSocket.
+interop-js-test: interop-up
+	$(GO_TEST_JS) -tags interop -count=1 -timeout 1m -run JSWasm -v ./tests/interop
 
 # Peer mode without a router: the Python container dials the Go peer on the
 # host, for which the override adds a route. The python service depends on

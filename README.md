@@ -553,6 +553,25 @@ before 1.10 stops its WebSocket listener after a TCP connection that does
 not complete the WebSocket handshake, such as a port check; probe it with
 a WebSocket client instead.
 
+#### In a browser
+
+Built with `GOOS=js GOARCH=wasm`, a client session connects from a web page
+over the browser's own WebSocket:
+
+```go
+session, err := zenoh.Open(ctx, zenoh.NewConfig().WithEndpoint("ws/router.example:7450"))
+```
+
+- `ws` is the only transport that works there, and only for dialing: a page
+  can neither listen nor scout, so name the endpoint.
+- Browsers block `ws` from pages served over https, usually except to
+  localhost. Serve the page over http.
+- Browsers slow down the timers of a tab in the background, so keepalives
+  can come too late and the router may drop the session. It reconnects by
+  itself, but misses what was published in between.
+- `Open` and other blocking calls must not run directly in a `js.FuncOf`
+  callback, which would block the event loop they wait for. Start a goroutine.
+
 ### Authentication
 
 `Config.Auth.UsrPwd` matches zenohd's `transport/auth/usrpwd`. A client

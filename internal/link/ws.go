@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,11 +67,6 @@ func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (
 		local = tcp.LocalAddr()
 	}
 	return newWSLink(conn, loc, local), nil
-}
-
-// wsURL builds the URL to dial; url.URL escapes the % of an IPv6 zone.
-func wsURL(addr string) string {
-	return (&url.URL{Scheme: "ws", Host: addr, Path: "/"}).String()
 }
 
 // wsLink is a Link over one WebSocket connection. It carries one batch per

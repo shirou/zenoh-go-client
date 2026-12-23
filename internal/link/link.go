@@ -1,6 +1,6 @@
 // Package link provides the physical link abstraction over which Zenoh
-// batches are exchanged: TCP, TLS, Unix sockets, WebSocket and UDP
-// multicast. A Link moves opaque batches; it knows nothing about the
+// batches are exchanged: TCP, TLS, Unix sockets, WebSocket, UDP unicast
+// and UDP multicast. A Link moves opaque batches; it knows nothing about the
 // messages inside them, so this package does not depend on internal/wire.
 // Concrete implementations register themselves via RegisterDialer and
 // RegisterListenerFactory.
@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
 
@@ -38,8 +39,31 @@ type Link interface {
 	RemoteLocator() locator.Locator
 	// LocalAddress returns the string form of the local endpoint
 	// (e.g. "192.0.2.1:54321"). Empty if the transport has no meaningful
-	// local address (datagram / in-memory pipes).
+	// local address (multicast / in-memory pipes).
 	LocalAddress() string
+}
+
+// DatagramLink is a unicast Link that sends each batch as one datagram, so
+// batches can be lost, duplicated or reordered, and the peer does not notice
+// when the link is closed.
+type DatagramLink interface {
+	Link
+	// DatagramMTU returns the size of the largest batch the link can send.
+	DatagramMTU() int
+}
+
+// MaxBatchSize returns the size of the largest batch that l can send.
+func MaxBatchSize(l Link) uint16 {
+	if d, ok := l.(DatagramLink); ok {
+		return uint16(min(d.DatagramMTU(), codec.MaxBatchSize))
+	}
+	return codec.MaxBatchSize
+}
+
+// IsDatagram reports whether l is a DatagramLink.
+func IsDatagram(l Link) bool {
+	_, ok := l.(DatagramLink)
+	return ok
 }
 
 // LinkConfig carries the per-session settings that some transports need

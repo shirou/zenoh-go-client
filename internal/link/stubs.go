@@ -17,7 +17,6 @@ func init() {
 }
 
 var stubSchemes = []locator.Scheme{
-	locator.SchemeUDP,
 	locator.SchemeQUIC,
 	locator.SchemeSerial,
 }
@@ -26,7 +25,6 @@ var stubSchemes = []locator.Scheme{
 // stubbed. Serial is intentionally omitted: it has no concept of accepting
 // inbound connections.
 var stubListenSchemes = []locator.Scheme{
-	locator.SchemeUDP,
 	locator.SchemeQUIC,
 }
 

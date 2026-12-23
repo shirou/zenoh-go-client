@@ -36,11 +36,14 @@ func TestDialFirstPicksFirstReachable(t *testing.T) {
 		"tcp/" + testutil.RefusedTCPAddr(t), // refuses immediately
 		"tcp/" + ln.Addr().String(),
 	}
-	link, err := DialFirst(ctx, eps, LinkConfig{})
+	link, tried, err := DialFirst(ctx, eps, LinkConfig{})
 	if err != nil {
 		t.Fatalf("DialFirst: %v", err)
 	}
 	defer link.Close()
+	if tried != 2 {
+		t.Errorf("tried = %d, want 2", tried)
+	}
 	if link.RemoteLocator().Address != ln.Addr().String() {
 		t.Errorf("dialed %q, want %q", link.RemoteLocator().Address, ln.Addr().String())
 	}
@@ -50,7 +53,7 @@ func TestDialFirstAllFail(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	_, err := DialFirst(ctx, []string{"tcp/" + testutil.RefusedTCPAddr(t), "tcp/" + testutil.RefusedTCPAddr(t)}, LinkConfig{})
+	_, _, err := DialFirst(ctx, []string{"tcp/" + testutil.RefusedTCPAddr(t), "tcp/" + testutil.RefusedTCPAddr(t)}, LinkConfig{})
 	if err == nil {
 		t.Fatal("expected failure")
 	}
@@ -61,7 +64,7 @@ func TestDialFirstAllFail(t *testing.T) {
 
 func TestDialFirstEmpty(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-	_, err := DialFirst(context.Background(), nil, LinkConfig{})
+	_, _, err := DialFirst(context.Background(), nil, LinkConfig{})
 	if err == nil {
 		t.Fatal("empty endpoints should fail")
 	}
@@ -70,7 +73,7 @@ func TestDialFirstEmpty(t *testing.T) {
 func TestDialFirstUnknownScheme(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
 	ctx := context.Background()
-	_, err := DialFirst(ctx, []string{"bogus/x:1"}, LinkConfig{})
+	_, _, err := DialFirst(ctx, []string{"bogus/x:1"}, LinkConfig{})
 	if err == nil {
 		t.Fatal("expected unknown-scheme failure")
 	}

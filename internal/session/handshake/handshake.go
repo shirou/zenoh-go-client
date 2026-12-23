@@ -109,6 +109,7 @@ func doHandshake(lnk link.Link, cfg Config) (*Result, error) {
 	if err := cfg.validate("handshake"); err != nil {
 		return nil, err
 	}
+	cfg.BatchSize = min(cfg.BatchSize, link.MaxBatchSize(lnk))
 
 	// --- INIT SYN ---
 	initSyn := &wire.Init{

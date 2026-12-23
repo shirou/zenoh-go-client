@@ -347,9 +347,11 @@ func (s *Session) BroadcastFarewellClose() {
 	}
 }
 
-// farewellTo enqueues closeBytes on rt without blocking.
+// farewellTo enqueues closeBytes on rt without blocking. A runtime that says
+// goodbye by itself needs none, and a second CLOSE would reach a listener that
+// is done with us.
 func farewellTo(rt *Runtime, closeBytes []byte) {
-	if rt.sendsAreOver() {
+	if rt.sayGoodbye != nil || rt.sendsAreOver() {
 		return
 	}
 	select {

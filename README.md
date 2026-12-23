@@ -149,8 +149,9 @@ Runnable variants live under [`examples/`](examples/):
 
 ### Transport
 
-- TCP, [TLS](#tls) including mutual TLS, [Unix domain sockets](#unix-socket)
-  and [WebSocket](#websocket), for dialing and, in peer mode, for listening;
+- TCP, [TLS](#tls) including mutual TLS, [Unix domain sockets](#unix-socket),
+  [UDP](#udp) and [WebSocket](#websocket), for dialing and, in peer mode, for
+  listening;
   WebSocket over TLS (`wss/`) for dialing through a proxy
 - [UDP multicast](#multicast-peer) between peers
 - [User/password authentication](#authentication) and
@@ -540,6 +541,24 @@ the process umask, so restrict who may connect through the permissions
 of the directory that holds it. The path must fit the OS limit for
 socket addresses (about 100 bytes).
 
+### UDP
+
+`udp/host:port` with a unicast address reaches a zenohd or peer listening on
+UDP, as zenohd does with `-l udp/[::]:7447`. A peer can listen too. With a
+multicast address, an entry of `Endpoints` [joins a group](#multicast-peer)
+instead.
+
+```go
+cfg := zenoh.NewConfig().WithEndpoint("udp/router.example:7447")
+```
+
+Nothing is retransmitted, whatever the reliability of the message. A lost
+datagram takes its messages with it, and with one fragment the whole message.
+That includes declarations: a subscriber whose declaration is lost receives
+nothing until the session reconnects. Use UDP on networks that rarely drop
+packets, or for data where a late sample is worth less than a lost one. The
+reliable variant of zenoh-rust (`?rel=1`, which is QUIC) is not supported.
+
 ### WebSocket
 
 `ws/host:port` reaches a zenohd or peer listening on WebSocket, as
@@ -731,7 +750,7 @@ prometheus.MustRegister(prometheus.NewCounterFunc(
   other peers are ignored on a multicast group
 - **`Session.DeclareKeyExpr`** — only Publishers and Queriers alias their key
 - **`CancellationToken`** on `Querier.Get` and `Liveliness.Get`
-- **QUIC** and **serial** transports
+- **QUIC**, reliable UDP (`udp/…?rel=1`) and **serial** transports
 - **Public-key authentication** (`transport/auth/pubkey`)
 - **Low-latency mode**
 - **Router mode**

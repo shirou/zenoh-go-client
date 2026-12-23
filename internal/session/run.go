@@ -55,6 +55,9 @@ type Runtime struct {
 	stopOnce   sync.Once
 	done       chan struct{}
 	link       link.Link
+	// sayGoodbye tells the peer that the link closes, once everything else
+	// has been sent; nil if the link does that by itself.
+	sayGoodbye func()
 
 	// aliases holds the LocalAliases whose D_KEYEXPR this link has been
 	// sent. Only these may name their key by id here; a fresh link starts
@@ -124,8 +127,15 @@ func (rt *Runtime) PeerZIDBytes() []byte {
 // flush, so any items still sitting in outQ are abandoned. Use
 // GracefulShutdown when pending writes must reach the wire (e.g. a
 // fire-and-forget Put followed by Session.Close).
-func (rt *Runtime) Shutdown() {
+func (rt *Runtime) Shutdown() { rt.shutdown(true) }
+
+// shutdown is Shutdown. tellPeer is false if the peer closed the link itself:
+// a listener that is done with us would take a CLOSE for a new link.
+func (rt *Runtime) shutdown(tellPeer bool) {
 	rt.stopOnce.Do(func() {
+		if tellPeer && rt.sayGoodbye != nil {
+			rt.sayGoodbye()
+		}
 		_ = rt.link.Close()
 		close(rt.stop)
 	})
@@ -147,9 +157,35 @@ func (rt *Runtime) GracefulShutdown(timeout time.Duration) {
 		case <-rt.writerDone:
 		case <-time.After(timeout):
 		}
+		if rt.sayGoodbye != nil {
+			rt.sayGoodbye()
+		}
 		_ = rt.link.Close()
 		close(rt.stop)
 	})
+}
+
+// CloseLink closes a link that completed the handshake with result but has no
+// Runtime.
+func CloseLink(lnk link.Link, result *handshake.Result) {
+	if link.IsDatagram(lnk) {
+		sendLinkClose(lnk, result)
+	}
+	_ = lnk.Close()
+}
+
+// sendLinkClose sends a CLOSE for a datagram link only, not for the whole
+// session. Without it the peer would keep the link until its lease expires. It
+// may run next to the writer, as datagrams do not mix.
+func sendLinkClose(lnk link.Link, result *handshake.Result) {
+	msg, err := codec.EncodeToBytes(&wire.Close{Reason: wire.CloseReasonGeneric})
+	if err != nil {
+		return
+	}
+	if result.CompressionEnabled {
+		msg = transport.UncompressedBatch(msg)
+	}
+	_ = lnk.WriteBatch(msg)
 }
 
 // Done returns a channel that closes once every goroutine owned by this
@@ -245,10 +281,19 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	snMask := cfg.Result.NegotiatedResolution.Mask(wire.FieldFrameSN)
 	reasm := transport.NewReassembler(transport.DefaultMaxMessageSize, snMask)
 
-	// zenoh-rust reads each stream batch into a buffer of the negotiated
-	// size that also holds the length prefix, and drops the link when a
-	// batch does not fit, so the prefix counts toward the limit.
-	batchSize := int(cfg.Result.NegotiatedBatchSize) - codec.StreamLengthSize
+	batchSize := int(cfg.Result.NegotiatedBatchSize)
+	var order *transport.LaneOrder
+	datagram := link.IsDatagram(cfg.Link)
+	rawLink := cfg.Link
+	if datagram {
+		order = transport.NewLaneOrder(cfg.Result.PeerInitialSN, snMask)
+	} else {
+		// zenoh-rust reads each stream batch into a buffer of the
+		// negotiated size that also holds the length prefix, and drops the
+		// link when a batch does not fit, so the prefix counts toward the
+		// limit.
+		batchSize -= codec.StreamLengthSize
+	}
 	// Count beneath compression, so the bytes are what crosses the network.
 	cfg.Link = transport.NewCountingLink(cfg.Link, &s.stats)
 	if cfg.Result.CompressionEnabled {
@@ -257,12 +302,25 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		cfg.Link = transport.NewCompressedLink(cfg.Link)
 		batchSize -= transport.CompressionOverhead
 	}
+	writeBatch := cfg.Link.WriteBatch
+	if datagram {
+		// The writer sends nothing more after an error. A stream link is
+		// broken then and the reader notices too, but this one could go on
+		// receiving.
+		writeBatch = func(batch []byte) error {
+			err := cfg.Link.WriteBatch(batch)
+			if err != nil {
+				_ = rawLink.Close()
+			}
+			return err
+		}
+	}
 	batcher := transport.NewBatcher(
 		batchSize,
 		cfg.Result.QoSEnabled,
 		cfg.Result.MyInitialSN,
 		snMask,
-		cfg.Link.WriteBatch,
+		writeBatch,
 	)
 	batcher.SetStats(&s.stats)
 
@@ -276,6 +334,9 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		writerDone: make(chan struct{}),
 		done:       make(chan struct{}),
 		link:       cfg.Link,
+	}
+	if datagram {
+		rt.sayGoodbye = func() { sendLinkClose(rawLink, cfg.Result) }
 	}
 
 	dispatch := noopDispatch
@@ -292,13 +353,14 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		readerLoop(ReaderConfig{
 			Link:           cfg.Link,
 			Reassembler:    reasm,
+			Order:          order,
 			Dispatch:       dispatch,
 			Logger:         s.logger,
 			Stats:          &s.stats,
 			LastRecvUnixMs: lastRecv,
 			OnClose: func(reason uint8) {
 				s.logger.Debug("peer closed the link", "reason", reason)
-				rt.Shutdown()
+				rt.shutdown(false)
 			},
 		}, rt.stop)
 	})

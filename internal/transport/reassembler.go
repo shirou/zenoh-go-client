@@ -60,6 +60,9 @@ type reassemblyState struct {
 	expectedSN uint64
 	buf        bytes.Buffer
 	active     bool
+	// skipping drops fragments up to the end of a message whose start is
+	// missing.
+	skipping bool
 }
 
 // ErrReassemblyTooLarge is returned when accumulated fragments would exceed
@@ -82,6 +85,10 @@ func (r *Reassembler) Push(lane LaneKey, seqNum uint64, more bool, body []byte) 
 		r.lanes[lane] = st
 	}
 
+	if st.skipping {
+		st.skipping = more
+		return nil, nil
+	}
 	if !st.active {
 		// First fragment for this lane — open a new reassembly.
 		st.active = true
@@ -108,6 +115,30 @@ func (r *Reassembler) Push(lane LaneKey, seqNum uint64, more bool, body []byte) 
 	out := bytes.Clone(st.buf.Bytes())
 	r.clear(st)
 	return out, nil
+}
+
+// Skip abandons the message in progress on lane, if any, and drops the
+// fragments that follow up to the end of a message. For a link that loses
+// batches: after a gap the next fragment may be from the middle of a message,
+// and nothing in it tells.
+func (r *Reassembler) Skip(lane LaneKey) {
+	r.EndSkip(lane)
+	st, ok := r.lanes[lane]
+	if !ok {
+		st = &reassemblyState{}
+		r.lanes[lane] = st
+	}
+	st.skipping = true
+}
+
+// EndSkip abandons the message in progress on lane, if any, and takes the next
+// fragment for the first of a message. A FRAME on the lane shows that it is,
+// since the fragments of a message have consecutive sequence numbers.
+func (r *Reassembler) EndSkip(lane LaneKey) {
+	if st, ok := r.lanes[lane]; ok {
+		r.clear(st)
+		st.skipping = false
+	}
 }
 
 func (r *Reassembler) clear(st *reassemblyState) {

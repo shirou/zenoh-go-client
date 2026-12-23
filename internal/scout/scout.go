@@ -55,6 +55,9 @@ type Hello struct {
 	// "udp/<src-addr>" entry synthesised from the datagram source is returned
 	// (per hello.adoc §Behaviour).
 	Locators []string
+	// Synthesised reports that Locators is that entry. Nothing says that
+	// the node accepts connections there.
+	Synthesised bool
 }
 
 // Options configure a Run invocation.
@@ -312,6 +315,7 @@ func decodeHello(buf []byte, src *net.UDPAddr) (Hello, error) {
 		out.Locators = slices.Clone(msg.Locators)
 	} else {
 		// hello.adoc §Behaviour: with L==0 the packet source is the locator.
+		out.Synthesised = true
 		out.Locators = []string{locator.Locator{Scheme: locator.SchemeUDP, Address: src.String()}.String()}
 	}
 	return out, nil

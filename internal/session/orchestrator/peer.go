@@ -22,7 +22,7 @@ import (
 // Endpoints are parse-validated up front so a malformed entry fails Start
 // immediately rather than feeding an infinite log-spam retry loop.
 func (o *Orchestrator) openPeer(ctx context.Context) error {
-	udpEndpoints, unicastEndpoints, err := splitMulticastEndpoints(o.cfg.Endpoints)
+	groups, unicastEndpoints, err := splitMulticastEndpoints(o.cfg.Endpoints)
 	if err != nil {
 		return fmt.Errorf("connect endpoint: %w", err)
 	}
@@ -54,7 +54,7 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 			o.peerWG.Go(func() { o.runOutboundLoop(group) })
 		}
 	}
-	for _, ep := range udpEndpoints {
+	for _, ep := range groups {
 		if err := o.startMulticastEndpoint(ep); err != nil {
 			o.inner.Logger().Warn("multicast peer endpoint failed", "endpoint", ep, "err", err)
 		}
@@ -70,23 +70,23 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 	return nil
 }
 
-// splitMulticastEndpoints partitions Endpoints into UDP (multicast peer
-// transports) and everything else (unicast). A parse failure is surfaced
+// splitMulticastEndpoints partitions Endpoints into udp/ multicast groups
+// and everything else (unicast). A parse failure is surfaced
 // as an error so the caller can fail Start instead of letting the bad
 // endpoint loop forever in runOutboundLoop.
-func splitMulticastEndpoints(eps []string) (udp, unicast []string, err error) {
+func splitMulticastEndpoints(eps []string) (multicast, unicast []string, err error) {
 	for _, ep := range eps {
 		loc, perr := locator.Parse(ep)
 		if perr != nil {
 			return nil, nil, fmt.Errorf("invalid endpoint %q: %w", ep, perr)
 		}
-		if loc.Scheme == locator.SchemeUDP {
-			udp = append(udp, ep)
+		if loc.Scheme == locator.SchemeUDP && loc.IsMulticast() {
+			multicast = append(multicast, ep)
 		} else {
 			unicast = append(unicast, ep)
 		}
 	}
-	return udp, unicast, nil
+	return multicast, unicast, nil
 }
 
 // validateEndpointsParse checks every entry parses as a locator. Used for
@@ -397,7 +397,7 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 			// far end, doesn't see it drop. Hand the surviving runtime
 			// back so a dial-loop caller has something to observe via
 			// Done() instead of dereferencing nil.
-			_ = lnk.Close()
+			session.CloseLink(lnk, result)
 			return existing, nil
 		}
 		// New connection wins — drop the old one before installing.
@@ -411,7 +411,7 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 		Dispatch: o.inner.NetworkDispatcherForPeer,
 	})
 	if err != nil {
-		_ = lnk.Close()
+		session.CloseLink(lnk, result)
 		return nil, fmt.Errorf("run: %w", err)
 	}
 

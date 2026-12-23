@@ -7,13 +7,14 @@ services:
       - "7447:7447"
       - "7448:7448"
       - "7450:7450"
+      - "7451:7451/udp"
     # zenohd runs as root; umask 0 lets the host user connect to the
     # socket it creates in ./interop/sock.
     entrypoint: ["/bin/sh", "-c", "umask 0 && exec /entrypoint.sh \"$$@\"", "entrypoint"]
     # Any -l replaces zenohd's default listeners, so tcp/7447 is listed
     # again. tls/7448 requires a client certificate signed by the test CA
     # in ./interop/certs, which `make interop-certs` generates. ws/7450 is
-    # the WebSocket listener.
+    # the WebSocket listener, udp/7451 the UDP one.
     command:
       - "--no-multicast-scouting"
       - "-l"
@@ -24,6 +25,8 @@ services:
       - "unixsock-stream//sock/zenohd.sock"
       - "-l"
       - "ws/[::]:7450"
+      - "-l"
+      - "udp/[::]:7451"
       - "--cfg"
       - 'transport/link/tls/root_ca_certificate:"/certs/ca.pem"'
       - "--cfg"
@@ -45,7 +48,8 @@ services:
       # Check every listener: if one failed alone, the tests for it would
       # skip instead of failing. Except ws/7450: before zenoh 1.10, a TCP
       # connection that does not complete the WebSocket handshake stops
-      # the ws listener for good, so `nc -z` would take it down.
+      # the ws listener for good, so `nc -z` would take it down. Nor
+      # is udp/7451 checked, as nc cannot tell whether a UDP port is served.
       test: ["CMD-SHELL", "nc -z localhost 7447 && nc -z localhost 7448 && test -S /sock/zenohd.sock"]
       interval: 2s
       timeout: 2s

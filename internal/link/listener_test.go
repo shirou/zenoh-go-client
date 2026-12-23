@@ -96,7 +96,7 @@ func exchangeBatches(t *testing.T, a, b Link) {
 // forEachListener runs fn against a listener of every scheme that shares
 // the Accept contract.
 func forEachListener(t *testing.T, fn func(t *testing.T, ln Listener)) {
-	for _, scheme := range []locator.Scheme{locator.SchemeTCP, locator.SchemeWS, locator.SchemeUnix} {
+	for _, scheme := range []locator.Scheme{locator.SchemeTCP, locator.SchemeWS, locator.SchemeUnix, locator.SchemeUDP} {
 		t.Run(string(scheme), func(t *testing.T) {
 			addr := "127.0.0.1:0"
 			if scheme == locator.SchemeUnix {
@@ -149,6 +149,10 @@ func TestListenerAcceptContextCancel(t *testing.T) {
 			t.Errorf("Accept after cancel = %v, want context.Canceled", err)
 		}
 		// The listener stays usable after a cancelled Accept.
-		connect(t, ln)
+		if ln.Scheme() == locator.SchemeUDP {
+			connectUDP(t, ln)
+		} else {
+			connect(t, ln)
+		}
 	})
 }

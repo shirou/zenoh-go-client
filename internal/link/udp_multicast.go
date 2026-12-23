@@ -137,7 +137,7 @@ func (l *UDPMulticastLink) Close() error {
 // are inherently many-to-many — there is no single "remote".
 func (l *UDPMulticastLink) RemoteLocator() locator.Locator { return l.loc }
 
-// LocalAddress is empty for datagram links per the Link interface contract.
+// LocalAddress is empty for multicast links per the Link interface contract.
 func (l *UDPMulticastLink) LocalAddress() string { return "" }
 
 // BatchSize returns the configured datagram-batch ceiling. The

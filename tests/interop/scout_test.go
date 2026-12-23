@@ -4,6 +4,7 @@ package interop
 
 import (
 	"testing"
+	"time"
 
 	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
@@ -69,5 +70,52 @@ func TestScoutFindsZenohd(t *testing.T) {
 	}
 	if !seenRouter {
 		t.Fatalf("no Router HELLO with non-empty ZID in %v", got)
+	}
+}
+
+// TestPythonPeerFindsGoPeer: a Python peer that knows no locator finds a Go
+// peer by scouting, connects to it and receives its samples. With the default
+// AutoconnectMask the Go peer looks for the Python one at the same time, and
+// the two must still settle on a link.
+func TestPythonPeerFindsGoPeer(t *testing.T) {
+	requireMulticastZenohd(t)
+	for _, tc := range []struct {
+		name string
+		mask zenoh.What
+	}{
+		{"only Python dials", zenoh.WhatClient},
+		{"both dial", zenoh.WhatPeer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "interop/scout/g2p"
+			session, err := zenohtest.Open(zenoh.Config{
+				Mode:            zenoh.ModePeer,
+				ListenEndpoints: []string{"tcp/0.0.0.0:7463"},
+				AutoconnectMask: tc.mask,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer session.Close()
+
+			sub := startPythonIn(t, multicastComposeFile, "python_peer_sub.py",
+				"--key", key, "--count", "1", "--scout")
+			defer sub.close(t)
+			sub.waitFor(t, readyMarker, readyTimeout)
+			zenohtest.Await(t, "a link to the Python peer", 10*time.Second, func() bool {
+				return len(session.PeersZId()) == 1
+			})
+			// Long enough for a dial from the other side to interfere.
+			time.Sleep(2 * time.Second)
+
+			ke, err := zenoh.NewKeyExpr(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := session.Put(ke, zenoh.NewZBytesFromString("found"), nil); err != nil {
+				t.Fatal(err)
+			}
+			sub.waitFor(t, doneMarker, ioTimeout)
+		})
 	}
 }

@@ -138,7 +138,7 @@ func fixtureCases() []fixtureCase {
 					MulticastAddress:   "224.0.0.224:7446",
 					MulticastInterface: "", // "auto" → unset
 					MulticastTTL:       2,
-					MulticastListen:    false,
+					DisableReplies:     true, // listen: false
 					Timeout:            3 * time.Second,
 				},
 			},
@@ -389,6 +389,7 @@ func TestPerRoleValues(t *testing.T) {
 			ReconnectInitial: 200 * time.Millisecond,
 			ReconnectMax:     2 * time.Second,
 			ReconnectFactor:  3,
+			Scouting:         ScoutingConfig{DisableReplies: true},
 			AutoconnectMask:  WhatPeer,
 		},
 	} {
@@ -424,6 +425,7 @@ func TestPerRoleInsertReplaces(t *testing.T) {
 		{"connect/retry/period_increase_factor", `3`, `{ client: 4 }`},
 		{"listen/endpoints", `["tcp/a:1"]`, `{ client: ["tcp/c:1"] }`},
 		{"scouting/multicast/listen", `true`, `{ client: true }`},
+		{"scouting/multicast/listen", `false`, `{ client: false }`},
 		{"scouting/multicast/autoconnect", `["router"]`, `{ client: ["peer"] }`},
 	} {
 		mustInsert(t, &c, kv.path, kv.own)

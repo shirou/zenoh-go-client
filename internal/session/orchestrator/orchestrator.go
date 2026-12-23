@@ -53,8 +53,12 @@ type Config struct {
 	MulticastQoS bool
 	// Scout, when non-nil, runs scouting in peer mode and dials the
 	// peers it finds. Its Timeout should be negative so scouting runs
-	// until Close.
+	// until Close, and Repeat set so that a peer whose link is lost, or
+	// that could not be dialled, is dialled again.
 	Scout *scout.Options
+	// AnswerScouting makes a peer answer the scouting of others on the
+	// multicast group of Scout, which must be set.
+	AnswerScouting bool
 	// AutoconnectMask selects which scouted nodes to dial: bit
 	// 1<<WhatAmI set means dial nodes of that role.
 	AutoconnectMask uint8
@@ -107,6 +111,11 @@ type Orchestrator struct {
 	// mode. Close iterates them.
 	listenersMu sync.Mutex
 	listeners   []link.Listener
+
+	// scoutDials holds the ZIDs of the scouted peers that are being
+	// dialled, or that could not be reached a moment ago.
+	scoutDialsMu sync.Mutex
+	scoutDials   map[string]struct{}
 }
 
 // Start brings the session's links up. In client mode it dials the first
@@ -119,6 +128,8 @@ func Start(ctx context.Context, inner *session.Session, cfg Config) (*Orchestrat
 		cfg:   cfg,
 		inner: inner,
 		done:  make(chan struct{}),
+
+		scoutDials: make(map[string]struct{}),
 	}
 	if cfg.Peer {
 		if err := o.openPeer(ctx); err != nil {

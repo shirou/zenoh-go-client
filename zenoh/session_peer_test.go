@@ -124,11 +124,13 @@ func TestPeerModeMulticastPubSub(t *testing.T) {
 		Mode:      ModePeer,
 		ZID:       "0c0c0c0c0c0c0c0c",
 		Endpoints: []string{group},
+		Scouting:  noScouting,
 	}
 	cfgB := Config{
 		Mode:      ModePeer,
 		ZID:       "0d0d0d0d0d0d0d0d",
 		Endpoints: []string{group},
+		Scouting:  noScouting,
 	}
 
 	// goleak runs before cleanup, so close the sessions by defer.

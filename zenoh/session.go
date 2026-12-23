@@ -124,6 +124,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	}
 	if cfg.Mode == ModePeer && cfg.Scouting.MulticastMode != MulticastOff {
 		ocfg.Scout, ocfg.AutoconnectMask = peerScoutConfig(cfg, zid, inner.Logger())
+		ocfg.AnswerScouting = !cfg.Scouting.DisableReplies
 	}
 	orch, err := orchestrator.Start(ctx, inner, ocfg)
 	if err != nil {
@@ -150,6 +151,8 @@ func peerScoutConfig(cfg Config, zid Id, logger *slog.Logger) (*scout.Options, u
 	}
 	// Disable the implicit timeout — peer-mode scouting runs until Close.
 	opts.Timeout = -1
+	// A peer whose link was lost must be dialled again when it answers.
+	opts.Repeat = true
 	opts.ZID = zid.toWireID()
 	return &opts, uint8(mask)
 }

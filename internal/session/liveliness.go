@@ -30,13 +30,6 @@ type livelinessSubs struct {
 	byID map[uint32]*livelinessSubEntry
 }
 
-func (s *Session) regLivelinessSubs() *livelinessSubs {
-	s.livelinessSubsOnce.Do(func() {
-		s.livelinessSubs = &livelinessSubs{byID: map[uint32]*livelinessSubEntry{}}
-	})
-	return s.livelinessSubs
-}
-
 // RegisterLivelinessSubscriber adds a liveliness subscriber; the caller
 // emits the INTEREST afterwards. With history the subscriber also
 // receives every token already known to the session, as zenoh-rust's
@@ -52,8 +45,8 @@ func (s *Session) regLivelinessSubs() *livelinessSubs {
 // buffer; running it apart from the declaration at least lets the user
 // start reading first.
 func (s *Session) RegisterLivelinessSubscriber(id uint32, ke keyexpr.KeyExpr, history bool, deliver LivelinessDeliverFn) (replay func()) {
-	tokens := s.regInboundTokens()
-	reg := s.regLivelinessSubs()
+	tokens := s.inboundTokens
+	reg := s.livelinessSubs
 	entry := &livelinessSubEntry{keyExpr: ke, history: history, deliver: deliver}
 	// Lock order inboundTokens → livelinessSubs, as in onTokenDeclare, so
 	// a token arriving concurrently is either in the replay snapshot or
@@ -103,7 +96,7 @@ func (s *Session) RegisterLivelinessSubscriber(id uint32, ke keyexpr.KeyExpr, hi
 
 // UnregisterLivelinessSubscriber removes a liveliness subscriber.
 func (s *Session) UnregisterLivelinessSubscriber(id uint32) {
-	reg := s.regLivelinessSubs()
+	reg := s.livelinessSubs
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()
@@ -112,7 +105,7 @@ func (s *Session) UnregisterLivelinessSubscriber(id uint32) {
 // hasLivelinessSubscriber reports whether id names a registered
 // liveliness subscriber (whose INTEREST id is the subscriber id).
 func (s *Session) hasLivelinessSubscriber(id uint32) bool {
-	reg := s.regLivelinessSubs()
+	reg := s.livelinessSubs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	_, ok := reg.byID[id]
@@ -122,7 +115,7 @@ func (s *Session) hasLivelinessSubscriber(id uint32) bool {
 // forEachLivelinessSubscriber lets the replay re-emit each liveliness
 // subscriber's INTEREST on a fresh link.
 func (s *Session) forEachLivelinessSubscriber(fn func(id uint32, ke keyexpr.KeyExpr, history bool)) {
-	reg := s.regLivelinessSubs()
+	reg := s.livelinessSubs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for id, sub := range reg.byID {
@@ -138,7 +131,7 @@ func (s *Session) forEachLivelinessSubscriber(fn func(id uint32, ke keyexpr.KeyE
 // The read lock is held across the deliveries so Drop, which unregisters
 // before closing the handler's channel, never races a send onto it.
 func (s *Session) dispatchLiveliness(tokenKE keyexpr.KeyExpr, ev LivelinessEvent, historical bool) {
-	reg := s.regLivelinessSubs()
+	reg := s.livelinessSubs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {
@@ -187,19 +180,12 @@ type inboundTokens struct {
 	byKey map[inboundTokenKey]*inboundToken
 }
 
-func (s *Session) regInboundTokens() *inboundTokens {
-	s.inboundTokensOnce.Do(func() {
-		s.inboundTokens = &inboundTokens{byKey: map[inboundTokenKey]*inboundToken{}}
-	})
-	return s.inboundTokens
-}
-
 // rememberInboundToken records a new remote token and delivers its Put.
 // It returns false, delivering nothing, when the token was already
 // known. Delivery happens under the table's lock so a concurrent history
 // subscriber sees the token either in its replay or here, not both.
 func (s *Session) rememberInboundToken(k inboundTokenKey, ev LivelinessEvent, historical bool) bool {
-	reg := s.regInboundTokens()
+	reg := s.inboundTokens
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	if _, dup := reg.byKey[k]; dup {
@@ -213,7 +199,7 @@ func (s *Session) rememberInboundToken(k inboundTokenKey, ev LivelinessEvent, hi
 // forgetInboundToken looks up and removes a token; returns the stored
 // key if one was tracked.
 func (s *Session) forgetInboundToken(k inboundTokenKey) (string, bool) {
-	reg := s.regInboundTokens()
+	reg := s.inboundTokens
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	tok, ok := reg.byKey[k]
@@ -227,7 +213,7 @@ func (s *Session) forgetInboundToken(k inboundTokenKey) (string, bool) {
 // forgetPeerTokens removes every token of a peer that went away and
 // delivers their Deletes.
 func (s *Session) forgetPeerTokens(peer string) {
-	reg := s.regInboundTokens()
+	reg := s.inboundTokens
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	for k, tok := range reg.byKey {
@@ -243,7 +229,7 @@ func (s *Session) forgetPeerTokens(peer string) {
 // so stale entries would either leak memory or (on collision) resolve a
 // new U_TOKEN to the wrong key.
 func (s *Session) ResetInboundTokens() {
-	reg := s.regInboundTokens()
+	reg := s.inboundTokens
 	reg.mu.Lock()
 	reg.byKey = map[inboundTokenKey]*inboundToken{}
 	reg.mu.Unlock()

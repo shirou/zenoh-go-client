@@ -149,7 +149,7 @@ func TestReceiverMappingUsesOwnAliases(t *testing.T) {
 	s.ReleaseLocalAlias(own)
 	s.FreeLocalAlias(own)
 	feed(t, d, putTo(wire.WireExpr{Scope: own.ID}))
-	s.regLocalAliases().last = own.ID - 1
+	s.localAliases.last = own.ID - 1
 	if next, _ := s.AcquireLocalAlias("next/key"); next.ID != own.ID {
 		t.Fatalf("reacquired id %d, want %d", next.ID, own.ID)
 	}

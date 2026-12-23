@@ -75,19 +75,12 @@ type queryables struct {
 	byID map[uint32]*queryableEntry
 }
 
-func (s *Session) regQueryables() *queryables {
-	s.qblsOnce.Do(func() {
-		s.qbls = &queryables{byID: map[uint32]*queryableEntry{}}
-	})
-	return s.qbls
-}
-
 // RegisterQueryable stores a callback to be invoked for every query that
 // intersects ke and comes from where origin allows. complete mirrors the
 // QueryableInfo.Complete flag so the reconnect orchestrator can replay the
 // exact D_QUERYABLE extension chain.
 func (s *Session) RegisterQueryable(id uint32, ke keyexpr.KeyExpr, deliver QueryDeliverFn, complete bool, origin Locality) {
-	reg := s.regQueryables()
+	reg := s.qbls
 	reg.mu.Lock()
 	reg.byID[id] = &queryableEntry{keyExpr: ke, deliver: deliver, complete: complete, origin: origin}
 	reg.mu.Unlock()
@@ -96,7 +89,7 @@ func (s *Session) RegisterQueryable(id uint32, ke keyexpr.KeyExpr, deliver Query
 // forEachQueryable invokes fn for every registered queryable that other
 // nodes may query. See forEachSubscriber for lock-holding semantics.
 func (s *Session) forEachQueryable(fn func(id uint32, ke keyexpr.KeyExpr, complete bool)) {
-	reg := s.regQueryables()
+	reg := s.qbls
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for id, qbl := range reg.byID {
@@ -107,7 +100,7 @@ func (s *Session) forEachQueryable(fn func(id uint32, ke keyexpr.KeyExpr, comple
 }
 
 func (s *Session) hasQueryable(id uint32) bool {
-	reg := s.regQueryables()
+	reg := s.qbls
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	_, ok := reg.byID[id]
@@ -116,7 +109,7 @@ func (s *Session) hasQueryable(id uint32) bool {
 
 // UnregisterQueryable removes a queryable from the registry.
 func (s *Session) UnregisterQueryable(id uint32) {
-	reg := s.regQueryables()
+	reg := s.qbls
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()
@@ -137,7 +130,7 @@ func (s *Session) DispatchQuery(q QueryReceived) {
 // counter FinishQuery uses. It returns the number of queryables reached;
 // the caller must finish the query itself when that is zero.
 func (s *Session) dispatchQuery(q QueryReceived) int {
-	reg := s.regQueryables()
+	reg := s.qbls
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	var matched []*queryableEntry

@@ -196,7 +196,7 @@ func TestLocalAliasesFollowModel(t *testing.T) {
 			return onAlias(func(v pbt.Var, model func() *aliasModel) pbt.Command {
 				return pbt.Command{Name: "comeRound", Args: []any{v},
 					Run: func(env pbt.Env) any {
-						s.regLocalAliases().last = aliasOf(env, model()).ID - 1
+						s.localAliases.last = aliasOf(env, model()).ID - 1
 						return nil
 					}}
 			})
@@ -239,7 +239,7 @@ func TestLocalAliasesFollowModel(t *testing.T) {
 
 		start = pbt.SampledFrom([]uint16{0, 0xFFFD}).Draw(t, "last id")
 		s = New()
-		s.regLocalAliases().last = start
+		s.localAliases.last = start
 		prog.RunSequential(t)
 		t.Cover(wrapped, 10, "ids wrap past 0xFFFF")
 		t.Cover(freedLookup, 10, "lookups with a freed alias")

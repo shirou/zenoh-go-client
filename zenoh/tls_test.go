@@ -186,6 +186,16 @@ func TestOpenRejectsUnusableTLS(t *testing.T) {
 				TLS:      TLSConfig{RootCACertificate: ca, EnableMTLS: true}},
 			wantErr: "connect_certificate",
 		},
+		"peer mtls wss dial without client certificate": {
+			cfg: Config{Mode: ModePeer, Endpoints: []string{"wss/127.0.0.1:1"},
+				Scouting: ScoutingConfig{MulticastMode: MulticastOff},
+				TLS:      TLSConfig{RootCACertificate: ca, EnableMTLS: true}},
+			wantErr: "connect_certificate",
+		},
+		"wss listen": {
+			cfg:     Config{Mode: ModePeer, ListenEndpoints: []string{"wss/127.0.0.1:7"}},
+			wantErr: "wss: listening is not supported",
+		},
 		"tls listen without certificate": {
 			cfg:     Config{Mode: ModePeer, ListenEndpoints: []string{"tls/127.0.0.1:7"}},
 			wantErr: "listen_certificate",

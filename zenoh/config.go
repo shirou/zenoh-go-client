@@ -59,7 +59,8 @@ type Config struct {
 	// none, set Scouting.MulticastMode to MulticastOff.
 	AutoconnectMask What
 
-	// TLS configures tls/ endpoints, both dialed and listened on.
+	// TLS configures tls/ endpoints, both dialed and listened on, and
+	// dialed wss/ endpoints.
 	TLS TLSConfig
 
 	// Auth configures session authentication.

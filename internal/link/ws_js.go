@@ -20,11 +20,6 @@ import (
 // with status codes browsers refuse (they take only 1000 and 3000-4999),
 // which leaves the socket open, and it does not report why a peer closed.
 
-func init() {
-	RegisterDialer(wsDialer{})
-	RegisterListenerFactory(wsListenerFactory{})
-}
-
 const (
 	// wsMaxBuffered is how many unsent bytes the browser may hold before
 	// WriteBatch waits. send never blocks, so without a limit congestion
@@ -41,31 +36,29 @@ const (
 	wsStatusNone      = 1005 // the close frame had no status
 )
 
-type wsDialer struct{}
-
-func (wsDialer) Scheme() locator.Scheme { return locator.SchemeWS }
-
 // Dial opens a WebSocket. The API reports the TCP connect and the upgrade
-// as one step, so cfg.NewHandshakeContext, when set, bounds both.
+// as one step, so cfg.NewHandshakeContext, when set, bounds both. For wss
+// the browser does the TLS handshake by its own settings: cfg.TLS cannot be
+// passed to it and is not used.
 func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Link, error) {
 	ctx, cancel := cfg.handshakeContext(ctx)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("ws dial %q: %w", loc.Address, err)
+		return nil, fmt.Errorf("%s dial %q: %w", loc.Scheme, loc.Address, err)
 	}
 	l, err := newWSLink(loc)
 	if err != nil {
-		return nil, fmt.Errorf("ws dial %q: %w", loc.Address, err)
+		return nil, fmt.Errorf("%s dial %q: %w", loc.Scheme, loc.Address, err)
 	}
 	select {
 	case <-l.opened:
 		return l, nil
 	case <-l.done:
 		// Browsers hide the cause from the page and log it to the console.
-		return nil, fmt.Errorf("ws dial %q: connection failed: %w", loc.Address, l.endErr())
+		return nil, fmt.Errorf("%s dial %q: connection failed: %w", loc.Scheme, loc.Address, l.endErr())
 	case <-ctx.Done():
 		_ = l.Close()
-		return nil, fmt.Errorf("ws dial %q: %w", loc.Address, ctx.Err())
+		return nil, fmt.Errorf("%s dial %q: %w", loc.Scheme, loc.Address, ctx.Err())
 	}
 }
 
@@ -91,7 +84,7 @@ func newWSLink(loc locator.Locator) (l *wsLink, err error) {
 		return nil, errors.New("this JavaScript host has no WebSocket")
 	}
 	// Throws on a malformed address, and for ws from an https page.
-	ws := ctor.New(wsURL(loc.Address))
+	ws := ctor.New(wsURL(loc))
 	ws.Set("binaryType", "arraybuffer")
 	l = &wsLink{
 		ws:     ws,

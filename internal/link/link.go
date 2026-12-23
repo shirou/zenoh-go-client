@@ -47,9 +47,9 @@ type Link interface {
 // need a setting that is absent fail the Dial or Listen with an error
 // naming what is missing.
 type LinkConfig struct {
-	// TLS configures the tls scheme. nil dials with the system root CAs
-	// and no client certificate, and refuses to listen. zenoh.Open always
-	// sets it; nil is what a bare LinkConfig{} gets.
+	// TLS configures the tls scheme, and dialing wss. nil dials with the
+	// system root CAs and no client certificate, and refuses to listen.
+	// zenoh.Open always sets it; nil is what a bare LinkConfig{} gets.
 	TLS *TLSConfig
 	// NewHandshakeContext, when set, makes the context that bounds a TLS or
 	// WebSocket handshake in place of the dial context, so a short dial

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/testutil"
 	"go.uber.org/goleak"
 )
@@ -79,5 +80,25 @@ func TestDialFirstUnknownScheme(t *testing.T) {
 func handshakeBudget(d time.Duration) func() (context.Context, context.CancelFunc) {
 	return func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), d)
+	}
+}
+
+// TestHandshakeBudgetStartsAfterConnect: a slow TCP connect must not use up
+// the handshake's time, so its context is made only once connected.
+func TestHandshakeBudgetStartsAfterConnect(t *testing.T) {
+	addr := testutil.RefusedTCPAddr(t)
+	for _, scheme := range []locator.Scheme{locator.SchemeTLS, locator.SchemeWS, locator.SchemeWSS} {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		started := false
+		_, err := DialerFor(scheme).Dial(ctx, locator.Locator{Scheme: scheme, Address: addr}, LinkConfig{
+			NewHandshakeContext: func() (context.Context, context.CancelFunc) {
+				started = true
+				return handshakeBudget(time.Second)()
+			},
+		})
+		cancel()
+		if err == nil || started {
+			t.Errorf("%s: Dial of a refusing address = %v, handshake budget started: %v", scheme, err, started)
+		}
 	}
 }

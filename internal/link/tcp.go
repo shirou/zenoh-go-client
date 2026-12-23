@@ -18,13 +18,21 @@ type tcpDialer struct{}
 func (tcpDialer) Scheme() locator.Scheme { return locator.SchemeTCP }
 
 func (tcpDialer) Dial(ctx context.Context, loc locator.Locator, _ LinkConfig) (Link, error) {
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", loc.Address)
+	conn, err := dialTCPConn(ctx, loc.Address)
 	if err != nil {
 		return nil, fmt.Errorf("tcp dial %q: %w", loc.Address, err)
 	}
-	setNoDelay(conn)
 	return &streamLink{conn: conn, loc: loc}, nil
+}
+
+func dialTCPConn(ctx context.Context, addr string) (net.Conn, error) {
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	setNoDelay(conn)
+	return conn, nil
 }
 
 // setNoDelay disables Nagle on a TCP connection. Zenoh batches on its

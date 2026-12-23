@@ -150,7 +150,8 @@ Runnable variants live under [`examples/`](examples/):
 ### Transport
 
 - TCP, [TLS](#tls) including mutual TLS, [Unix domain sockets](#unix-socket)
-  and [WebSocket](#websocket), for dialing and, in peer mode, for listening
+  and [WebSocket](#websocket), for dialing and, in peer mode, for listening;
+  WebSocket over TLS (`wss/`) for dialing through a proxy
 - [UDP multicast](#multicast-peer) between peers
 - [User/password authentication](#authentication) and
   [LZ4 compression](#compression)
@@ -499,9 +500,10 @@ used, except that an mTLS listener requires `RootCACertificate`.
 on `tls/`, the connect pair with `EnableMTLS`, and the root CA always.
 A router's config can therefore be reused for a client that has none of
 the router's key files. What is read must exist, be non-empty and parse,
-or `Open` fails; it also fails when a configured `tls/` connect or listen
-endpoint lacks what that side needs. Peers found by scouting are not known at `Open`, so
-a TLS problem dialing one shows up only as a failed dial in the debug log.
+or `Open` fails; it also fails when a configured `tls/` endpoint, or a
+`wss/` one to connect to, lacks what that side needs. Peers found by
+scouting are not known at `Open`, so a TLS problem dialing one shows up
+only as a failed dial in the debug log.
 
 Enabling TLS does not forbid plain TCP: a peer still dials `tcp/` locators
 it learns through scouting. For TLS-only operation, turn scouting off
@@ -547,11 +549,31 @@ The listener upgrades requests on any path and does not check the
 `Origin` header, as zenohd does not. Any web page open in a browser on a
 host that can reach the listener can therefore connect to it and speak
 zenoh: bind it to an interface browsers cannot reach, or enable
-`transport/auth/usrpwd`. zenoh has no `wss` scheme: put a
-TLS-terminating proxy in front of the listener for encryption. zenohd
-before 1.10 stops its WebSocket listener after a TCP connection that does
-not complete the WebSocket handshake, such as a port check; probe it with
-a WebSocket client instead.
+`transport/auth/usrpwd`. zenohd before 1.10 stops its WebSocket listener
+after a TCP connection that does not complete the WebSocket handshake,
+such as a port check; probe it with a WebSocket client instead.
+
+#### WebSocket over TLS
+
+zenoh itself has no `wss` scheme. Put a TLS-terminating proxy in front of
+the `ws/` listener and dial the proxy with `wss/host:port`:
+
+```go
+cfg := zenoh.NewConfig().WithEndpoint("wss/router.example:443")
+cfg.TLS = zenoh.TLSConfig{RootCACertificate: "/etc/zenoh/ca.pem"} // omit for a public CA
+```
+
+The settings under [TLS](#tls) for dialing apply to the connection to the
+proxy, including the client certificate with `EnableMTLS`. The proxy has to
+forward WebSocket upgrades for the path `/`: a locator cannot name another
+one. If the proxy drops idle connections, its timeout must be longer than
+the keepalive interval. Listening on `wss/` is not supported and makes
+`Open` fail.
+
+Only the connection to the proxy is encrypted. The `ws/` listener behind it
+stays plaintext, and whoever reaches it directly bypasses the proxy and its
+client certificate check: bind it to loopback or a network only the proxy
+can reach.
 
 #### In a browser
 
@@ -562,10 +584,13 @@ over the browser's own WebSocket:
 session, err := zenoh.Open(ctx, zenoh.NewConfig().WithEndpoint("ws/router.example:7450"))
 ```
 
-- `ws` is the only transport that works there, and only for dialing: a page
-  can neither listen nor scout, so name the endpoint.
+- `ws` and `wss` are the only transports that work there, and only for
+  dialing: a page can neither listen nor scout, so name the endpoint.
 - Browsers block `ws` from pages served over https, usually except to
-  localhost. Serve the page over http.
+  localhost. Use `wss` through a proxy there.
+- For `wss` the browser verifies the certificate by its own settings. Leave
+  `Config.TLS` at its zero value: it does not reach the browser, but `Open`
+  still checks it and fails on, for example, a file it cannot read.
 - Browsers slow down the timers of a tab in the background, so keepalives
   can come too late and the router may drop the session. It reconnects by
   itself, but misses what was published in between.

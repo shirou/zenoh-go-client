@@ -226,9 +226,10 @@ func TestWSFailedUpgradeReleasesConnection(t *testing.T) {
 
 func TestWSURLKeepsIPv6Zone(t *testing.T) {
 	const addr = "[fe80::1%eth0]:7450"
-	u, err := url.Parse(wsURL(addr))
+	got := wsURL(locator.Locator{Scheme: locator.SchemeWS, Address: addr})
+	u, err := url.Parse(got)
 	if err != nil || u.Host != addr {
-		t.Errorf("wsURL(%q) = %q, parses to host %q (%v)", addr, wsURL(addr), u.Host, err)
+		t.Errorf("wsURL(%q) = %q, parses to host %q (%v)", addr, got, u.Host, err)
 	}
 }
 

@@ -189,22 +189,33 @@ type tlsDialer struct{}
 func (tlsDialer) Scheme() locator.Scheme { return locator.SchemeTLS }
 
 func (tlsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Link, error) {
-	tc, err := dialTLSConn(ctx, loc.Address, cfg)
+	conf, err := cfg.TLS.clientConfig(loc.Address)
 	if err != nil {
+		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
+	}
+	raw, err := dialTCPConn(ctx, loc.Address)
+	if err != nil {
+		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
+	}
+	hctx, cancel := cfg.handshakeContext(ctx)
+	defer cancel()
+	tc := tls.Client(raw, conf)
+	if err := tc.HandshakeContext(hctx); err != nil {
+		_ = raw.Close()
 		return nil, fmt.Errorf("tls dial %q: %w", loc.Address, err)
 	}
 	return newTLSLink(tc, loc, cfg.TLS != nil && cfg.TLS.closeOnExpiration), nil
 }
 
-// dialTLSConn connects to addr and completes the TLS handshake. ctx bounds
-// the TCP connect, and cfg's handshake context the handshake.
-func dialTLSConn(ctx context.Context, addr string, cfg LinkConfig) (*tls.Conn, error) {
+// clientConfig returns the settings for dialing addr. A nil c verifies the
+// server against the system roots.
+func (c *TLSConfig) clientConfig(addr string) (*tls.Config, error) {
 	conf := &tls.Config{MinVersion: tls.VersionTLS12}
-	if cfg.TLS != nil {
-		if cfg.TLS.clientErr != nil {
-			return nil, cfg.TLS.clientErr
+	if c != nil {
+		if c.clientErr != nil {
+			return nil, c.clientErr
 		}
-		conf = cfg.TLS.client.Clone()
+		conf = c.client.Clone()
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -213,20 +224,7 @@ func dialTLSConn(ctx context.Context, addr string, cfg LinkConfig) (*tls.Conn, e
 	if conf.ServerName == "" {
 		conf.ServerName = host
 	}
-	var nd net.Dialer
-	raw, err := nd.DialContext(ctx, "tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	setNoDelay(raw)
-	hctx, cancel := cfg.handshakeContext(ctx)
-	defer cancel()
-	tc := tls.Client(raw, conf)
-	if err := tc.HandshakeContext(hctx); err != nil {
-		_ = raw.Close()
-		return nil, err
-	}
-	return tc, nil
+	return conf, nil
 }
 
 type tlsListenerFactory struct{}

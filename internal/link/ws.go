@@ -21,43 +21,44 @@ import (
 )
 
 func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Link, error) {
-	// A Transport per dial, so the TCP connection the handshake runs on
-	// can be kept for LocalAddress. No proxy: zenoh-link-ws does not use
-	// one either. The TCP connect is bounded by ctx, and the TLS handshake
-	// and the upgrade together by one handshake context.
+	l, err := dialWSLink(ctx, loc, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%s dial %q: %w", loc.Scheme, loc.Address, err)
+	}
+	return l, nil
+}
+
+func dialWSLink(ctx context.Context, loc locator.Locator, cfg LinkConfig) (*wsLink, error) {
+	var tlsConf *tls.Config // nil for ws
+	if loc.Scheme == locator.SchemeWSS {
+		var err error
+		if tlsConf, err = cfg.TLS.clientConfig(loc.Address); err != nil {
+			return nil, err
+		}
+	}
+	// Connect here rather than in the Transport, so that the handshake
+	// context, which bounds the TLS handshake and the upgrade together,
+	// starts only once the TCP connection is up, as for tls. No proxy:
+	// zenoh-link-ws does not use one either.
+	nc, err := dialTCPConn(ctx, loc.Address)
+	if err != nil {
+		return nil, err
+	}
 	hctx, cancel := cfg.handshakeContext(ctx)
 	defer cancel()
-	var nc net.Conn
-	tr := &http.Transport{
-		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
-			var d net.Dialer
-			c, err := d.DialContext(ctx, network, addr)
-			if err == nil {
-				setNoDelay(c)
-				nc = c
-			}
-			return c, err
-		},
-		// Used for wss, to connect as the tls scheme does and to keep the
-		// certificates for the expiry timer.
-		DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
-			tlsCfg := cfg
-			tlsCfg.NewHandshakeContext = func() (context.Context, context.CancelFunc) {
-				return hctx, func() {}
-			}
-			c, err := dialTLSConn(ctx, loc.Address, tlsCfg)
-			if err != nil {
-				return nil, err
-			}
-			nc = c
-			return c, nil
-		},
+	var tc *tls.Conn
+	if tlsConf != nil {
+		tc = tls.Client(nc, tlsConf)
+		if err := tc.HandshakeContext(hctx); err != nil {
+			_ = nc.Close()
+			return nil, err
+		}
+		nc = tc
 	}
-	// An upgrade that fails can leave its connection idle in the pool.
-	defer tr.CloseIdleConnections()
+	useConn := func(context.Context, string, string) (net.Conn, error) { return nc, nil }
 	conn, _, err := websocket.Dial(hctx, wsURL(loc), &websocket.DialOptions{
 		HTTPClient: &http.Client{
-			Transport: tr,
+			Transport: &http.Transport{DialContext: useConn, DialTLSContext: useConn},
 			// A redirect would take the link somewhere other than the
 			// locator, and nothing else would bound the hops.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -66,14 +67,12 @@ func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%s dial %q: %w", loc.Scheme, loc.Address, err)
+		// The Transport may have kept it for another request.
+		_ = nc.Close()
+		return nil, err
 	}
-	var local net.Addr
-	if nc != nil {
-		local = nc.LocalAddr()
-	}
-	l := newWSLink(conn, loc, local)
-	if tc, ok := nc.(*tls.Conn); ok && cfg.TLS != nil && cfg.TLS.closeOnExpiration {
+	l := newWSLink(conn, loc, nc.LocalAddr())
+	if tc != nil && cfg.TLS != nil && cfg.TLS.closeOnExpiration {
 		l.expiry.arm(tc.ConnectionState(), func() { _ = l.Close() })
 	}
 	return l, nil

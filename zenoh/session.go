@@ -35,6 +35,9 @@ type Session struct {
 
 	// lastTimestamp is the NTP64 time NewTimestamp returned last.
 	lastTimestamp atomic.Uint64
+
+	// mark tells the keys this session declared from those of others.
+	mark *sessionMark
 }
 
 // checkUsable returns ErrSessionClosed if the session is closed, and
@@ -93,7 +96,7 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	// cfg field fmt prints without calling UsrPwdConfig.String.
 	cfg.Auth.UsrPwd.Password = ""
 
-	s := &Session{cfg: cfg, zid: zid}
+	s := &Session{cfg: cfg, zid: zid, mark: new(sessionMark)}
 	innerOpts := []session.Option{session.WithNamespace(cfg.Namespace), session.WithStampFunc(s.stamp)}
 	if cfg.Mode == ModePeer {
 		innerOpts = append(innerOpts, session.WithMultiRuntime())

@@ -274,13 +274,18 @@ func (s *Session) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *Get
 	}
 	qos := session.SendQoS{QoS: messageQoS(o.Priority, o.HasPriority, cc, o.IsExpress)}
 	req.Extensions = append(req.Extensions, qos.Ext())
+	alias, aliasDone := o.alias, func() {}
+	if alias == nil {
+		alias, aliasDone = s.useDeclaredAlias(keyExpr)
+	}
+	defer aliasDone()
 	var aliased *wire.Request
-	if o.alias != nil {
+	if alias != nil {
 		a := *req
-		a.KeyExpr = aliasedWire(o.alias)
+		a.KeyExpr = aliasedWire(alias)
 		aliased = &a
 	}
-	if err := s.inner.SendRequest(ctx, req, aliased, o.alias, qos, session.Locality(o.AllowedDestination)); err != nil {
+	if err := s.inner.SendRequest(ctx, req, aliased, alias, qos, session.Locality(o.AllowedDestination)); err != nil {
 		stopCancelMerge()
 		s.inner.CancelGet(reqID)
 		return nil, mapSendErr(err)

@@ -6,8 +6,12 @@ import (
 
 // KeyExpr is a validated zenoh key expression. The zero value is invalid;
 // construct via NewKeyExpr or NewKeyExprAutocanonized.
+//
+// Compare two values by their String: == also tells a KeyExpr that
+// Session.DeclareKeyExpr returned from any other.
 type KeyExpr struct {
 	inner keyexpr.KeyExpr
+	decl  *keyDeclaration // set by Session.DeclareKeyExpr
 }
 
 // NewKeyExpr validates that s is in canonical form and returns the KeyExpr.

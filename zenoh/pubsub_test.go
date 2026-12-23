@@ -1,9 +1,12 @@
 package zenoh
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -641,7 +644,16 @@ func TestReconnectCloseAbortsStalledUpgrade(t *testing.T) {
 	router.currentConn().Close()
 	c := receive(t, accepted, "connection to the silent endpoint")
 	defer c.Close()
-	time.Sleep(200 * time.Millisecond) // well past ReconnectMax
+	r := bufio.NewReader(c)
+	if _, err := http.ReadRequest(r); err != nil {
+		t.Fatalf("read the upgrade request: %v", err)
+	}
+	// The upgrade must still be pending well past ReconnectMax: if it had
+	// ended there, Close would have nothing to abort.
+	_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := r.ReadByte(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("upgrade ended before Close: %v", err)
+	}
 
 	closed := make(chan struct{})
 	go func() {

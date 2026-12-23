@@ -75,7 +75,7 @@ func TestDialFirstUnknownScheme(t *testing.T) {
 	}
 }
 
-// handshakeBudget is a LinkConfig.HandshakeContext bounded by d.
+// handshakeBudget is a LinkConfig.NewHandshakeContext bounded by d.
 func handshakeBudget(d time.Duration) func() (context.Context, context.CancelFunc) {
 	return func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), d)

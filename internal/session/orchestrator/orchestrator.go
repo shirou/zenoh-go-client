@@ -365,7 +365,7 @@ func (o *Orchestrator) runInitiatorHandshake(ctx context.Context, ownBudget bool
 func (o *Orchestrator) linkConfig(ownHandshakeBudget bool) link.LinkConfig {
 	cfg := o.cfg.Link
 	if ownHandshakeBudget {
-		cfg.HandshakeContext = func() (context.Context, context.CancelFunc) {
+		cfg.NewHandshakeContext = func() (context.Context, context.CancelFunc) {
 			return o.dialContext(handshakeTimeout)
 		}
 	}

@@ -358,7 +358,7 @@ func TestTLSDialRespectsContext(t *testing.T) {
 	}
 }
 
-// TestTLSHandshakeContext: HandshakeContext lets a slow handshake outlive
+// TestTLSHandshakeContext: NewHandshakeContext lets a slow handshake outlive
 // the dial context's deadline, and cancelling it aborts the handshake.
 func TestTLSHandshakeContext(t *testing.T) {
 	certs := mustCerts(t, "127.0.0.1")
@@ -388,7 +388,7 @@ func TestTLSHandshakeContext(t *testing.T) {
 		return ln.Addr()
 	}
 	dial := func(ctx context.Context, loc locator.Locator, hctx func() (context.Context, context.CancelFunc)) error {
-		link, err := DialerFor(locator.SchemeTLS).Dial(ctx, loc, LinkConfig{TLS: client, HandshakeContext: hctx})
+		link, err := DialerFor(locator.SchemeTLS).Dial(ctx, loc, LinkConfig{TLS: client, NewHandshakeContext: hctx})
 		if err == nil {
 			_ = link.Close()
 		}
@@ -421,8 +421,8 @@ func TestTLSHandshakeContext(t *testing.T) {
 		if err := dial(ctx, loc, func() (context.Context, context.CancelFunc) { return hctx, abort }); err == nil {
 			t.Fatal("dial succeeded")
 		}
-		if d := time.Since(start); d > 2*time.Second {
-			t.Errorf("cancel took %v to abort the handshake", d)
+		if d := time.Since(start); d < 80*time.Millisecond || d > 2*time.Second {
+			t.Errorf("handshake ended after %v, want at the cancellation after 100ms", d)
 		}
 	})
 }

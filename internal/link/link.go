@@ -51,21 +51,22 @@ type LinkConfig struct {
 	// and no client certificate, and refuses to listen. zenoh.Open always
 	// sets it; nil is what a bare LinkConfig{} gets.
 	TLS *TLSConfig
-	// HandshakeContext, when set, makes the context that bounds a TLS or
+	// NewHandshakeContext, when set, makes the context that bounds a TLS or
 	// WebSocket handshake in place of the dial context, so a short dial
 	// window cannot cut every handshake short. The dial context cannot
 	// abort the handshake then: once its deadline has passed, it no longer
 	// reports a cancellation. The returned context must do that itself.
-	HandshakeContext func() (context.Context, context.CancelFunc)
+	NewHandshakeContext func() (context.Context, context.CancelFunc)
 }
 
-// handshakeContext returns the context that bounds a handshake of the
-// dial running under ctx.
+// handshakeContext returns the context that bounds the handshake of a dial
+// made under ctx: a new one, independent of ctx, if NewHandshakeContext is
+// set, and ctx itself otherwise.
 func (c LinkConfig) handshakeContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if c.HandshakeContext == nil {
+	if c.NewHandshakeContext == nil {
 		return ctx, func() {}
 	}
-	return c.HandshakeContext()
+	return c.NewHandshakeContext()
 }
 
 // Dialer establishes a new Link to the given locator.

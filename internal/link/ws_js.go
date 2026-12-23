@@ -46,7 +46,7 @@ type wsDialer struct{}
 func (wsDialer) Scheme() locator.Scheme { return locator.SchemeWS }
 
 // Dial opens a WebSocket. The API reports the TCP connect and the upgrade
-// as one step, so cfg.HandshakeContext, when set, bounds both.
+// as one step, so cfg.NewHandshakeContext, when set, bounds both.
 func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (Link, error) {
 	ctx, cancel := cfg.handshakeContext(ctx)
 	defer cancel()

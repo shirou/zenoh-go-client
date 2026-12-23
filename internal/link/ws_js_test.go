@@ -223,14 +223,14 @@ func TestWSJSWriteWhileClosing(t *testing.T) {
 	}
 }
 
-// TestWSJSHandshakeHasItsOwnBudget: HandshakeContext replaces the dial
+// TestWSJSHandshakeHasItsOwnBudget: NewHandshakeContext replaces the dial
 // context, whether its deadline is later or earlier.
 func TestWSJSHandshakeHasItsOwnBudget(t *testing.T) {
 	installFakeWS(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
 	defer cancel()
 	time.AfterFunc(50*time.Millisecond, acceptFake)
-	l, err := dialFake(ctx, "slow:1", LinkConfig{HandshakeContext: handshakeBudget(2 * time.Second)})
+	l, err := dialFake(ctx, "slow:1", LinkConfig{NewHandshakeContext: handshakeBudget(2 * time.Second)})
 	if err != nil {
 		t.Fatalf("Dial with a 2s handshake budget: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestWSJSHandshakeHasItsOwnBudget(t *testing.T) {
 
 	ctx, cancel = context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if _, err := dialFake(ctx, "silent:1", LinkConfig{HandshakeContext: handshakeBudget(10 * time.Millisecond)}); err == nil || ctx.Err() != nil {
+	if _, err := dialFake(ctx, "silent:1", LinkConfig{NewHandshakeContext: handshakeBudget(10 * time.Millisecond)}); err == nil || ctx.Err() != nil {
 		t.Errorf("Dial with a 10ms handshake budget = %v, dial context: %v", err, ctx.Err())
 	}
 }

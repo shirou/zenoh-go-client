@@ -26,17 +26,17 @@ func DialOne(ctx context.Context, endpoint string, cfg LinkConfig) (Link, error)
 }
 
 // DialFirst iterates endpoints in order and returns the first successfully
-// connected Link. Errors from every endpoint are joined so the caller can
-// see which ones failed.
+// connected Link and how many endpoints it took. Errors from every endpoint
+// are joined so the caller can see which ones failed.
 //
 // ctx is passed through to each dialer, so a deadline or cancellation
 // short-circuits the remaining attempts.
-func DialFirst(ctx context.Context, endpoints []string, cfg LinkConfig) (Link, error) {
+func DialFirst(ctx context.Context, endpoints []string, cfg LinkConfig) (lnk Link, tried int, err error) {
 	if len(endpoints) == 0 {
-		return nil, fmt.Errorf("dialer: no endpoints")
+		return nil, 0, fmt.Errorf("dialer: no endpoints")
 	}
 	var attempts []error
-	for _, ep := range endpoints {
+	for i, ep := range endpoints {
 		if err := ctx.Err(); err != nil {
 			attempts = append(attempts, fmt.Errorf("%s: %w", ep, err))
 			break
@@ -44,9 +44,9 @@ func DialFirst(ctx context.Context, endpoints []string, cfg LinkConfig) (Link, e
 
 		link, err := DialOne(ctx, ep, cfg)
 		if err == nil {
-			return link, nil
+			return link, i + 1, nil
 		}
 		attempts = append(attempts, err)
 	}
-	return nil, fmt.Errorf("dialer: all endpoints failed: %w", errors.Join(attempts...))
+	return nil, len(endpoints), fmt.Errorf("dialer: all endpoints failed: %w", errors.Join(attempts...))
 }

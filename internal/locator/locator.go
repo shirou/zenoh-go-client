@@ -10,6 +10,7 @@ package locator
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 )
@@ -92,6 +93,17 @@ func Parse(s string) (Locator, error) {
 // String reconstructs the locator canonical string (without metadata).
 func (l Locator) String() string {
 	return string(l.Scheme) + "/" + l.Address
+}
+
+// IsMulticast reports whether the address of a network locator is a multicast
+// IP address. A host name is taken for unicast.
+func (l Locator) IsMulticast() bool {
+	host, _, err := net.SplitHostPort(l.Address)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsMulticast()
 }
 
 // validateHostPort validates a "host:port" address. IPv6 literals must be

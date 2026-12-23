@@ -62,8 +62,8 @@ func (s *Session) checkUsable(keyExpr KeyExpr) error {
 // In peer mode (cfg.Mode == ModePeer) Open returns once every listen endpoint
 // is bound. It connects to each endpoint and to each group of
 // cfg.OneOfEndpoints in the background, and retries until that succeeds. A
-// udp/ endpoint is a multicast group instead, which Open joins once: a failure
-// is only logged.
+// udp/ endpoint with a multicast address is a group instead, which Open joins
+// once: a failure is only logged.
 func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if cfg.Mode == ModeRouter {
 		return nil, fmt.Errorf("zenoh.Open: router mode is not yet implemented")
@@ -157,6 +157,9 @@ func peerScoutConfig(cfg Config, zid Id, logger *slog.Logger) (*scout.Options, u
 	// A peer whose link was lost must be dialled again when it answers.
 	opts.Repeat = true
 	opts.ZID = zid.toWireID()
+	// buildScoutOptions fills in the udp/ connect endpoints, which a peer
+	// dials or joins rather than asks for a HELLO.
+	opts.UnicastAddresses = nil
 	if cfg.DisableAutoconnect {
 		// The options are still needed to answer the scouting of others.
 		mask = 0

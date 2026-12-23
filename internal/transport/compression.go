@@ -22,6 +22,16 @@ const CompressionOverhead = 1
 
 var errEmptyBatch = errors.New("compression: empty batch")
 
+// ErrBadCompressedBatch is returned by the ReadBatch of a compressed link for
+// a batch it cannot decompress. The link itself still works.
+var ErrBadCompressedBatch = errors.New("compression: bad batch")
+
+// UncompressedBatch returns batch as a link with compression carries one that
+// it does not compress.
+func UncompressedBatch(batch []byte) []byte {
+	return append([]byte{0}, batch...)
+}
+
 // compressedLink frames batches the way zenoh-rust does with
 // transport_compression enabled: a header byte, then the LZ4-compressed
 // batch, or the batch as is when compressing would not make it smaller.
@@ -71,18 +81,18 @@ func (c *compressedLink) ReadBatch(buf []byte) (int, error) {
 		return 0, err
 	}
 	if n < CompressionOverhead {
-		return 0, errors.New("compression: batch without header")
+		return 0, fmt.Errorf("%w: no header", ErrBadCompressedBatch)
 	}
 	payload := c.rbuf[CompressionOverhead:n]
 	if c.rbuf[0]&batchHeaderCompressed == 0 {
 		if len(payload) > len(buf) {
-			return 0, fmt.Errorf("compression: batch of %d bytes exceeds buffer of %d", len(payload), len(buf))
+			return 0, fmt.Errorf("%w: %d bytes exceed the buffer of %d", ErrBadCompressedBatch, len(payload), len(buf))
 		}
 		return copy(buf, payload), nil
 	}
 	m, err := lz4.UncompressBlock(payload, buf)
 	if err != nil {
-		return 0, fmt.Errorf("compression: %w", err)
+		return 0, fmt.Errorf("%w: %w", ErrBadCompressedBatch, err)
 	}
 	return m, nil
 }

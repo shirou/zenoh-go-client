@@ -3,6 +3,7 @@ package transport
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"io"
 	"testing"
 
@@ -104,8 +105,8 @@ func TestCompressedLinkRejectsMalformedBatches(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := NewCompressedLink(&queueLink{batches: [][]byte{batch}})
-			if _, err := l.ReadBatch(make([]byte, 1000)); err == nil {
-				t.Error("malformed batch was accepted")
+			if _, err := l.ReadBatch(make([]byte, 1000)); !errors.Is(err, ErrBadCompressedBatch) {
+				t.Errorf("ReadBatch = %v, want ErrBadCompressedBatch", err)
 			}
 		})
 	}

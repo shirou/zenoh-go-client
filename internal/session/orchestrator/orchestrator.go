@@ -8,6 +8,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -30,7 +31,7 @@ type Config struct {
 	WhatAmI wire.WhatAmI
 	// Endpoints are the connect endpoints. In client mode the first
 	// reachable one is used; in peer mode each gets its own dial loop,
-	// and udp/ endpoints join a multicast group.
+	// and udp/ endpoints with a multicast address join that group.
 	Endpoints []string
 	// OneOfEndpoints are groups of alternative endpoints, most preferred
 	// first. In peer mode each group gets one dial loop, which keeps one
@@ -77,6 +78,10 @@ const closeDrainTimeout = 2 * time.Second
 // of background dial attempts. Matches zenoh-rust's default
 // transport.unicast.accept_timeout.
 const handshakeTimeout = 10 * time.Second
+
+// datagramHandshakeTimeout bounds the handshake of a client on a datagram link
+// when it has other endpoints to try.
+const datagramHandshakeTimeout = 3 * time.Second
 
 // Orchestrator runs the link lifecycle of one session.
 type Orchestrator struct {
@@ -233,18 +238,9 @@ func (o *Orchestrator) handshakeConfig() handshake.Config {
 // attempts pass true so the dial window does not cut the handshake short
 // (see runInitiatorHandshake).
 func (o *Orchestrator) dialAndRun(ctx context.Context, ownHandshakeBudget bool) (*session.Runtime, error) {
-	lnk, err := link.DialFirst(ctx, o.cfg.Endpoints, o.linkConfig(ownHandshakeBudget))
+	lnk, result, err := o.dialAndHandshake(ctx, o.cfg.Endpoints, ownHandshakeBudget)
 	if err != nil {
-		return nil, fmt.Errorf("dial: %w", err)
-	}
-	if err := o.inner.BeginHandshake(); err != nil {
-		lnk.Close()
 		return nil, err
-	}
-	result, err := o.runInitiatorHandshake(ctx, ownHandshakeBudget, lnk, o.handshakeConfig())
-	if err != nil {
-		lnk.Close()
-		return nil, fmt.Errorf("handshake: %w", err)
 	}
 	rt, err := o.inner.Run(session.RunConfig{
 		Link:     lnk,
@@ -252,10 +248,59 @@ func (o *Orchestrator) dialAndRun(ctx context.Context, ownHandshakeBudget bool) 
 		Dispatch: o.inner.NetworkDispatcherForPeer,
 	})
 	if err != nil {
-		lnk.Close()
+		session.CloseLink(lnk, result)
 		return nil, fmt.Errorf("run: %w", err)
 	}
 	return rt, nil
+}
+
+// dialAndHandshake tries endpoints in order up to the first that can be
+// dialled, and completes the handshake with it. Dialing a datagram link says
+// nothing about the peer, so there a failed handshake also leads to the next
+// endpoint.
+func (o *Orchestrator) dialAndHandshake(ctx context.Context, endpoints []string, ownHandshakeBudget bool) (link.Link, *handshake.Result, error) {
+	lnk, tried, err := link.DialFirst(ctx, endpoints, o.linkConfig(ownHandshakeBudget))
+	if err != nil {
+		return nil, nil, fmt.Errorf("dial: %w", err)
+	}
+	if err := o.inner.BeginHandshake(); err != nil {
+		_ = lnk.Close()
+		return nil, nil, err
+	}
+	rest := endpoints[tried:]
+	if !link.IsDatagram(lnk) || len(rest) == 0 {
+		result, err := o.runInitiatorHandshake(ctx, ownHandshakeBudget, lnk, o.handshakeConfig())
+		if err != nil {
+			_ = lnk.Close()
+			return nil, nil, fmt.Errorf("handshake: %w", err)
+		}
+		return lnk, result, nil
+	}
+
+	hsParent := ctx
+	if ownHandshakeBudget {
+		hsParent = o.userCloseCtx()
+	}
+	hsCtx, cancel := context.WithTimeout(hsParent, datagramHandshakeTimeout)
+	defer cancel()
+	result, err := o.runInitiatorHandshake(hsCtx, false, lnk, o.handshakeConfig())
+	if err == nil {
+		return lnk, result, nil
+	}
+	_ = lnk.Close()
+	failed := fmt.Errorf("handshake with %s: %w", lnk.RemoteLocator(), err)
+	if ownHandshakeBudget {
+		// The handshake may have outlasted the dial window.
+		var cancel context.CancelFunc
+		ctx, cancel = o.dialContext(o.dialWindow())
+		defer cancel()
+	}
+	o.inner.Logger().Info("trying the next endpoint", "err", failed)
+	lnk, result, err = o.dialAndHandshake(ctx, rest, ownHandshakeBudget)
+	if err != nil {
+		return nil, nil, errors.Join(failed, err)
+	}
+	return lnk, result, nil
 }
 
 // runReconnectLoop watches the current Runtime for completion. On

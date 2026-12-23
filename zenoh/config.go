@@ -14,7 +14,8 @@ type Config struct {
 	Mode SessionMode
 
 	// Endpoints is the ordered list of locator strings (e.g.
-	// "tcp/127.0.0.1:7447") to try when opening the session.
+	// "tcp/127.0.0.1:7447") to try when opening the session. In peer mode a
+	// udp/ locator with a multicast address joins that group instead.
 	Endpoints []string
 
 	// OneOfEndpoints are groups of alternative locators, most preferred
@@ -22,10 +23,10 @@ type Config struct {
 	// gets a single link, to its first locator that answers; when that
 	// link is lost the group is dialled again from its first locator. A
 	// client has one link in any case and tries the groups' locators in
-	// order after Endpoints. A udp/ locator joins no multicast group here
-	// and is passed over like any locator that cannot be dialled. Mixing
-	// tls/ and tcp/ in a group lets the link fall back to an unencrypted
-	// one.
+	// order after Endpoints. A udp/ locator with a multicast address joins
+	// no group here and is passed over like any locator that cannot be
+	// dialled. Mixing tls/ and tcp/ in a group lets the link fall back to an
+	// unencrypted one.
 	OneOfEndpoints []EndpointGroup
 
 	// ListenEndpoints lists the locators on which a peer accepts

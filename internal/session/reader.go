@@ -18,8 +18,11 @@ import (
 
 // ReaderConfig bundles the stateful dependencies a reader loop needs.
 type ReaderConfig struct {
-	Link           link.Link
-	Reassembler    *transport.Reassembler
+	Link        link.Link
+	Reassembler *transport.Reassembler
+	// Order is set for a datagram link. Batches on it may be missing or out
+	// of order, and a bad one is dropped instead of ending the link.
+	Order          *transport.LaneOrder
 	Dispatch       transport.InboundDispatch
 	Logger         *slog.Logger
 	Stats          *transport.TrafficStats // counts received network messages; may be nil
@@ -52,6 +55,11 @@ func readerLoop(cfg ReaderConfig, closing <-chan struct{}) {
 		}
 
 		n, err := cfg.Link.ReadBatch(buf)
+		if cfg.Order != nil && errors.Is(err, transport.ErrBadCompressedBatch) {
+			cfg.LastRecvUnixMs.Store(time.Now().UnixMilli())
+			cfg.Logger.Debug("reader: datagram dropped", "err", err)
+			continue
+		}
 		if err != nil {
 			// If shutdown was already initiated, the link was closed under
 			// us on purpose — don't WARN.
@@ -74,6 +82,10 @@ func readerLoop(cfg ReaderConfig, closing <-chan struct{}) {
 		cfg.LastRecvUnixMs.Store(time.Now().UnixMilli())
 
 		if err := processBatch(cfg, buf[:n]); err != nil {
+			if cfg.Order != nil {
+				cfg.Logger.Debug("reader: datagram dropped", "err", err)
+				continue
+			}
 			cfg.Logger.Warn("reader: batch decode failed", "err", err)
 			// Malformed batch → close the link; the session-level
 			// reconnect manager will re-establish.
@@ -82,7 +94,7 @@ func readerLoop(cfg ReaderConfig, closing <-chan struct{}) {
 	}
 }
 
-// processBatch decodes one stream batch: iterate transport messages, handle
+// processBatch decodes one batch: iterate transport messages, handle
 // FRAME/FRAGMENT bodies and signalling messages.
 func processBatch(cfg ReaderConfig, batch []byte) error {
 	r := codec.NewReader(batch)
@@ -111,6 +123,16 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 				return fmt.Errorf("FRAME: %w", err)
 			}
 			prio := transport.LanePriorityFromExts(frame.Extensions)
+			if cfg.Order != nil {
+				lane := transport.LaneKey{Priority: prio, Reliable: frame.Reliable}
+				if fresh, _ := cfg.Order.Advance(lane, frame.SeqNum); !fresh {
+					// The rest of the batch goes with it. zenoh-rust
+					// can put frames of another lane there, but on
+					// such a link anything may be lost.
+					return nil
+				}
+				cfg.Reassembler.EndSkip(lane)
+			}
 			if err := transport.DispatchFrameMessages(r, prio, cfg.Dispatch, cfg.Stats); err != nil {
 				return err
 			}
@@ -127,11 +149,24 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 				Priority: transport.LanePriorityFromExts(frag.Extensions),
 				Reliable: frag.Reliable,
 			}
+			if cfg.Order != nil {
+				fresh, gap := cfg.Order.Advance(lane, frag.SeqNum)
+				if !fresh {
+					return nil
+				}
+				if gap {
+					cfg.Reassembler.Skip(lane)
+				}
+			}
 			// Reassembler owns the body copy on completion.
 			complete, err := cfg.Reassembler.Push(lane, frag.SeqNum, frag.More, frag.Body)
 			if err != nil {
 				cfg.Logger.Warn("reader: fragment reassembly reset", "err", err, "lane", lane)
 				// Non-fatal: keep reading.
+				if cfg.Order != nil && frag.More {
+					// The rest is no message of its own.
+					cfg.Reassembler.Skip(lane)
+				}
 				return nil
 			}
 			if complete != nil {

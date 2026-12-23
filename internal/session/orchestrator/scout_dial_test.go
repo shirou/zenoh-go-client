@@ -88,11 +88,14 @@ func TestOnHelloLimitsDials(t *testing.T) {
 	}
 
 	undialable := hello
-	undialable.Locators = []string{"udp/192.0.2.1:7446", "unixsock-stream//tmp/z.sock", "quic/192.0.2.1:7447", "serial//dev/ttyS0"}
+	undialable.Locators = []string{"unixsock-stream//tmp/z.sock", "quic/192.0.2.1:7447", "serial//dev/ttyS0"}
 	o.onHello(undialable)
+	synthesised := hello
+	synthesised.Locators, synthesised.Synthesised = []string{"udp/192.0.2.1:7446"}, true
+	o.onHello(synthesised)
 	o.scoutDialsMu.Lock()
 	if n := len(o.scoutDials); n != 0 {
-		t.Errorf("a peer without a dialable locator counts as being dialled")
+		t.Errorf("a HELLO that names nothing to dial started a dial")
 	}
 	o.scoutDialsMu.Unlock()
 

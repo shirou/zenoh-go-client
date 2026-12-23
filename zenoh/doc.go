@@ -7,8 +7,8 @@
 // # Scope
 //
 // A session is a client of a router or a peer among peers; it cannot act as
-// a router. It connects over TCP, TLS, Unix domain sockets and WebSocket, and
-// peers also over UDP multicast. The README lists what is not implemented.
+// a router. It connects over TCP, TLS, Unix domain sockets, WebSocket and UDP,
+// and peers also over UDP multicast. The README lists what is not implemented.
 //
 // # Thread safety
 //

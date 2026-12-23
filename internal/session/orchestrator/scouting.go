@@ -75,6 +75,10 @@ func (o *Orchestrator) onHello(h scout.Hello) {
 	if o.inner.RuntimeFor(h.ZID.Bytes) != nil {
 		return
 	}
+	// Its locator is where the HELLO came from, not where the node listens.
+	if h.Synthesised {
+		return
+	}
 	if h.Locators = dialableLocators(h.Locators); len(h.Locators) == 0 {
 		return
 	}
@@ -107,8 +111,7 @@ func (o *Orchestrator) onHello(h scout.Hello) {
 //
 // Unix socket locators are not: a HELLO can come from another host, and its
 // socket path would name a file on this one. Nor are those of the schemes
-// without a working dialer. For udp/ that is not rare, as scout.Run makes up
-// such a locator for a HELLO without any.
+// without a working dialer.
 func dialableLocators(locators []string) []string {
 	var out []string
 	for _, ep := range locators {
@@ -117,7 +120,7 @@ func dialableLocators(locators []string) []string {
 			continue
 		}
 		switch loc.Scheme {
-		case locator.SchemeUnix, locator.SchemeUDP, locator.SchemeQUIC, locator.SchemeSerial:
+		case locator.SchemeUnix, locator.SchemeQUIC, locator.SchemeSerial:
 			continue
 		}
 		out = append(out, ep)

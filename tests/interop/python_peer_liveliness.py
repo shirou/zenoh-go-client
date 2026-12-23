@@ -21,7 +21,7 @@ def main() -> None:
     p.add_argument("--token", required=True)
     args = p.parse_args()
 
-    session = open_peer_session()
+    session = open_peer_session(scout=False)
     token = session.liveliness().declare_token(args.token)
     # Let the declarations of the other peer arrive.
     time.sleep(0.5)

@@ -261,11 +261,11 @@ func TestFinalOfEveryResponder(t *testing.T) {
 	tokens := s.RegisterLivelinessQuery(2, 1)
 	early, x, y := new(Runtime), new(Runtime), new(Runtime)
 	s.matchingResponderDone(1, early)
-	s.livelinessResponderDone(2, early)
+	s.livelinessGets.responderDone(2, early)
 	s.armMatching(1, []*Runtime{early, x, y})
-	s.armLivelinessQuery(2, []*Runtime{early, x, y})
+	s.livelinessGets.arm(2, []*Runtime{early, x, y})
 	s.matchingResponderDone(1, x)
-	s.livelinessResponderDone(2, x)
+	s.livelinessGets.responderDone(2, x)
 	select {
 	case <-tokens:
 		t.Fatal("liveliness Get ended before the last answer")
@@ -280,5 +280,18 @@ func TestFinalOfEveryResponder(t *testing.T) {
 	}
 	if got := coll.snapshot(); len(got) != 1 || got[0].Matching {
 		t.Errorf("notifications = %v, want one false", got)
+	}
+}
+
+// Without the end of its channel, the goroutine behind a Get never exits.
+func TestCancelQueriesEndsEveryGet(t *testing.T) {
+	s := New()
+	replies := s.RegisterGet(1, mustKE(t, "a"), false, 1)
+	tokens := s.RegisterLivelinessQuery(1, 1)
+	s.CancelQueries()
+	for name, ch := range map[string]<-chan InboundReply{"Get": replies, "liveliness Get": tokens} {
+		if !isClosed(ch) {
+			t.Errorf("the %s did not end", name)
+		}
 	}
 }

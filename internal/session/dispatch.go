@@ -54,7 +54,7 @@ func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayT
 			if err != nil {
 				return fmt.Errorf("dispatch RESPONSE_FINAL: %w", err)
 			}
-			s.responderDone(rf.RequestID, link)
+			s.gets.responderDone(rf.RequestID, link)
 			return nil
 		case wire.IDNetworkDeclare:
 			d, err := wire.DecodeDeclare(r, h)
@@ -65,7 +65,7 @@ func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayT
 				// This ends the answer to one INTEREST: that of a
 				// Publisher or Querier, or a liveliness Get.
 				s.matchingResponderDone(d.InterestID, link)
-				s.livelinessResponderDone(d.InterestID, link)
+				s.livelinessGets.responderDone(d.InterestID, link)
 				return nil
 			}
 			return s.onDeclareFromPeer(d, peerZID, aliases)
@@ -314,7 +314,7 @@ func (s *Session) onTokenDeclare(d *wire.Declare, srcZID wire.ZenohID, body *wir
 		IsAlive:       true,
 	}
 	if d.HasInterestID {
-		if s.deliverLivelinessReply(d.InterestID, ev) {
+		if s.deliverTo(s.livelinessGets, d.InterestID, InboundReply{KeyExpr: ev.KeyExpr, ParsedKeyExpr: ev.ParsedKeyExpr}) {
 			return nil
 		}
 		if body.EntityID == 0 && !s.hasLivelinessSubscriber(d.InterestID) {

@@ -215,8 +215,8 @@ func (l *Liveliness) GetWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 	go func() {
 		defer close(out)
 		defer close(translatorExited)
-		streamRepliesGeneric(ctx, inboundCh, out, func(ev session.LivelinessEvent) (Reply, bool) {
-			ke := KeyExpr{inner: ev.ParsedKeyExpr}
+		streamReplies(ctx, inboundCh, out, func(raw session.InboundReply) (Reply, bool) {
+			ke := KeyExpr{inner: raw.ParsedKeyExpr}
 			return Reply{
 				keyExpr:   ke,
 				sample:    Sample{keyExpr: ke, kind: SampleKindPut},

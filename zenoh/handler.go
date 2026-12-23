@@ -12,7 +12,7 @@ import (
 // Handler is the callback contract for subscriber (and queryable/get) receivers.
 //
 // Attach returns a deliver function that the session calls for every
-// sample, a drop function that it calls when the receiver is undeclared, and
+// value, a drop function that it calls when the receiver is undeclared, and
 // a handle value exposed to the user (typically a receive-only channel; nil
 // for pure callback handlers). deliver must not block, since it holds up
 // everything else the session receives.
@@ -35,9 +35,18 @@ type Closure[T any] struct {
 	Drop func()
 }
 
+const closureQueue = 1024
+
 // Attach implements Handler. Its handle is nil.
 func (c Closure[T]) Attach() (func(T), func(), any) {
-	ch := make(chan T, 1024) // bounded intermediate queue; drops on overflow.
+	deliver, drop := c.attach(closureQueue, discard[T])
+	return deliver, drop, nil
+}
+
+// attach is Attach with the capacity of the queue in front of Call, and with
+// a function that is given every value the full queue has no room for.
+func (c Closure[T]) attach(capacity int, onOverflow func(T)) (deliver func(T), drop func()) {
+	ch := make(chan T, capacity)
 	wait := goDispatcher(func() {
 		for v := range ch {
 			callSafe(c.Call, v)
@@ -47,25 +56,26 @@ func (c Closure[T]) Attach() (func(T), func(), any) {
 		}
 	})
 
-	deliver := func(v T) {
+	deliver = func(v T) {
 		// Non-blocking send: if the dispatcher is behind, drop rather
 		// than stall the inbound reader (which would starve other subs).
 		select {
 		case ch <- v:
 		default:
-			slog.Default().Warn("zenoh: closure handler queue full, dropping sample")
+			slog.Default().Warn("zenoh: closure handler queue full, dropping value")
+			onOverflow(v)
 		}
 	}
-	drop := func() {
+	drop = func() {
 		close(ch)
 		wait()
 	}
-	return deliver, drop, nil
+	return deliver, drop
 }
 
 // FifoChannel is a bounded channel-backed handler. Callers read from the
 // channel returned by Attach's handle. When the channel is full, further
-// samples are dropped.
+// values are dropped.
 type FifoChannel[T any] struct {
 	Capacity int
 }
@@ -74,7 +84,10 @@ type FifoChannel[T any] struct {
 func NewFifoChannel[T any](capacity int) FifoChannel[T] { return FifoChannel[T]{Capacity: capacity} }
 
 // Attach implements Handler. Its handle is the channel (<-chan T).
-func (f FifoChannel[T]) Attach() (func(T), func(), any) {
+func (f FifoChannel[T]) Attach() (func(T), func(), any) { return f.attach(discard[T]) }
+
+// attach is Attach with a function that is given every dropped value.
+func (f FifoChannel[T]) attach(onOverflow func(T)) (func(T), func(), any) {
 	cap := f.Capacity
 	if cap <= 0 {
 		cap = 256
@@ -84,7 +97,8 @@ func (f FifoChannel[T]) Attach() (func(T), func(), any) {
 		select {
 		case ch <- v:
 		default:
-			slog.Default().Warn("zenoh: fifo handler full, dropping sample")
+			slog.Default().Warn("zenoh: fifo handler full, dropping value")
+			onOverflow(v)
 		}
 	}
 	drop := func() { close(ch) }
@@ -94,7 +108,7 @@ func (f FifoChannel[T]) Attach() (func(T), func(), any) {
 }
 
 // RingChannel is a ring-buffer-backed handler. When full, the oldest
-// pending sample is dropped so the newest always makes it through.
+// pending value is dropped so the newest always makes it through.
 type RingChannel[T any] struct {
 	Capacity int
 }
@@ -103,7 +117,10 @@ type RingChannel[T any] struct {
 func NewRingChannel[T any](capacity int) RingChannel[T] { return RingChannel[T]{Capacity: capacity} }
 
 // Attach implements Handler. Its handle is the channel (<-chan T).
-func (r RingChannel[T]) Attach() (func(T), func(), any) {
+func (r RingChannel[T]) Attach() (func(T), func(), any) { return r.attach(discard[T]) }
+
+// attach is Attach with a function that is given every dropped value.
+func (r RingChannel[T]) attach(onOverflow func(T)) (func(T), func(), any) {
 	cap := r.Capacity
 	if cap <= 0 {
 		cap = 256
@@ -121,7 +138,8 @@ func (r RingChannel[T]) Attach() (func(T), func(), any) {
 			default:
 				// Drop one from the head and retry.
 				select {
-				case <-ch:
+				case oldest := <-ch:
+					onOverflow(oldest)
 				default:
 					// Channel became empty between checks; retry send.
 				}
@@ -132,6 +150,8 @@ func (r RingChannel[T]) Attach() (func(T), func(), any) {
 	var handle <-chan T = ch
 	return deliver, drop, handle
 }
+
+func discard[T any](T) {}
 
 // goDispatcher runs f, which calls user callbacks, in a goroutine. wait
 // blocks until f returns, unless it is called from that goroutine: a

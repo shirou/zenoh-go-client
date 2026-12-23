@@ -32,6 +32,7 @@ type mockRouter struct {
 	interests  chan observedInterest
 	requests   chan inboundRequest
 	responses  chan inboundResponse
+	finals     chan uint32      // request ids of RESPONSE_FINALs; dropped when full
 	pushes     chan inboundPush // best-effort: dropped when full
 	injectCh   chan []byte      // framed network-msg bytes to send (wrapped in FRAME)
 	closed     chan struct{}
@@ -121,6 +122,7 @@ func newMockRouter(t *testing.T) *mockRouter {
 		interests:   make(chan observedInterest, 8),
 		requests:    make(chan inboundRequest, 8),
 		responses:   make(chan inboundResponse, 8),
+		finals:      make(chan uint32, 8),
 		pushes:      make(chan inboundPush, 16),
 		keyLog:      make(chan string, 64),
 		injectCh:    make(chan []byte, 8),
@@ -407,7 +409,14 @@ func (m *mockRouter) processFrameBody(body []byte) {
 			}
 			m.responses <- ir
 		case wire.IDNetworkResponseFinal:
-			_, _ = wire.DecodeResponseFinal(r, h)
+			rf, err := wire.DecodeResponseFinal(r, h)
+			if err != nil {
+				return
+			}
+			select {
+			case m.finals <- rf.RequestID:
+			default:
+			}
 		case wire.IDNetworkPush:
 			if push, err := wire.DecodePush(r, h); err == nil {
 				m.logKey("PUSH " + wireExprString(push.KeyExpr))

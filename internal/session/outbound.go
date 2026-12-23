@@ -273,17 +273,9 @@ func (s *Session) sendTo(target EntityReplayTarget, msg Message, qos SendQoS) er
 	return nil
 }
 
-// sendToPeer sends msg over the unicast link to the given node. The error
-// is ErrNoTransport when the session has no link at all, ErrConnectionLost
-// when it has none to that node.
-func (s *Session) sendToPeer(ctx context.Context, peerZID string, msg Message, qos SendQoS) error {
-	rt := s.RuntimeFor([]byte(peerZID))
-	if rt == nil {
-		if len(s.SnapshotRuntimes()) == 0 {
-			return ErrNoTransport
-		}
-		return ErrConnectionLost
-	}
+// sendOn sends msg over the link rt. The error is ErrConnectionLost once that
+// link is down.
+func (s *Session) sendOn(ctx context.Context, rt *Runtime, msg Message, qos SendQoS) error {
 	encoded, err := codec.EncodeToBytes(msg)
 	if err != nil {
 		return err

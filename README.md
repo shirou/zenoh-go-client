@@ -760,6 +760,12 @@ make interop-multicast-down
 load, fault-injection and two-router suites, and `make interop-peer-test` the
 tests between a Go and a Python peer without a router.
 
+## Contributing
+
+Bug reports, questions and feature requests are welcome as
+[issues](https://github.com/shirou/zenoh-go-client/issues). This project does
+not accept pull requests; please open an issue instead.
+
 ## License
 
 [Apache License 2.0](LICENSE) — same as upstream Eclipse Zenoh.

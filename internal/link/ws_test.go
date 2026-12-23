@@ -172,14 +172,14 @@ func TestWSErrorCloseIsNotEOF(t *testing.T) {
 }
 
 // TestWSHandshakeHasItsOwnBudget: a dial window shorter than a slow
-// upgrade must not fail the dial when HandshakeTimeout allows for it.
+// upgrade must not fail the dial when NewHandshakeContext allows for it.
 func TestWSHandshakeHasItsOwnBudget(t *testing.T) {
 	addr := rawServer(t, func(c net.Conn, req *http.Request) {
 		time.Sleep(300 * time.Millisecond)
 		writeUpgrade(c, req)
 		_, _ = io.Copy(io.Discard, c)
 	})
-	link, err := dialWS(addr, LinkConfig{HandshakeTimeout: 3 * time.Second}, 100*time.Millisecond)
+	link, err := dialWS(addr, LinkConfig{NewHandshakeContext: handshakeBudget(3 * time.Second)}, 100*time.Millisecond)
 	if err != nil {
 		t.Fatalf("Dial with a 3s handshake budget: %v", err)
 	}

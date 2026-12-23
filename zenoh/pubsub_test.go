@@ -1,9 +1,12 @@
 package zenoh
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -615,5 +618,51 @@ func TestReconnectCloseAbortsStalledHandshake(t *testing.T) {
 	case <-closed:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close blocked on a stalled reconnect handshake")
+	}
+}
+
+// TestReconnectCloseAbortsStalledUpgrade: Close must also abort a link
+// handshake (here a WebSocket upgrade) that has outlived ReconnectMax,
+// which bounds the dial.
+func TestReconnectCloseAbortsStalledUpgrade(t *testing.T) {
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		if c, err := silent.Accept(); err == nil {
+			accepted <- c
+		}
+	}()
+
+	router, sess := openMockSession(t, fastReconnect, func(cfg *Config) {
+		cfg.Endpoints = append(cfg.Endpoints, "ws/"+silent.Addr().String())
+	})
+	router.ln.Close() // the reconnect falls through to the silent endpoint
+	router.currentConn().Close()
+	c := receive(t, accepted, "connection to the silent endpoint")
+	defer c.Close()
+	r := bufio.NewReader(c)
+	if _, err := http.ReadRequest(r); err != nil {
+		t.Fatalf("read the upgrade request: %v", err)
+	}
+	// The upgrade must still be pending well past ReconnectMax: if it had
+	// ended there, Close would have nothing to abort.
+	_ = c.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := r.ReadByte(); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("upgrade ended before Close: %v", err)
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		_ = sess.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close blocked on a stalled WebSocket upgrade")
 	}
 }

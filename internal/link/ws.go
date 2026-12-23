@@ -32,7 +32,7 @@ func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (
 	// A Transport per dial, so the TCP connection the handshake runs on
 	// can be kept for LocalAddress. No proxy: zenoh-link-ws does not use
 	// one either. The TCP connect is bounded by ctx and the upgrade by the
-	// handshake budget, as for tls.
+	// handshake context, as for tls.
 	var tcp net.Conn
 	tr := &http.Transport{
 		DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
@@ -47,7 +47,7 @@ func (wsDialer) Dial(ctx context.Context, loc locator.Locator, cfg LinkConfig) (
 	}
 	// An upgrade that fails can leave its connection idle in the pool.
 	defer tr.CloseIdleConnections()
-	hctx, cancel := handshakeContext(ctx, cfg.HandshakeTimeout)
+	hctx, cancel := cfg.handshakeContext(ctx)
 	defer cancel()
 	conn, _, err := websocket.Dial(hctx, wsURL(loc.Address), &websocket.DialOptions{
 		HTTPClient: &http.Client{

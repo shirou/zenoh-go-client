@@ -330,11 +330,10 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	//   4. close rt.done
 	//
 	// outQ is intentionally never closed. The writer exits on rt.stop, and
-	// external senders (Put / BroadcastFarewellClose) bail on LinkClosed in their
-	// own selects. Closing outQ would race against in-flight sends — the Go
+	// external senders (Put / BroadcastFarewellClose) check for a closed link
+	// themselves. Closing outQ would race against in-flight sends: the Go
 	// race detector flags a close concurrent with a chan-send even when the
-	// send arms a LinkClosed branch, so leaving outQ open keeps the contract
-	// race-free without losing any wakeup signal.
+	// send arms a LinkClosed branch.
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {

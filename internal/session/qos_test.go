@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -54,6 +55,68 @@ func TestCongestionDropsDroppableMessages(t *testing.T) {
 			if got := (<-outQ).NetworkMsg.Reliable; got == tc.qos.BestEffort {
 				t.Errorf("Reliable = %v with BestEffort = %v", got, tc.qos.BestEffort)
 			}
+		})
+	}
+}
+
+// closeSignals are the two ways a link shows that nothing sends any more:
+// its reader exited, or its writer did while the reader was still busy.
+var closeSignals = map[string]func(*Runtime, chan struct{}){
+	"reader exited": func(rt *Runtime, c chan struct{}) { rt.LinkClosed = c },
+	"writer exited": func(rt *Runtime, c chan struct{}) { rt.writerDone = c },
+}
+
+// A link that is closed takes nothing, though its queue has room. Each send
+// is repeated because a select that also sees the room picks at random.
+func TestSendOnClosedLinkFails(t *testing.T) {
+	for name, setSignal := range closeSignals {
+		t.Run(name, func(t *testing.T) {
+			const rounds = 32
+			s := New()
+			rt, outQ := addPeer(s, 1, 3*rounds)
+			closed := make(chan struct{})
+			close(closed)
+			setSignal(rt, closed)
+			for range rounds {
+				for _, qos := range []SendQoS{dataQoS(false, false), dataQoS(true, false)} {
+					if err := s.Broadcast(t.Context(), testPush, nil, nil, qos); !errors.Is(err, ErrConnectionLost) {
+						t.Fatalf("Broadcast with DontDrop=%v = %v, want ErrConnectionLost", qos.DontDrop, err)
+					}
+				}
+				if rt.Enqueue(transport.OutboundItem{}) {
+					t.Fatal("Enqueue succeeded")
+				}
+			}
+			if len(outQ) != 0 {
+				t.Errorf("%d messages queued", len(outQ))
+			}
+		})
+	}
+}
+
+// Sends waiting for room in the queue give up when the link closes. If
+// they did not, the reader could wait for its own exit.
+func TestLinkCloseEndsWaitingSends(t *testing.T) {
+	for name, setSignal := range closeSignals {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := New()
+				rt, _ := addPeer(s, 1, 0)
+				closed := make(chan struct{})
+				setSignal(rt, closed)
+				broadcast := make(chan error, 1)
+				enqueue := make(chan bool, 1)
+				go func() { broadcast <- s.Broadcast(t.Context(), testPush, nil, nil, dataQoS(true, false)) }()
+				go func() { enqueue <- rt.Enqueue(transport.OutboundItem{}) }()
+				synctest.Wait() // both wait for room
+				close(closed)
+				if err := <-broadcast; !errors.Is(err, ErrConnectionLost) {
+					t.Errorf("Broadcast = %v, want ErrConnectionLost", err)
+				}
+				if <-enqueue {
+					t.Error("Enqueue succeeded")
+				}
+			})
 		})
 	}
 }

@@ -85,11 +85,14 @@ func (rt *Runtime) Table() *PeerTable { return rt.table }
 // torn-down runtime. Multicast is best-effort by design — the caller
 // has no useful retry, so the policy is "drop and move on."
 func (rt *Runtime) Enqueue(item transport.OutboundItem) bool {
+	// Checked on its own: one select would pick at random between this and
+	// room in the queue, which nothing drains any more.
+	if rt.closed.Load() {
+		return false
+	}
 	select {
 	case rt.outQ <- item:
 		return true
-	case <-rt.linkClosed:
-		return false
 	default:
 		// Sample drop logging at powers of two so a sustained drop
 		// storm doesn't flood the log; ops still gets a heartbeat.

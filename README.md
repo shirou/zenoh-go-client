@@ -175,8 +175,10 @@ Runnable variants live under [`examples/`](examples/):
 - `Join` / `Concat`
 - **Key aliases** — a Publisher or Querier declares its key once, and its
   messages then name it by a short id. A packet capture therefore shows the
-  id, not the key. `Session.Put`, `Session.Get` and everything sent over
-  multicast carry the full key. `Config.DisableKeyAliases` turns aliases off
+  id, not the key. `Session.DeclareKeyExpr` returns a KeyExpr with such an id
+  for `Session.Put`, `Session.Delete` and `Session.Get`, which otherwise carry
+  the full key, as does everything sent over multicast.
+  `Config.DisableKeyAliases` turns aliases off
 
 ### Publish / Subscribe
 
@@ -729,7 +731,6 @@ prometheus.MustRegister(prometheus.NewCounterFunc(
 
 - **Queries over multicast** — Get, replies, and requests for the state of
   other peers are ignored on a multicast group
-- **`Session.DeclareKeyExpr`** — only Publishers and Queriers alias their key
 - **`CancellationToken`** on `Querier.Get` and `Liveliness.Get`
 - **QUIC** and **serial** transports
 - **Public-key authentication** (`transport/auth/pubkey`)

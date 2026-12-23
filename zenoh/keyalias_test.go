@@ -301,3 +301,81 @@ func expectSampleKey(t *testing.T, got <-chan string, want string) {
 		t.Errorf("sample on %q, want %q", k, want)
 	}
 }
+
+// TestDeclareKeyExpr: Put, Delete and Get name a declared key by its id until
+// it is undeclared, and by the full key after that.
+func TestDeclareKeyExpr(t *testing.T) {
+	const key = "demo/alias/declared"
+	router, sess := openMockSession(t)
+	plain := mustKeyExpr(t, key)
+	ke, err := sess.DeclareKeyExpr(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ke.String() != key {
+		t.Errorf("declared key = %q, want %q", ke, key)
+	}
+	id := expectAliasDeclared(t, router, key)
+	aliased := fmt.Sprintf("PUSH %d/1/", id)
+
+	put := func(k KeyExpr, want string) {
+		t.Helper()
+		if err := sess.Put(k, NewZBytesFromString("v"), nil); err != nil {
+			t.Fatal(err)
+		}
+		expectKeyLog(t, router, want)
+	}
+	put(ke, aliased)
+	put(plain, "PUSH 0/0/"+key)
+	if err := sess.Delete(ke, nil); err != nil {
+		t.Fatal(err)
+	}
+	expectKeyLog(t, router, aliased)
+	replies, err := sess.Get(ke, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectKeyLog(t, router, fmt.Sprintf("REQUEST %d/1/", id))
+	router.injectResponseFinal(t, receive(t, router.requests, "REQUEST").requestID)
+	expectRepliesClosed(t, replies)
+
+	// A key made from it is another key.
+	joined, err := ke.Join("more")
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(joined, "PUSH 0/0/"+key+"/more")
+
+	if err := sess.UndeclareKeyExpr(ke); err != nil {
+		t.Fatal(err)
+	}
+	expectKeyLog(t, router, fmt.Sprintf("U_KEYEXPR %d", id))
+	put(ke, "PUSH 0/0/"+key)
+	if err := sess.UndeclareKeyExpr(ke); !errors.Is(err, ErrAlreadyDropped) {
+		t.Errorf("second UndeclareKeyExpr = %v, want ErrAlreadyDropped", err)
+	}
+	if err := sess.UndeclareKeyExpr(plain); err == nil {
+		t.Error("UndeclareKeyExpr accepted a key that was never declared")
+	}
+}
+
+// TestDeclaredKeyExprInOtherSession: the id means nothing to another session,
+// which sends the full key.
+func TestDeclaredKeyExprInOtherSession(t *testing.T) {
+	_, declarer := openMockSession(t)
+	ke, err := declarer.DeclareKeyExpr(mustKeyExpr(t, "demo/alias/foreign"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, other := openMockSession(t)
+	if a, _ := other.useDeclaredAlias(ke); a != nil {
+		t.Error("another session took the alias")
+	}
+	if err := other.Put(ke, NewZBytesFromString("v"), nil); err != nil {
+		t.Fatal(err)
+	}
+	expectKeyLog(t, router, "PUSH 0/0/demo/alias/foreign")
+	if err := other.UndeclareKeyExpr(ke); err == nil {
+		t.Error("UndeclareKeyExpr accepted a key declared by another session")
+	}
+}

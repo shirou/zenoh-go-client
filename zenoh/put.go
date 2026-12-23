@@ -142,6 +142,11 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	if dest == LocalitySessionLocal {
 		return nil
 	}
+	if alias == nil {
+		var done func()
+		alias, done = s.useDeclaredAlias(keyExpr)
+		defer done()
+	}
 	push := &wire.Push{KeyExpr: s.inner.WireExpr(keyExpr.inner), Body: body, Extensions: exts}
 	if alias == nil {
 		return mapSendErr(s.inner.Broadcast(ctx, push, nil, nil, qos))

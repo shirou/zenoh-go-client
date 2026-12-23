@@ -65,7 +65,9 @@ func (o *Orchestrator) openPeer(ctx context.Context) error {
 		if o.cfg.AnswerScouting {
 			o.startScoutResponder()
 		}
-		o.peerWG.Go(o.runScoutDiscovery)
+		if o.cfg.AutoconnectMask != 0 {
+			o.peerWG.Go(o.runScoutDiscovery)
+		}
 	}
 	return nil
 }

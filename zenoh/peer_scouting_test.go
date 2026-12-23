@@ -1,6 +1,7 @@
 package zenoh
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"testing"
@@ -8,7 +9,9 @@ import (
 
 	"go.uber.org/goleak"
 
+	"github.com/shirou/zenoh-go-client/internal/scout"
 	"github.com/shirou/zenoh-go-client/internal/testutil"
+	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
 // testScouting returns scouting on a group of the test's own, so that nodes
@@ -77,16 +80,17 @@ func TestPeersFindEachOther(t *testing.T) {
 	}
 }
 
-// TestScoutFindsPeer: Scout finds a peer unless it has replies disabled.
+// TestScoutFindsPeer: Scout finds a peer unless it has replies disabled. The
+// two peers here stay apart, as neither connects to what it finds.
 func TestScoutFindsPeer(t *testing.T) {
 	sc := testScouting(t)
 	quiet := sc
 	quiet.DisableReplies = true
 	addr := peerListenAddr(t)
 	peer := mustOpen(t, Config{Mode: ModePeer, ListenEndpoints: []string{"tcp/" + addr}, Scouting: sc,
-		AutoconnectMask: WhatRouter})
-	mustOpen(t, Config{Mode: ModePeer, ListenEndpoints: []string{"tcp/" + peerListenAddr(t)}, Scouting: quiet,
-		AutoconnectMask: WhatRouter})
+		DisableAutoconnect: true})
+	other := mustOpen(t, Config{Mode: ModePeer, ListenEndpoints: []string{"tcp/" + peerListenAddr(t)}, Scouting: quiet,
+		DisableAutoconnect: true})
 
 	ch, err := Scout(Config{Scouting: sc}, NewFifoChannel[Hello](4), &ScoutOptions{TimeoutMs: 1500})
 	if err != nil {
@@ -103,5 +107,48 @@ func TestScoutFindsPeer(t *testing.T) {
 	if !h.ZId().Equal(peer.ZId()) || h.WhatAmI() != WhatAmIPeer ||
 		len(h.Locators()) != 1 || h.Locators()[0] != "tcp/"+addr {
 		t.Errorf("got %v, want %v at tcp/%s", h, peer.ZId(), addr)
+	}
+	if countRuntimes(peer) != 0 || countRuntimes(other) != 0 {
+		t.Error("the peers connected although autoconnect is disabled")
+	}
+}
+
+// TestDisableAutoconnectSendsNoScout: a peer that connects to nothing it could
+// find does not look for it either.
+func TestDisableAutoconnectSendsNoScout(t *testing.T) {
+	sc := testScouting(t)
+	scouted := make(chan struct{}, 1)
+	r, err := scout.NewResponder(scout.ResponderOptions{
+		MulticastAddress: sc.MulticastAddress,
+		ZID:              wire.ZenohID{Bytes: []byte{1}},
+		WhatAmI:          wire.WhatAmIPeer,
+		Locators: func(net.IP) []string {
+			select {
+			case scouted <- struct{}{}:
+			default:
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); r.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	listen := func() []string { return []string{"tcp/" + peerListenAddr(t)} }
+	mustOpen(t, Config{Mode: ModePeer, ListenEndpoints: listen(), Scouting: sc, DisableAutoconnect: true})
+	select {
+	case <-scouted:
+		t.Fatal("got a SCOUT although autoconnect is disabled")
+	case <-time.After(300 * time.Millisecond):
+	}
+	mustOpen(t, Config{Mode: ModePeer, ListenEndpoints: listen(), Scouting: sc})
+	select {
+	case <-scouted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("got no SCOUT from a peer with autoconnect")
 	}
 }

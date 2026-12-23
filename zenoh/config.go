@@ -55,10 +55,14 @@ type Config struct {
 	Scouting ScoutingConfig
 
 	// AutoconnectMask selects the roles of the discovered nodes that a peer
-	// connects to. Zero means WhatDefault (routers and peers); to connect to
-	// none, set Scouting.MulticastMode to MulticastOff, which also keeps
-	// other nodes from finding this one.
+	// connects to. Zero means WhatDefault (routers and peers).
 	AutoconnectMask What
+
+	// DisableAutoconnect keeps a peer from connecting to discovered nodes,
+	// whatever AutoconnectMask is. Others can still find it and connect to
+	// it; see Scouting.DisableReplies. An empty array under the JSON5 key
+	// scouting/multicast/autoconnect sets it.
+	DisableAutoconnect bool
 
 	// TLS configures tls/ endpoints, both dialed and listened on, and
 	// dialed wss/ endpoints.
@@ -575,8 +579,13 @@ var scoutingHandlers = subtree{
 			c.Scouting.MulticastListen = false
 			c.Scouting.DisableReplies = false
 		}),
-		keyAutoconnect: perRole(set(parseAutoconnect, func(c *Config, mask What) { c.AutoconnectMask = mask }),
-			func(c *Config) { c.AutoconnectMask = 0 }),
+		keyAutoconnect: perRole(set(parseAutoconnect, func(c *Config, mask What) {
+			c.AutoconnectMask = mask
+			c.DisableAutoconnect = mask == 0
+		}), func(c *Config) {
+			c.AutoconnectMask = 0
+			c.DisableAutoconnect = false
+		}),
 	},
 }
 

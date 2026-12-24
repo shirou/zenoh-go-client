@@ -42,6 +42,7 @@ func TestParseErrors(t *testing.T) {
 		`[1, 2] extra`,            // trailing non-whitespace content
 		`{,}`,                     // bare comma
 		`{a: 1,, b: 2}`,           // double comma
+		`{a: 1, "\u0061": 2}`,     // duplicate key, spelt differently
 	}
 	for _, src := range bad {
 		t.Run(src, func(t *testing.T) {

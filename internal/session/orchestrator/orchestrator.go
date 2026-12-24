@@ -199,7 +199,8 @@ func (o *Orchestrator) CurrentRuntime() *session.Runtime {
 }
 
 // installRuntime registers rt in the inner Session's runtime registry and
-// updates curRuntime so the hot path picks it up.
+// updates curRuntime so the hot path picks it up. If the session has been
+// closed in the meantime, it shuts rt down as Close does.
 func (o *Orchestrator) installRuntime(rt *session.Runtime) {
 	if rt == nil {
 		return
@@ -207,6 +208,11 @@ func (o *Orchestrator) installRuntime(rt *session.Runtime) {
 	// In this order a connection listener finds rt as the current one.
 	o.curRuntime.Store(rt)
 	o.inner.RegisterRuntime(rt.PeerZIDBytes(), rt)
+	if o.inner.IsClosed() {
+		// Close may have shut the registered runtimes down before this one
+		// was among them, and it waits for all of them.
+		rt.GracefulShutdown(closeDrainTimeout)
+	}
 }
 
 // uninstallRuntime is the inverse of installRuntime; called when a runtime

@@ -107,12 +107,14 @@ func (s *Session) hasQueryable(id uint32) bool {
 	return ok
 }
 
-// UnregisterQueryable removes a queryable from the registry.
+// UnregisterQueryable removes a queryable from the registry and updates the
+// aggregates, like UnregisterSubscriber.
 func (s *Session) UnregisterQueryable(id uint32) {
 	reg := s.qbls
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()
+	s.updateAggregates(wire.IDDeclareQueryable)
 }
 
 // DispatchQuery routes a query to every queryable that may answer it. A

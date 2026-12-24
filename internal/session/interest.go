@@ -10,7 +10,8 @@ import (
 )
 
 // This file answers the INTERESTs of other nodes. Every declaration goes
-// to every peer anyway, so an INTEREST changes nothing about later ones.
+// to every peer anyway, so an INTEREST changes nothing about later ones,
+// except when it asks for an aggregate (see aggregate.go).
 // Only its Current part needs an answer: the matching declarations, marked
 // with the interest's id, and a DeclareFinal. Without the DeclareFinal the
 // other node waits until its timeout.
@@ -87,9 +88,26 @@ func (q *interestQueue) next(err error) func() error {
 // that the link must be closed: without an answer the peer would wait for
 // one as long as the link is up.
 func (s *Session) onInterest(m *wire.Interest, target EntityReplayTarget, aliases *remoteAliases, queue *interestQueue) error {
-	if target == nil || m.Mode&wire.InterestModeCurrent == 0 {
+	if target == nil {
 		return nil
 	}
+	// A repeated interest replaces the earlier one with its id, like a Final.
+	if old := s.takeAggregates(target, m.InterestID); len(old) > 0 {
+		if err := queue.add(func() error {
+			for _, a := range old {
+				if err := s.endAggregate(a); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if m.Mode&wire.InterestModeCurrentFuture == 0 {
+		return nil
+	}
+	var aggregated []*aggregate
 	matches := func(keyexpr.KeyExpr) bool { return true }
 	if m.KeyExpr != nil {
 		matches = func(keyexpr.KeyExpr) bool { return false }
@@ -99,19 +117,20 @@ func (s *Session) onInterest(m *wire.Interest, target EntityReplayTarget, aliase
 		} else if ke, err := keyexpr.New(full); err != nil {
 			s.logger.Warn("dispatch INTEREST: unsupported key", "key", full, "err", err)
 		} else {
+			if aggregated, err = s.newAggregates(m, ke, target); err != nil {
+				return err
+			}
 			matches = func(local keyexpr.KeyExpr) bool {
-				if s.namespace != "" {
-					var err error
-					if local, err = keyexpr.New(s.networkKey(local.String())); err != nil {
-						return false
-					}
-				}
-				return ke.Intersects(local)
+				local, ok := s.networkKeyExpr(local)
+				return ok && ke.Intersects(local)
 			}
 		}
 	}
+	if m.Mode&wire.InterestModeCurrent == 0 {
+		return nil
+	}
 	return queue.add(func() error {
-		err := s.answerInterest(m, target, matches)
+		err := s.answerInterest(m, target, aggregated, matches)
 		if err != nil {
 			s.logger.Debug("answering an INTEREST failed", "err", err)
 		}
@@ -122,17 +141,23 @@ func (s *Session) onInterest(m *wire.Interest, target EntityReplayTarget, aliase
 	})
 }
 
-func (s *Session) answerInterest(m *wire.Interest, target EntityReplayTarget, matches func(keyexpr.KeyExpr) bool) error {
+func (s *Session) answerInterest(m *wire.Interest, target EntityReplayTarget, aggregated []*aggregate, matches func(keyexpr.KeyExpr) bool) error {
+	for _, a := range aggregated {
+		if err := s.answerAggregate(m, a); err != nil {
+			return err
+		}
+	}
 	future := m.Mode&wire.InterestModeFuture != 0
 	var answers []localDeclaration
-	if m.Filter.Subscribers {
+	single := len(aggregated) == 0
+	if m.Filter.Subscribers && single {
 		s.forEachSubscriber(func(id uint32, ke keyexpr.KeyExpr) {
 			if matches(ke) {
 				answers = append(answers, s.subscriberDeclaration(id, ke))
 			}
 		})
 	}
-	if m.Filter.Queryables {
+	if m.Filter.Queryables && single {
 		s.forEachQueryable(func(id uint32, ke keyexpr.KeyExpr, complete bool) {
 			if matches(ke) {
 				answers = append(answers, s.queryableDeclaration(id, ke, complete))

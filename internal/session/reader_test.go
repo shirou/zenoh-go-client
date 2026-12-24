@@ -1,12 +1,15 @@
 package session
 
 import (
+	"errors"
+	"io"
 	"log/slog"
 	"slices"
 	"sync/atomic"
 	"testing"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -91,4 +94,46 @@ func recordRequestIDs() (ReaderConfig, *[]uint32) {
 			return nil
 		},
 	}, got
+}
+
+// batchLink delivers one batch and then EOF.
+type batchLink struct {
+	link.Link
+	batch []byte
+	reads int
+}
+
+func (l *batchLink) ReadBatch(buf []byte) (int, error) {
+	l.reads++
+	if l.reads > 1 {
+		return 0, io.EOF
+	}
+	return copy(buf, l.batch), nil
+}
+
+// A datagram link survives a malformed batch, but not a peer that exceeds a
+// limit.
+func TestReaderEndsDatagramLinkOverLimit(t *testing.T) {
+	w := codec.NewWriter(16)
+	if err := (&wire.Frame{Reliable: true, SeqNum: 1}).EncodeTo(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&wire.ResponseFinal{RequestID: 1}).EncodeTo(w); err != nil {
+		t.Fatal(err)
+	}
+	for err, reads := range map[error]int{
+		errors.New("malformed"): 2,
+		errTooManyInterests:     1,
+		errTooManyAggregates:    1,
+	} {
+		cfg, _ := recordRequestIDs()
+		l := &batchLink{batch: w.Bytes()}
+		cfg.Link = l
+		cfg.Order = transport.NewLaneOrder(1, 1<<28-1)
+		cfg.Dispatch = func(codec.Header, *codec.Reader) error { return err }
+		readerLoop(cfg, nil)
+		if l.reads != reads {
+			t.Errorf("%v: %d reads, want %d", err, l.reads, reads)
+		}
+	}
 }

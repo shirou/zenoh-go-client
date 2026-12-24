@@ -53,6 +53,7 @@ type Session struct {
 	inboundTokens  *inboundTokens
 	tokens         *tokens
 	matching       *matchingRegistry
+	aggregates     *aggregates
 
 	// The Gets that still wait for replies.
 	gets           *gets
@@ -118,6 +119,7 @@ func New(opts ...Option) *Session {
 		inboundTokens: &inboundTokens{byKey: map[inboundTokenKey]*inboundToken{}},
 		tokens:        &tokens{byID: map[uint32]localToken{}},
 		matching:      &matchingRegistry{byID: map[uint32]*matchingEntry{}},
+		aggregates:    &aggregates{byLink: map[EntityReplayTarget]map[uint32][]*aggregate{}},
 
 		gets:           newGets(),
 		livelinessGets: newGets(),
@@ -191,6 +193,7 @@ func (s *Session) UnregisterRuntime(peerZID []byte, rt *Runtime) {
 		rt = cur
 	}
 	s.responderGone(rt)
+	s.forgetAggregates(rt)
 }
 
 // forgetPeerIfGone treats everything the node declared as undeclared, if no

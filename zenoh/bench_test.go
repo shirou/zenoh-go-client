@@ -71,7 +71,7 @@ func sessionPut(s *Session, ke KeyExpr, payload ZBytes) func() error {
 }
 
 func BenchmarkThroughputSessionPut(b *testing.B) {
-	for _, size := range []int{8, 1024, 32 << 10, 1 << 20} {
+	for _, size := range []int{8, 64, 256, 1024, 32 << 10, 1 << 20} {
 		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) { benchThroughput(b, size, sessionPut) })
 	}
 }
@@ -85,7 +85,7 @@ func BenchmarkThroughputPublisher(b *testing.B) {
 		b.Cleanup(pub.Drop)
 		return func() error { return pub.Put(payload, nil) }
 	}
-	for _, size := range []int{8, 1024} {
+	for _, size := range []int{8, 64, 256, 1024} {
 		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) { benchThroughput(b, size, put) })
 	}
 }

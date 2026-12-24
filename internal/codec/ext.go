@@ -175,7 +175,12 @@ func (r *Reader) DecodeExtension() (Extension, error) {
 // pre-size to 2 to avoid the first one or two regrow-and-copy cycles on the
 // per-packet hot path.
 func (r *Reader) DecodeExtensions() ([]Extension, error) {
-	exts := make([]Extension, 0, 2)
+	return r.AppendExtensions(make([]Extension, 0, 2))
+}
+
+// AppendExtensions is DecodeExtensions that appends to exts, for callers
+// that reuse a slice.
+func (r *Reader) AppendExtensions(exts []Extension) ([]Extension, error) {
 	for {
 		ext, err := r.DecodeExtension()
 		if err != nil {

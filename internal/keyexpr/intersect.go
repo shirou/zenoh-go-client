@@ -33,13 +33,29 @@ func literalsDiffer(a, b string) bool {
 		}
 		i++
 	}
-	// The chunks that contain position i start alike.
-	aRest, _ := splitChunk(a[i:])
-	bRest, _ := splitChunk(b[i:])
-	if strings.IndexByte(aRest, '*') >= 0 || strings.IndexByte(bRest, '*') >= 0 {
+	// The chunks that contain position i start alike. If both end there, a
+	// whole key is the start of the other, which can go on with `**`.
+	if chunkEndsAt(a, i) && chunkEndsAt(b, i) {
 		return false
 	}
-	return aRest != bRest
+	return !wildInChunk(a[i:]) && !wildInChunk(b[i:])
+}
+
+// chunkEndsAt reports whether a chunk of s ends before position i.
+func chunkEndsAt(s string, i int) bool { return i == len(s) || s[i] == '/' }
+
+// wildInChunk reports whether the first chunk of s has a wildcard. Chunks
+// are short, so a loop is faster than two calls of strings.IndexByte.
+func wildInChunk(s string) bool {
+	for i := range len(s) {
+		switch s[i] {
+		case '*':
+			return true
+		case '/':
+			return false
+		}
+	}
+	return false
 }
 
 // intersectChunks reports whether a and b, which can both contain `**`,

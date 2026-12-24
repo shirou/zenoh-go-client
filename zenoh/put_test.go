@@ -2,6 +2,7 @@ package zenoh
 
 import (
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,5 +51,48 @@ func TestPutRejectsInvalidPriority(t *testing.T) {
 	// they been queued too, the batcher would have dropped them by now.
 	if got := s.Stats().TxDropped; got != dropped {
 		t.Errorf("TxDropped went from %d to %d; rejected messages must not be queued", dropped, got)
+	}
+}
+
+// Put reuses memory between calls. A subscriber that publishes from its
+// callback runs one Put inside another, before the outer one is encoded for
+// the network, so another node must still get both as they were sent.
+func TestPutInsideLocalDelivery(t *testing.T) {
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
+	outer, inner := mustKeyExpr(t, "nested/outer"), mustKeyExpr(t, "nested/inner")
+	put := func(ke KeyExpr, text string, express bool) {
+		if err := client.Put(ke, NewZBytesFromString(text), &PutOptions{
+			Attachment: NewZBytesFromString("with " + text), HasAttachment: true,
+			CongestionControl: CongestionControlBlock, HasCongestion: true, IsExpress: express,
+		}); err != nil {
+			t.Error(err)
+		}
+	}
+	remote, err := peer.DeclareSubscriber(mustKeyExpr(t, "nested/*"), NewFifoChannel[Sample](2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Drop()
+	local, err := client.DeclareSubscriber(outer, syncHandler[Sample](func(Sample) { put(inner, "inner", true) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Drop()
+
+	put(outer, "outer", false)
+	for _, want := range []string{"inner", "outer"} {
+		select {
+		case s := <-remote.Handler().(<-chan Sample):
+			att, _ := s.Attachment()
+			got := []string{s.KeyExpr().String(), s.Payload().String(), att.String()}
+			if !slices.Equal(got, []string{"nested/" + want, want, "with " + want}) {
+				t.Errorf("got %q, want the sample %q", got, want)
+			}
+			if s.IsExpress() != (want == "inner") {
+				t.Errorf("sample %q has express=%v", want, s.IsExpress())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no sample %q", want)
+		}
 	}
 }

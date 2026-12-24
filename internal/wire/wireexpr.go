@@ -9,7 +9,7 @@ import "github.com/shirou/zenoh-go-client/internal/codec"
 //
 // The presence/absence of the suffix and the mapping-space flag are
 // conveyed by the enclosing message header's N and M flags, not in the
-// WireExpr itself. EncodeScope/DecodeScope write just the scope+suffix
+// WireExpr itself. EncodeScope/DecodeWireExpr handle just the scope+suffix
 // bytes; callers set the outer N (Named) and M (Mapping) flags on the
 // parent message header.
 type WireExpr struct {
@@ -35,20 +35,30 @@ func (k WireExpr) EncodeScope(w *codec.Writer) error {
 	return nil
 }
 
-// DecodeScope reads the scope and, when named, the suffix.
+// DecodeWireExpr reads the scope and, when named, the suffix.
 // `named` reflects the outer N flag from the enclosing message header.
 func DecodeWireExpr(r *codec.Reader, named, mapping bool) (WireExpr, error) {
+	return decodeWireExpr(r, named, mapping, "")
+}
+
+// decodeWireExpr is DecodeWireExpr that returns the string known instead of
+// a new one if the suffix equals it.
+func decodeWireExpr(r *codec.Reader, named, mapping bool, known string) (WireExpr, error) {
 	scope, err := r.DecodeZ16()
 	if err != nil {
 		return WireExpr{}, err
 	}
 	k := WireExpr{Scope: scope, Mapping: mapping}
 	if named {
-		s, err := r.DecodeStringZ16()
+		b, err := r.DecodeBytesZ16()
 		if err != nil {
 			return WireExpr{}, err
 		}
-		k.Suffix = s
+		if string(b) == known {
+			k.Suffix = known
+		} else {
+			k.Suffix = string(b)
+		}
 	}
 	return k, nil
 }

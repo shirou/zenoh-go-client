@@ -220,7 +220,7 @@ func (s *Session) SendRequest(ctx context.Context, req, aliased *wire.Request, a
 			aliasedMsg = aliased
 		}
 		var err error
-		if responders, err = s.broadcast(ctx, req, aliasedMsg, alias, qos); err != nil {
+		if responders, err = s.broadcast(ctx, s.SnapshotRuntimes(), req, aliasedMsg, alias, qos); err != nil {
 			return err
 		}
 	}

@@ -219,7 +219,7 @@ func (s *Session) SendQuerierInterest(id uint32, ke keyexpr.KeyExpr) error {
 }
 
 func (s *Session) sendMatchingInterest(id uint32, msg *wire.Interest) error {
-	reached, err := s.broadcast(context.Background(), msg, nil, nil, controlQoS)
+	reached, err := s.broadcast(context.Background(), s.SnapshotRuntimes(), msg, nil, nil, controlQoS)
 	if err != nil {
 		return err
 	}
@@ -232,7 +232,7 @@ func (s *Session) sendMatchingInterest(id uint32, msg *wire.Interest) error {
 // nothing was reached and the caller must cancel the Get.
 func (s *Session) SendLivelinessQuery(id uint32, ke keyexpr.KeyExpr) error {
 	w := s.WireExpr(ke)
-	reached, err := s.broadcast(context.Background(), &wire.Interest{
+	reached, err := s.broadcast(context.Background(), s.SnapshotRuntimes(), &wire.Interest{
 		InterestID: id,
 		Mode:       wire.InterestModeCurrent,
 		Filter:     wire.InterestFilter{KeyExprs: true, Tokens: true},

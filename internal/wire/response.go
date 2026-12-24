@@ -138,7 +138,7 @@ func decodeReplyBody(r *codec.Reader, h codec.Header) (*ReplyBody, error) {
 			return nil, fmt.Errorf("REPLY extensions: %w", err)
 		}
 	}
-	inner, err := decodePushBody(r)
+	inner, err := decodePushBody(r, &PutBody{})
 	if err != nil {
 		return nil, fmt.Errorf("REPLY inner: %w", err)
 	}

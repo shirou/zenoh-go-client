@@ -23,6 +23,34 @@ func (s *Session) NetworkDispatcherForPeer(rt *Runtime) transport.InboundDispatc
 	return s.networkDispatcher(rt.Result.PeerZID, rt)
 }
 
+// DataDispatcherForPeer is NetworkDispatcherForPeer for a link that is retired
+// from the start, because there is a better one to the same peer. The peer may
+// have put data on it already. Everything else the peer repeats on the other
+// link, where it can also take it back, so here it is ignored.
+func (s *Session) DataDispatcherForPeer(rt *Runtime) transport.InboundDispatch {
+	dispatch := s.NetworkDispatcherForPeer(rt)
+	return func(h codec.Header, r *codec.Reader) error {
+		switch h.ID {
+		case wire.IDNetworkPush:
+			return dispatch(h, r)
+		case wire.IDNetworkDeclare:
+			ahead := *r
+			d, err := wire.DecodeDeclare(&ahead, h)
+			if err != nil {
+				return fmt.Errorf("dispatch DECLARE: %w", err)
+			}
+			switch d.Body.(type) {
+			case *wire.DeclareKeyExpr, *wire.UndeclareKeyExpr:
+				return dispatch(h, r) // PUSHes refer to these
+			}
+			*r = ahead
+			return nil
+		default:
+			return skipNetworkMessage(r, h)
+		}
+	}
+}
+
 // networkDispatcher is NetworkDispatcherForPeer with the target of the
 // answers to INTERESTs, which are ignored when it is nil.
 func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayTarget) transport.InboundDispatch {

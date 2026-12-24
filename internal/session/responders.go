@@ -44,11 +44,4 @@ func (r *responderSet) finish(rt *Runtime) (done bool) {
 	return len(r.pending) == 0
 }
 
-func (rt *Runtime) linkIsClosed() bool {
-	select {
-	case <-rt.LinkClosed:
-		return true
-	default:
-		return false
-	}
-}
+func (rt *Runtime) linkIsClosed() bool { return hasFired(rt.LinkClosed) }

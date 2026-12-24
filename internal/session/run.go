@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"log/slog"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -25,6 +26,8 @@ type RunConfig struct {
 	// Dispatch returns where the link's incoming network messages go; nil
 	// drops them.
 	Dispatch func(*Runtime) transport.InboundDispatch
+	// ReadAfter, if set, holds the reader back until it is closed.
+	ReadAfter <-chan struct{}
 }
 
 // Runtime is a per-link bundle: reader, writer, keepalive, watchdog, and
@@ -46,15 +49,25 @@ type Runtime struct {
 	// orchestrator; link is held so Shutdown can poke the reader into exit
 	// via link.Close().
 	stop chan struct{}
-	// drain, when closed by GracefulShutdown, signals the writer to flush
-	// remaining outQ items and then exit. writerDone is closed by the
-	// writer on exit so GracefulShutdown can wait for the flush before
-	// tearing the link down.
+	// drain, when closed by GracefulShutdown or Retire, signals the writer
+	// to flush remaining outQ items and then exit. writerDone is closed by
+	// the writer on exit so that they can wait for the flush before tearing
+	// the link down.
 	drain      chan struct{}
 	writerDone chan struct{}
+	drainOnce  sync.Once
 	stopOnce   sync.Once
-	done       chan struct{}
-	link       link.Link
+	// retired is closed when Retire begins; nothing is queued after that.
+	// Senders hold sendMu for reading, so that Retire can wait for them.
+	retired    chan struct{}
+	retireOnce sync.Once
+	sendMu     sync.RWMutex
+	// peerDone is closed once the peer has sent its last message here.
+	peerDone     chan struct{}
+	peerDoneOnce sync.Once
+	done         chan struct{}
+	link         link.Link
+	logger       *slog.Logger
 	// sayGoodbye tells the peer that the link closes, once everything else
 	// has been sent; nil if the link does that by itself.
 	sayGoodbye func()
@@ -152,7 +165,7 @@ func (rt *Runtime) shutdown(tellPeer bool) {
 // fast-stop path (close link → writer unblocks with net.ErrClosed → exit).
 func (rt *Runtime) GracefulShutdown(timeout time.Duration) {
 	rt.stopOnce.Do(func() {
-		close(rt.drain)
+		rt.startDrain()
 		select {
 		case <-rt.writerDone:
 		case <-time.After(timeout):
@@ -162,6 +175,73 @@ func (rt *Runtime) GracefulShutdown(timeout time.Duration) {
 		}
 		_ = rt.link.Close()
 		close(rt.stop)
+	})
+}
+
+func (rt *Runtime) startDrain() { rt.drainOnce.Do(func() { close(rt.drain) }) }
+
+const (
+	// retireTimeout bounds how long a link that is being retired stays open
+	// for the messages under way on it. A peer that is alive needs one round
+	// trip.
+	retireTimeout = 2 * time.Second
+	// successorTimeout bounds how long a link that the peer has retired stays
+	// in use while the one that replaces it does not show up here. It has to
+	// be shorter than retireTimeout, or the peer stops reading first.
+	successorTimeout = time.Second
+)
+
+// Retire closes a link that another one to the same peer makes redundant,
+// without losing messages. It sends what is queued and then a CLOSE, and goes
+// on reading until the peer has done the same. It returns when the link is
+// closed, after retireTimeout at the latest.
+//
+// The reason in the CLOSE, "max links", tells the peer to expect this. One that
+// does not know the procedure closes the link at once.
+func (rt *Runtime) Retire() {
+	timer := time.AfterFunc(retireTimeout, func() {
+		rt.logger.Warn("closing a redundant link that the peer still uses; messages may be lost",
+			"peer", rt.Result.PeerZID)
+		rt.Shutdown()
+	})
+	defer timer.Stop()
+	rt.retireOnce.Do(func() { close(rt.retired) })
+	// Senders that were ahead of that are done once the lock is free.
+	rt.sendMu.Lock()
+	rt.sendMu.Unlock() //nolint:staticcheck // see above
+	rt.startDrain()
+	<-rt.writerDone
+	if msg, err := codec.EncodeToBytes(&wire.Close{Reason: wire.CloseReasonMaxLinks}); err == nil {
+		if err := rt.link.WriteBatch(msg); err != nil {
+			rt.logger.Debug("cannot tell the peer that a link is redundant", "peer", rt.Result.PeerZID, "err", err)
+		}
+	}
+	<-rt.peerDone
+	rt.shutdown(false)
+}
+
+// PeerDone returns a channel that is closed once nothing more will arrive on
+// this link: the peer has retired it, or it is down.
+func (rt *Runtime) PeerDone() <-chan struct{} { return rt.peerDone }
+
+func (rt *Runtime) markPeerDone() { rt.peerDoneOnce.Do(func() { close(rt.peerDone) }) }
+
+// isRetired reports whether messages have to take the link that replaced this
+// one.
+func (rt *Runtime) isRetired() bool { return hasFired(rt.retired) }
+
+// retiredByPeer handles the peer's side of Retire. The peer has another link
+// and still reads this one, which stays in use until that other one is
+// installed here too.
+func (rt *Runtime) retiredByPeer() {
+	if hasFired(rt.peerDone) {
+		return // it said so before
+	}
+	rt.markPeerDone()
+	time.AfterFunc(successorTimeout, func() {
+		if !rt.isRetired() {
+			rt.shutdown(false)
+		}
 	})
 }
 
@@ -332,8 +412,11 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		stop:       make(chan struct{}),
 		drain:      make(chan struct{}),
 		writerDone: make(chan struct{}),
+		retired:    make(chan struct{}),
+		peerDone:   make(chan struct{}),
 		done:       make(chan struct{}),
 		link:       cfg.Link,
+		logger:     s.logger,
 	}
 	if datagram {
 		rt.sayGoodbye = func() { sendLinkClose(rawLink, cfg.Result) }
@@ -344,12 +427,23 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 		dispatch = cfg.Dispatch(rt)
 	}
 
+	waitToRead := func() {
+		if cfg.ReadAfter != nil {
+			select {
+			case <-cfg.ReadAfter:
+			case <-rt.stop:
+			}
+		}
+	}
+
 	// wg tracks runtime-scoped goroutines (reader, writer, keepalive,
 	// watchdog). The orchestrator joins them all before closing rt.done.
 	var wg sync.WaitGroup
 
 	wg.Go(func() {
 		defer close(linkClosed)
+		defer rt.markPeerDone()
+		waitToRead()
 		readerLoop(ReaderConfig{
 			Link:           cfg.Link,
 			Reassembler:    reasm,
@@ -360,6 +454,10 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 			LastRecvUnixMs: lastRecv,
 			OnClose: func(reason uint8) {
 				s.logger.Debug("peer closed the link", "reason", reason)
+				if s.multiRuntime && reason == wire.CloseReasonMaxLinks {
+					rt.retiredByPeer()
+					return
+				}
 				rt.shutdown(false)
 			},
 		}, rt.stop)
@@ -381,7 +479,10 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 
 	if cfg.Result.PeerLeaseMillis > 0 {
 		wg.Go(func() {
-			leaseWatchdog(lastRecv, cfg.Result.PeerLeaseMillis, rt.stop, rt.Shutdown, s.logger)
+			waitToRead() // until then the peer only seems silent
+			// It ends with peerDone, as a peer that has retired the link
+			// sends no KEEPALIVE either.
+			leaseWatchdog(lastRecv, cfg.Result.PeerLeaseMillis, rt.peerDone, rt.Shutdown, s.logger)
 		})
 	}
 

@@ -28,6 +28,8 @@ type EntityReplayTarget interface {
 // The hot Put / Get paths still use deliverEncoded directly because
 // they need caller-context cancellation as well.
 func (rt *Runtime) Enqueue(item transport.OutboundItem) bool {
+	rt.sendMu.RLock()
+	defer rt.sendMu.RUnlock()
 	if rt.sendsAreOver() {
 		return false // the select may prefer room in the queue
 	}
@@ -38,17 +40,24 @@ func (rt *Runtime) Enqueue(item transport.OutboundItem) bool {
 		return false
 	case <-rt.writerDone:
 		return false
+	case <-rt.retired:
+		return false
 	}
 }
 
 // sendsAreOver reports whether nothing queued from now on will be sent:
-// the reader exited, or the writer did. On a shutdown the writer goes
-// first, and the reader finishes the message it is dispatching.
+// the reader exited, or the writer did, or the link is being retired. On a
+// shutdown the writer goes first, and the reader finishes the message it is
+// dispatching.
 func (rt *Runtime) sendsAreOver() bool {
+	// This runs on every send. A single select over the three channels would
+	// lock each of them.
+	return hasFired(rt.LinkClosed) || hasFired(rt.writerDone) || hasFired(rt.retired)
+}
+
+func hasFired(ch <-chan struct{}) bool {
 	select {
-	case <-rt.LinkClosed:
-		return true
-	case <-rt.writerDone:
+	case <-ch:
 		return true
 	default:
 		return false

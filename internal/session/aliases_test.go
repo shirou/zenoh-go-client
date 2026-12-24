@@ -1,10 +1,13 @@
 package session
 
 import (
+	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/session/handshake"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -155,4 +158,40 @@ func TestReceiverMappingUsesOwnAliases(t *testing.T) {
 	}
 	feed(t, d, putTo(wire.WireExpr{Scope: own.ID}))
 	expectKeys(t, got, "ours/key", "next/key")
+}
+
+// TestDataDispatcher: on a link that is given up at once, data arrives, also
+// under a key that was declared there, and nothing else has any effect.
+func TestDataDispatcher(t *testing.T) {
+	s := New(WithMultiRuntime())
+	got := subscribeAll(t, s)
+	s.RegisterQueryable(2, mustKE(t, "**"), func(QueryReceived) { t.Error("a query was taken") }, false, LocalityAny)
+	s.RegisterLivelinessSubscriber(3, mustKE(t, "**"), false, func(LivelinessEvent) { t.Error("a token was taken") })
+	d := s.DataDispatcherForPeer(&Runtime{Result: &handshake.Result{PeerZID: wire.ZenohID{Bytes: []byte{1}}}})
+
+	w := codec.NewWriter(256)
+	if err := (&wire.Frame{Reliable: true, SeqNum: 1}).EncodeTo(w); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []codec.Encoder{
+		&wire.Declare{Body: &wire.DeclareKeyExpr{ExprID: 1, Suffix: "a"}},
+		&wire.Declare{Body: wire.NewDeclareToken(1, wire.WireExpr{Suffix: "token"})},
+		&wire.Interest{InterestID: 1, Mode: wire.InterestModeCurrent},
+		&wire.Request{RequestID: 1, KeyExpr: wire.WireExpr{Suffix: "b"}, Body: &wire.QueryBody{}},
+		putTo(wire.WireExpr{Scope: 1, Mapping: true}),
+	} {
+		if err := msg.EncodeTo(w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := ReaderConfig{
+		Reassembler:    transport.NewReassembler(1<<20, 0),
+		Logger:         slog.Default(),
+		LastRecvUnixMs: &atomic.Int64{},
+		Dispatch:       d,
+	}
+	if err := processBatch(cfg, w.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	expectKeys(t, got, "a")
 }

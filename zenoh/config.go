@@ -67,10 +67,10 @@ type Config struct {
 
 	// Protocols lists the protocols the session may use for its links, as
 	// they are written at the start of a locator: "tcp", "tls", "udp", "ws",
-	// "wss" or "unixsock-stream" (transport/link/protocols). nil allows all;
-	// an empty list is an error. Open fails if one of the session's endpoints
-	// uses another protocol, a udp/ multicast group included, and a peer dials
-	// the nodes it finds only with those listed.
+	// "wss", "unixsock-stream" or "serial" (transport/link/protocols). nil
+	// allows all; an empty list is an error. Open fails if one of the
+	// session's endpoints uses another protocol, a udp/ multicast group
+	// included, and a peer dials the nodes it finds only with those listed.
 	//
 	// The other protocols of zenoh-rust are accepted too, so that a zenohd
 	// config loads, but this client has no links for them.

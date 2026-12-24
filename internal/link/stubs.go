@@ -10,21 +10,11 @@ import (
 func init() {
 	for _, s := range stubSchemes {
 		RegisterDialer(stubDialer(s))
-	}
-	for _, s := range stubListenSchemes {
 		RegisterListenerFactory(stubListenerFactory(s))
 	}
 }
 
 var stubSchemes = []locator.Scheme{
-	locator.SchemeQUIC,
-	locator.SchemeSerial,
-}
-
-// stubListenSchemes is the set of schemes for which a listener factory is
-// stubbed. Serial is intentionally omitted: it has no concept of accepting
-// inbound connections.
-var stubListenSchemes = []locator.Scheme{
 	locator.SchemeQUIC,
 }
 

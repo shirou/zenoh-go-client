@@ -145,6 +145,11 @@ Runnable variants live under [`examples/`](examples/):
 `z_get_liveliness`, `z_sub_liveliness`, `z_ping`, `z_pong`, `z_pub_thr`,
 `z_sub_thr`, `z_pub_matching`.
 
+Shorter examples, one per feature, are in the package documentation of
+[zenoh](https://pkg.go.dev/github.com/shirou/zenoh-go-client/zenoh#pkg-examples) and
+[zenohext](https://pkg.go.dev/github.com/shirou/zenoh-go-client/zenoh/zenohext#pkg-examples).
+Most of them run as tests, without a router.
+
 ## Implemented features
 
 ### Transport

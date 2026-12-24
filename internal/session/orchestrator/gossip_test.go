@@ -89,6 +89,9 @@ func TestGossipNews(t *testing.T) {
 	check("peer, after its neighbour told its locators", peer,
 		state(2, 7, 3, wire.WhatAmIPeer, []string{"tcp/other:1"}))
 
+	receive(t, g, other, state(0, 8, 3, wire.WhatAmIPeer, []string{"tcp/other:1"}))
+	check("peer, after its neighbour told the same again", peer)
+
 	g.linkDown(other.rt)
 	check("router, after a link was lost", router, state(0, 4, 1, wire.WhatAmIPeer, own, 1, 3))
 }

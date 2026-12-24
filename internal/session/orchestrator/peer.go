@@ -426,11 +426,6 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 	if replaced != nil {
 		replaced.Successor = rt
 	}
-	if o.inner.IsClosed() {
-		// Close may have shut the registered runtimes down before this one
-		// was among them, and it waits for all of them.
-		rt.Shutdown()
-	}
 	if err := o.inner.ReplayTo(rt); err != nil {
 		o.inner.Logger().Warn("peer-mode replay failed", "err", err)
 	}

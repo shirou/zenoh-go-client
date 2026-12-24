@@ -15,7 +15,7 @@ func TestDispatchQuerySharedCompletion(t *testing.T) {
 	s.RegisterQueryable(2, mustKE(t, "a/b/*"), deliver, false, LocalityAny)
 	s.RegisterQueryable(3, mustKE(t, "unrelated/**"), deliver, false, LocalityAny)
 
-	n := s.dispatchQuery(QueryReceived{RequestID: 7, ParsedKeyExpr: mustKE(t, "a/b/c"), Requester: "peer"})
+	n := s.dispatchQuery(QueryReceived{RequestID: 7, ParsedKeyExpr: mustKE(t, "a/b/c"), Requester: &Runtime{}})
 	if n != 2 || len(deliveries) != 2 {
 		t.Fatalf("dispatched to %d queryables (%d deliveries), want 2", n, len(deliveries))
 	}

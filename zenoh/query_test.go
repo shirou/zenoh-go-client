@@ -3,6 +3,7 @@ package zenoh
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -193,9 +194,17 @@ func TestQueryHandlerPanicIsAnErrorReply(t *testing.T) {
 	}
 }
 
-// A query that finds the queue full ends at once, without a reply, instead of
+func expectRejected(t *testing.T, replies <-chan Reply) {
+	t.Helper()
+	if msg, _, ok := receive(t, replies, "reply").Err(); !ok || msg.String() != "queryable is overloaded" {
+		t.Errorf("error reply = %q, %v", msg, ok)
+	}
+	expectRepliesClosed(t, replies)
+}
+
+// A query that finds the queue full ends at once, with an error, instead of
 // leaving the querier to its timeout.
-func TestQueryableDropsQueriesWhenFull(t *testing.T) {
+func TestQueryableRejectsQueriesWhenFull(t *testing.T) {
 	s := openLonePeer(t)
 	started, release := make(chan struct{}, 1), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
@@ -229,13 +238,160 @@ func TestQueryableDropsQueriesWhenFull(t *testing.T) {
 		}
 		overflow <- replies
 	}()
-	expectRepliesClosed(t, receive(t, overflow, "Get beyond the queue"))
+	expectRejected(t, receive(t, overflow, "Get beyond the queue"))
 	unblock()
 	for i, replies := range accepted {
 		if got := collect(t, replies); !slices.Equal(got, []string{"answer"}) {
 			t.Errorf("query %d got %q", i, got)
 		}
 	}
+}
+
+func declareQueryableWithHandler(t *testing.T, s *Session, key string, h Handler[*Query]) *Queryable {
+	t.Helper()
+	q, err := s.DeclareQueryableWithHandler(mustKeyExpr(t, key), h, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(q.Drop)
+	return q
+}
+
+func mustGet(t *testing.T, s *Session, key string) <-chan Reply {
+	t.Helper()
+	replies, err := s.Get(mustKeyExpr(t, key), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return replies
+}
+
+// Queries can be answered in any order, and after the queryable is gone, even
+// when they were still in the channel then. Each one lasts until its own Drop.
+func TestQueriesAnsweredLater(t *testing.T) {
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
+	qbl := declareQueryableWithHandler(t, peer, "demo/later/*", NewFifoChannel[*Query](4))
+	first := mustGet(t, client, "demo/later/1")
+	q1 := receive(t, qbl.Handler(), "first query")
+	second := mustGet(t, client, "demo/later/2")
+	if err := waitForCondition(2*time.Second, func() bool { return len(qbl.Handler()) == 1 }); err != nil {
+		t.Fatal("the second query did not arrive")
+	}
+	qbl.Drop()
+	q2 := receive(t, qbl.Handler(), "second query")
+	if _, ok := <-qbl.Handler(); ok {
+		t.Error("the channel is open after Queryable.Drop")
+	}
+
+	answer := func(q *Query, replies <-chan Reply, want string) {
+		t.Helper()
+		if err := q.Reply(q.KeyExpr(), NewZBytesFromString(want), nil); err != nil {
+			t.Fatal(err)
+		}
+		q.Drop()
+		q.Drop()
+		if got := collect(t, replies); !slices.Equal(got, []string{want}) {
+			t.Errorf("replies = %q, want %q", got, want)
+		}
+		if err := q.Reply(q.KeyExpr(), NewZBytesFromString("late"), nil); !errors.Is(err, ErrAlreadyDropped) {
+			t.Errorf("Reply after Drop = %v, want ErrAlreadyDropped", err)
+		}
+	}
+	answer(q2, second, "two")
+	answer(q1, first, "one")
+}
+
+// A callback hands its queries to goroutines, which answer them all at the
+// same time; one query is also answered from several of them.
+func TestQueriesAnsweredInParallel(t *testing.T) {
+	const queries, repliesPerQuery = 8, 4
+	client, peer := openClientPeer(t, "tcp/"+peerListenAddr(t), Config{}, Config{})
+	var arrived sync.WaitGroup
+	arrived.Add(queries)
+	declareQueryableWithHandler(t, peer, "demo/parallel/*", Closure[*Query]{Call: func(q *Query) {
+		arrived.Done()
+		go func() {
+			defer q.Drop()
+			arrived.Wait()
+			var replies sync.WaitGroup
+			for range repliesPerQuery {
+				replies.Go(func() {
+					if err := q.Reply(q.KeyExpr(), NewZBytesFromString(q.KeyExpr().String()), nil); err != nil {
+						t.Error(err)
+					}
+				})
+			}
+			replies.Wait()
+		}()
+	}})
+	gets := map[string]<-chan Reply{}
+	for i := range queries {
+		key := "demo/parallel/" + strconv.Itoa(i)
+		replies, err := client.Get(mustKeyExpr(t, key), &GetOptions{Consolidation: ConsolidationNone, HasConsolidation: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		gets[key] = replies
+	}
+	for key, replies := range gets {
+		if got, want := collect(t, replies), slices.Repeat([]string{key}, repliesPerQuery); !slices.Equal(got, want) {
+			t.Errorf("replies on %s = %q", key, got)
+		}
+	}
+}
+
+// A query that a full channel drops ends with an error, and the others are
+// still answered.
+func TestQueryChannelsRejectWhatTheyDrop(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		handler  Handler[*Query]
+		rejected int
+	}{
+		{"fifo", NewFifoChannel[*Query](1), 1},
+		{"ring", NewRingChannel[*Query](1), 0},
+		{"pointer to fifo", &FifoChannel[*Query]{Capacity: 1}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openLonePeer(t)
+			qbl := declareQueryableWithHandler(t, s, "demo/overflow", tc.handler)
+			gets := []<-chan Reply{mustGet(t, s, "demo/overflow"), mustGet(t, s, "demo/overflow")}
+			expectRejected(t, gets[tc.rejected])
+			receive(t, qbl.Handler(), "query").Drop()
+			expectRepliesClosed(t, gets[1-tc.rejected])
+		})
+	}
+}
+
+// The router numbers its requests anew on every link, so an answer that comes
+// after a reconnect must not go out on the new link.
+func TestReplyAfterReconnectFails(t *testing.T) {
+	router, s := openMockSession(t, fastReconnect)
+	qbl := declareQueryableWithHandler(t, s, "demo/reconnect", NewFifoChannel[*Query](4))
+	expectDeclared(t, router.declaredQ, "demo/reconnect")
+	router.injectRequest(t, 1, "demo/reconnect", "")
+	old := receive(t, qbl.Handler(), "query on the first link")
+
+	_ = router.currentConn().Close()
+	expectDeclared(t, router.declaredQ, "demo/reconnect")
+	router.injectRequest(t, 1, "demo/reconnect", "")
+	current := receive(t, qbl.Handler(), "query on the second link")
+
+	if err := old.Reply(old.KeyExpr(), NewZBytesFromString("old"), nil); !errors.Is(err, ErrConnectionLost) {
+		t.Errorf("Reply on a lost link = %v, want ErrConnectionLost", err)
+	}
+	old.Drop()
+	if err := current.Reply(current.KeyExpr(), NewZBytesFromString("current"), nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := receive(t, router.responses, "RESPONSE"); string(got.payload) != "current" {
+		t.Errorf("the router received %q, want the answer to the current query", got.payload)
+	}
+	if len(router.finals) != 0 {
+		t.Error("dropping the old query ended the current one")
+	}
+	current.Drop()
+	receive(t, router.finals, "RESPONSE_FINAL")
 }
 
 func TestReplyKeyMustMatchTheQuery(t *testing.T) {

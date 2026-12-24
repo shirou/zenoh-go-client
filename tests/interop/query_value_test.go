@@ -94,6 +94,39 @@ func TestPyGetValueGoQueryable(t *testing.T) {
 	get.waitFor(t, doneMarker, ioTimeout)
 }
 
+// Python gets an answer that is sent some time after the query was received.
+func TestPyGetGoDeferredReply(t *testing.T) {
+	zenohtest.RequireZenohd(t)
+	const key = "interop/deferred/py2go"
+	session := openGoSession(t)
+	defer session.Close()
+	ke, _ := zenoh.NewKeyExpr(key)
+	qbl, err := session.DeclareQueryableWithHandler(ke, zenoh.NewFifoChannel[*zenoh.Query](1), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer qbl.Drop()
+	time.Sleep(zenohtest.SubPropagationDelay)
+
+	get := startPython(t, "python_get.py", "--key", key)
+	defer get.close(t)
+	get.waitFor(t, readyMarker, readyTimeout)
+	select {
+	case q := <-qbl.Handler():
+		time.Sleep(200 * time.Millisecond)
+		if err := q.Reply(ke, zenoh.NewZBytesFromString("later"), nil); err != nil {
+			t.Error(err)
+		}
+		q.Drop()
+	case <-time.After(ioTimeout):
+		t.Fatal("no query")
+	}
+	if _, payload := decodeRecord(t, get.readLine(t, ioTimeout)); string(payload) != "later" {
+		t.Errorf("python got %q", payload)
+	}
+	get.waitFor(t, doneMarker, ioTimeout)
+}
+
 func requireSample(t *testing.T, ch <-chan zenoh.Sample, want string) zenoh.Sample {
 	t.Helper()
 	select {

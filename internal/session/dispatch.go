@@ -28,7 +28,7 @@ func (s *Session) NetworkDispatcherForPeer(rt *Runtime) transport.InboundDispatc
 func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayTarget) transport.InboundDispatch {
 	aliases := newRemoteAliases()
 	var interests interestQueue
-	link, _ := answerTo.(*Runtime) // nil: nothing waits for finals from there
+	link, _ := answerTo.(*Runtime) // nil only in tests
 	return func(h codec.Header, r *codec.Reader) error {
 		switch h.ID {
 		case wire.IDNetworkPush:
@@ -42,7 +42,7 @@ func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayT
 			if err != nil {
 				return fmt.Errorf("dispatch REQUEST: %w", err)
 			}
-			return s.onRequest(req, peerZID, aliases)
+			return s.onRequest(req, link, aliases)
 		case wire.IDNetworkResponse:
 			res, err := wire.DecodeResponse(r, h)
 			if err != nil {
@@ -92,16 +92,16 @@ func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayT
 	}
 }
 
-// onRequest routes a REQUEST from the node srcZID to every matching
+// onRequest routes a REQUEST that came on link to every matching
 // queryable. One that names no usable key is finished like one that
 // matches nothing.
-func (s *Session) onRequest(req *wire.Request, srcZID wire.ZenohID, aliases *remoteAliases) error {
+func (s *Session) onRequest(req *wire.Request, link *Runtime, aliases *remoteAliases) error {
 	qr := QueryReceived{
 		RequestID:      req.RequestID,
 		Target:         req.Target(),
 		QoS:            wire.FindQoS(req.Extensions),
 		TimestampStack: wire.FindTimestampStack(req.Extensions),
-		Requester:      string(srcZID.Bytes),
+		Requester:      link,
 	}
 	ke, ok := s.resolveKeyExpr("REQUEST", req.KeyExpr, aliases)
 	if !ok {

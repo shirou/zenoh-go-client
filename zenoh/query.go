@@ -2,16 +2,43 @@ package zenoh
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
 
-// Query is one inbound query delivered to a Queryable's handler.
-// Reply, ReplyDel and ReplyErr answer the querier until the handler returns.
+// Query is one inbound query delivered to a Queryable. Reply, ReplyDel and
+// ReplyErr answer the querier until Drop ends the query; after that they
+// return ErrAlreadyDropped. Its methods may be called from any goroutine.
+//
+// Replies go out on the link the query came on. Once that is lost they fail
+// with ErrConnectionLost, even after a reconnect: the querier has given up on
+// them by then.
 type Query struct {
 	session *Session
 	raw     session.QueryReceived
+	dropped atomic.Bool
+}
+
+// Drop ends the query: it tells the querier that no more replies come from
+// this queryable. Without it the querier waits until its timeout. Call it
+// after the last Reply has returned; further calls do nothing.
+//
+// A query passed to a QueryHandler is dropped when the handler returns.
+func (q *Query) Drop() {
+	if q.dropped.CompareAndSwap(false, true) {
+		q.session.inner.FinishQuery(&q.raw)
+	}
+}
+
+// reject ends a query that no handler has room for with an error reply, so
+// that the querier can tell it from one that found nothing. The error is not
+// dropped on congestion, for the same reason.
+func (q *Query) reject() {
+	q.raw.QoS.DontDrop = true
+	_ = q.ReplyErr(NewZBytesFromString("queryable is overloaded"), nil)
+	q.Drop()
 }
 
 // KeyExpr returns the query's target key expression.
@@ -140,6 +167,9 @@ func (q *Query) ReplyDel(keyExpr KeyExpr, opts *QueryReplyOptions) error {
 }
 
 func (q *Query) checkReplyKey(keyExpr KeyExpr) error {
+	if q.dropped.Load() {
+		return ErrAlreadyDropped
+	}
 	if keyExpr.IsZero() {
 		return ErrInvalidKeyExpr
 	}
@@ -161,6 +191,9 @@ func (q *Query) ReplyErr(payload ZBytes, encoding *Encoding) error {
 }
 
 func (q *Query) sendResponse(keyExpr KeyExpr, body wire.ResponseBody, express bool) error {
+	if q.dropped.Load() {
+		return ErrAlreadyDropped
+	}
 	res := &wire.Response{
 		RequestID: q.raw.RequestID,
 		KeyExpr:   q.session.inner.WireExpr(keyExpr.inner),

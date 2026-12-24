@@ -158,7 +158,7 @@ func decodeQueued(t *testing.T, item transport.OutboundItem) (codec.Header, *cod
 // peer than the one that asked could answer an unrelated query there.
 func TestRepliesGoToTheRequesterWithTheQuerysQoS(t *testing.T) {
 	s := New()
-	_, asker := addPeer(s, 1, 4)
+	link, asker := addPeer(s, 1, 4)
 	_, other := addPeer(s, 2, 4)
 	ke := mustKE(t, "a/b")
 	s.RegisterQueryable(1, ke, func(q QueryReceived) {
@@ -171,7 +171,7 @@ func TestRepliesGoToTheRequesterWithTheQuerysQoS(t *testing.T) {
 	}, false, LocalityAny)
 
 	want := wire.QoS{Priority: wire.QoSPriorityRealTime, DontDrop: true}
-	feed(t, s.networkDispatcher(wire.ZenohID{Bytes: []byte{1}}, nil), &wire.Request{
+	feed(t, s.NetworkDispatcherForPeer(link), &wire.Request{
 		RequestID: 7, KeyExpr: wire.WireExpr{Suffix: "a/b"},
 		Extensions: []codec.Extension{want.Ext()}, Body: &wire.QueryBody{},
 	})
@@ -352,7 +352,7 @@ func TestDispatchHonoursLocalityAndTarget(t *testing.T) {
 	check("a remote sample", "any", "remote")
 	s.dispatchQuery(QueryReceived{ParsedKeyExpr: ke})
 	check("a local query", "any", "local")
-	s.dispatchQuery(QueryReceived{ParsedKeyExpr: ke, Requester: "x"})
+	s.dispatchQuery(QueryReceived{ParsedKeyExpr: ke, Requester: &Runtime{}})
 	check("a remote query", "any", "remote")
 	s.dispatchQuery(QueryReceived{ParsedKeyExpr: ke, Target: wire.QueryTargetAllComplete})
 	check("a query for complete queryables", "any")

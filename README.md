@@ -234,11 +234,36 @@ Runnable variants live under [`examples/`](examples/):
     this is `ReplyKeyExprAny`
   - `AllowedDestination`, `SourceInfo`
 - A Get also reaches matching Queryables of its own session
-- `DeclareQueryable` with `Complete` and `AllowedOrigin` options
-- `Query.Reply` / `ReplyDel` (optional reply `Attachment`) / `ReplyErr`; the
-  query ends when the handler returns
+- `DeclareQueryable` with `Complete` and `AllowedOrigin` options. It handles one
+  query at a time, and each ends when the callback returns
+- `DeclareQueryableWithHandler` takes a `Handler[*Query]`, for queries that are
+  [answered later or in parallel](#answering-queries-later)
+- `Query.Reply` / `ReplyDel` (optional reply `Attachment`) / `ReplyErr`
+- A query that finds the queue of a queryable full gets an error reply
 - `Session.DeclareQuerier` — for repeated Gets on one key with the same
   options
+
+#### Answering queries later
+
+With `DeclareQueryableWithHandler` a query stays open until `Query.Drop`, so any
+goroutine can answer it:
+
+```go
+qbl, _ := session.DeclareQueryableWithHandler(ke, zenoh.NewFifoChannel[*zenoh.Query](64), nil)
+defer qbl.Drop()
+
+for range 8 { // workers
+	go func() {
+		for q := range qbl.Handler() {
+			_ = q.Reply(q.KeyExpr(), lookUp(q.KeyExpr()), nil)
+			q.Drop() // without it the querier waits until its timeout
+		}
+	}()
+}
+```
+
+A reply fails with `ErrConnectionLost` once the link its query came on is lost,
+also after a reconnect.
 
 ### Latency measurement
 

@@ -76,6 +76,8 @@ func (e *subscriberEntry) matches(pushKE keyexpr.KeyExpr, local bool) bool {
 type subscribers struct {
 	mu   sync.RWMutex
 	byID map[uint32]*subscriberEntry
+	// gen changes with byID, which outdates the matches in every route.
+	gen uint64
 }
 
 // RegisterSubscriber adds a subscriber to the session's registry. It gets
@@ -87,6 +89,7 @@ func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver Deli
 	reg := s.subs
 	reg.mu.Lock()
 	reg.byID[id] = &subscriberEntry{keyExpr: ke, deliver: deliver, origin: origin}
+	reg.gen++
 	reg.mu.Unlock()
 }
 
@@ -97,6 +100,7 @@ func (s *Session) UnregisterSubscriber(id uint32) {
 	reg := s.subs
 	reg.mu.Lock()
 	delete(reg.byID, id)
+	reg.gen++
 	reg.mu.Unlock()
 	s.updateAggregates(wire.IDDeclareSubscriber)
 }
@@ -124,12 +128,14 @@ func (s *Session) hasSubscriber(id uint32) bool {
 	return ok
 }
 
-func (s *Session) hasMatchingSubscriber(pushKE keyexpr.KeyExpr, local bool) bool {
+// hasLocalMatch reports whether a subscriber gets the samples that this
+// session publishes on pushKE.
+func (s *Session) hasLocalMatch(pushKE keyexpr.KeyExpr) bool {
 	reg := s.subs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {
-		if sub.matches(pushKE, local) {
+		if sub.matches(pushKE, true) {
 			return true
 		}
 	}
@@ -143,24 +149,55 @@ func (s *Session) hasMatchingSubscriber(pushKE keyexpr.KeyExpr, local bool) bool
 // zenohd's egress_filter prevents the wire echo from producing a second
 // delivery.
 func (s *Session) DispatchLocalPush(pushKE keyexpr.KeyExpr, sample PushSample) {
-	s.dispatchPush(pushKE, sample, true)
-}
-
-// dispatchPush routes a PUSH to every subscriber whose key expression
-// intersects the push's key. local says this session published it. The registry is walked linearly;
-// a trie can replace it once the subscriber count justifies the cost.
-func (s *Session) dispatchPush(pushKE keyexpr.KeyExpr, sample PushSample, local bool) {
 	// Stamping can run the application's callback, so it happens outside the
 	// lock, and only for a sample somebody receives.
-	if sample.TimestampStack != nil && s.hasMatchingSubscriber(pushKE, local) {
+	if sample.TimestampStack != nil && s.hasLocalMatch(pushKE) {
 		sample.TimestampStack = s.Stamp(sample.TimestampStack, wire.InterceptionReceive)
 	}
 	reg := s.subs
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
 	for _, sub := range reg.byID {
-		if sub.matches(pushKE, local) {
+		if sub.matches(pushKE, true) {
 			sub.deliver(sample)
 		}
 	}
+}
+
+// dispatchRoute delivers a sample from another node to every subscriber
+// whose key expression intersects the key of rt.
+func (s *Session) dispatchRoute(rt *route, sample PushSample) {
+	reg := s.subs
+	// As in DispatchLocalPush, stamping happens outside the lock.
+	if sample.TimestampStack != nil && reg.hasMatches(rt) {
+		sample.TimestampStack = s.Stamp(sample.TimestampStack, wire.InterceptionReceive)
+	}
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	reg.updateMatches(rt)
+	for _, id := range rt.subIDs {
+		reg.byID[id].deliver(sample)
+	}
+}
+
+func (reg *subscribers) hasMatches(rt *route) bool {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	reg.updateMatches(rt)
+	return len(rt.subIDs) > 0
+}
+
+// updateMatches walks the registry for the matches of rt if it changed since
+// the last time. Must be called with mu held.
+func (reg *subscribers) updateMatches(rt *route) {
+	if rt.gen == reg.gen {
+		return
+	}
+	rt.subIDs = rt.subIDs[:0]
+	for id, sub := range reg.byID {
+		if sub.matches(rt.ke, false) {
+			rt.subIDs = append(rt.subIDs, id)
+		}
+	}
+	rt.gen = reg.gen
 }

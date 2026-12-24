@@ -38,14 +38,15 @@ func (s *Session) StartMulticastPeer(cfg mcast.Config) (*mcast.Runtime, error) {
 // pick ids independently, as unicast links do.
 func (s *Session) multicastDispatcherForPeer(srcZID wire.ZenohID) transport.InboundDispatch {
 	aliases := newRemoteAliases()
+	pushes := newPushReceiver()
 	return func(h codec.Header, r *codec.Reader) error {
 		switch h.ID {
 		case wire.IDNetworkPush:
-			push, err := wire.DecodePush(r, h)
+			push, err := pushes.decoder.Decode(r, h)
 			if err != nil {
 				return fmt.Errorf("multicast dispatch PUSH: %w", err)
 			}
-			return s.onPush(push, aliases)
+			return s.onPush(push, aliases, pushes.routes)
 		case wire.IDNetworkDeclare:
 			d, err := wire.DecodeDeclare(r, h)
 			if err != nil {

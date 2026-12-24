@@ -83,38 +83,38 @@ func (p *PutBody) EncodeTo(w *codec.Writer) error {
 	return nil
 }
 
-func decodePutBody(r *codec.Reader, h codec.Header) (*PutBody, error) {
+// decode reads a PUT sub-message, whose header is h, into the zero PutBody p.
+func (p *PutBody) decode(r *codec.Reader, h codec.Header) error {
 	if h.ID != IDDataPut {
-		return nil, fmt.Errorf("wire: expected PUT sub-msg, got id=%#x", h.ID)
+		return fmt.Errorf("wire: expected PUT sub-msg, got id=%#x", h.ID)
 	}
-	p := &PutBody{}
 	if h.F1 {
 		ts, err := DecodeTimestamp(r)
 		if err != nil {
-			return nil, fmt.Errorf("PUT timestamp: %w", err)
+			return fmt.Errorf("PUT timestamp: %w", err)
 		}
 		p.Timestamp = &ts
 	}
 	if h.F2 {
 		enc, err := DecodeEncoding(r)
 		if err != nil {
-			return nil, fmt.Errorf("PUT encoding: %w", err)
+			return fmt.Errorf("PUT encoding: %w", err)
 		}
 		p.Encoding = &enc
 	}
 	if h.Z {
 		exts, err := r.DecodeExtensions()
 		if err != nil {
-			return nil, fmt.Errorf("PUT extensions: %w", err)
+			return fmt.Errorf("PUT extensions: %w", err)
 		}
 		p.Extensions = exts
 	}
 	payload, err := r.DecodeBytesZ32()
 	if err != nil {
-		return nil, fmt.Errorf("PUT payload: %w", err)
+		return fmt.Errorf("PUT payload: %w", err)
 	}
 	p.Payload = payload
-	return p, nil
+	return nil
 }
 
 // DelBody is a DEL sub-message (ID 0x02). No payload.

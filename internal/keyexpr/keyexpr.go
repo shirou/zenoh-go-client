@@ -46,6 +46,10 @@ func Autocanonize(s string) (KeyExpr, error) {
 // String returns the canonical key expression text.
 func (k KeyExpr) String() string { return k.s }
 
+// Clone returns k with a string of its own. A key cut out of a longer string,
+// as StripPrefix does, keeps all of that in memory.
+func (k KeyExpr) Clone() KeyExpr { return KeyExpr{s: strings.Clone(k.s)} }
+
 // IsZero reports whether the value is the zero KeyExpr.
 func (k KeyExpr) IsZero() bool { return k.s == "" }
 

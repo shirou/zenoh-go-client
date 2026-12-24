@@ -3,6 +3,7 @@ package zenoh
 import (
 	"context"
 	"errors"
+	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
@@ -66,10 +67,10 @@ func (s *Session) PutWithContext(ctx context.Context, keyExpr KeyExpr, payload Z
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	body := &wire.PutBody{
-		Payload:  payload.unsafeBytes(),
-		Encoding: resolveEncoding(opts),
-	}
+	msgs := pushMessagesPool.Get().(*pushMessages)
+	defer msgs.release()
+	body := &msgs.put
+	body.Payload, body.Encoding = payload.unsafeBytes(), resolveEncoding(opts)
 	if opts != nil {
 		var err error
 		if body.Extensions, err = sourceInfoExt(opts.SourceInfo, opts.HasSourceInfo); err != nil {
@@ -80,7 +81,7 @@ func (s *Session) PutWithContext(ctx context.Context, keyExpr KeyExpr, payload Z
 		}
 		body.Timestamp = timestampToWire(opts.TimeStamp, opts.HasTimeStamp)
 	}
-	return s.enqueuePush(ctx, keyExpr, body, opts)
+	return s.enqueuePush(ctx, keyExpr, body, opts, msgs)
 }
 
 // Delete emits a DEL sample on keyExpr. Equivalent to
@@ -97,6 +98,8 @@ func (s *Session) DeleteWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	msgs := pushMessagesPool.Get().(*pushMessages)
+	defer msgs.release()
 	body := &wire.DelBody{}
 	if opts != nil {
 		var err error
@@ -108,10 +111,29 @@ func (s *Session) DeleteWithContext(ctx context.Context, keyExpr KeyExpr, opts *
 		}
 		body.Timestamp = timestampToWire(opts.TimeStamp, opts.HasTimeStamp)
 	}
-	return s.enqueuePush(ctx, keyExpr, body, opts)
+	return s.enqueuePush(ctx, keyExpr, body, opts, msgs)
 }
 
-func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.PushBody, opts *PutOptions) error {
+// pushMessages is the memory for what one Put or Delete encodes. Sending
+// encodes it before it returns, and local subscribers get only what it
+// points to, so it can be reused after that.
+type pushMessages struct {
+	put           wire.PutBody
+	push, aliased wire.Push
+	exts          [2]codec.Extension // QoS and timestamp stack
+}
+
+var pushMessagesPool = sync.Pool{New: func() any { return new(pushMessages) }}
+
+// release clears m, so that the pool does not keep payloads alive.
+func (m *pushMessages) release() {
+	*m = pushMessages{}
+	pushMessagesPool.Put(m)
+}
+
+// enqueuePush sends body, using the zero parts of msgs for the messages
+// around it.
+func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.PushBody, opts *PutOptions, msgs *pushMessages) error {
 	// The wire keeps only three bits of priority, so an out-of-range
 	// value would be sent as a different priority, or refused by the
 	// batcher after local subscribers already saw the sample.
@@ -128,7 +150,7 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	}
 	// Receivers read the sample's QoS from this extension, not from the
 	// FRAME's.
-	exts, err := stack.AppendExt(qos.AppendExt(nil))
+	exts, err := stack.AppendExt(qos.AppendExt(msgs.exts[:0]))
 	if err != nil {
 		return err
 	}
@@ -147,11 +169,13 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 		alias, done = s.useDeclaredAlias(keyExpr)
 		defer done()
 	}
-	push := &wire.Push{KeyExpr: s.inner.WireExpr(keyExpr.inner), Body: body, Extensions: exts}
+	push := &msgs.push
+	*push = wire.Push{KeyExpr: s.inner.WireExpr(keyExpr.inner), Body: body, Extensions: exts}
 	if alias == nil {
 		return mapSendErr(s.inner.Broadcast(ctx, push, nil, nil, qos))
 	}
-	aliased := &wire.Push{KeyExpr: aliasedWire(alias), Body: body, Extensions: exts}
+	aliased := &msgs.aliased
+	*aliased = wire.Push{KeyExpr: aliasedWire(alias), Body: body, Extensions: exts}
 	return mapSendErr(s.inner.Broadcast(ctx, push, aliased, alias, qos))
 }
 

@@ -47,3 +47,37 @@ func BenchmarkInboundPush(b *testing.B) {
 		})
 	}
 }
+
+// BenchmarkInboundPushKeys is BenchmarkInboundPush for messages that take
+// turns in naming one of several keys, with one subscriber for all of them.
+func BenchmarkInboundPushKeys(b *testing.B) {
+	for _, keys := range []int{1, 100, 10 * maxRoutes} {
+		b.Run(fmt.Sprintf("keys=%d", keys), func(b *testing.B) {
+			s := New()
+			b.Cleanup(func() { _ = s.Close() })
+			ke, err := keyexpr.New("bench/**")
+			if err != nil {
+				b.Fatal(err)
+			}
+			s.RegisterSubscriber(1, ke, func(PushSample) {}, LocalityAny)
+			msgs := make([][]byte, keys)
+			for i := range msgs {
+				msgs[i], err = codec.EncodeToBytes(&wire.Push{
+					KeyExpr: wire.WireExpr{Suffix: fmt.Sprintf("bench/node%d/some/sensor/value", i)},
+					Body:    &wire.PutBody{Payload: make([]byte, 64)},
+				})
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+			dispatch := s.networkDispatcher(wire.ZenohID{}, nil)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := range b.N {
+				if err := transport.DispatchReassembled(msgs[i%keys], 5, dispatch, nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

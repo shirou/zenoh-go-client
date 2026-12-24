@@ -346,9 +346,9 @@ func TestDispatchHonoursLocalityAndTarget(t *testing.T) {
 		}
 		got = nil
 	}
-	s.dispatchPush(ke, PushSample{}, true)
+	s.DispatchLocalPush(ke, PushSample{})
 	check("a local sample", "any", "local")
-	s.dispatchPush(ke, PushSample{}, false)
+	s.dispatchRoute(&route{ke: ke}, PushSample{})
 	check("a remote sample", "any", "remote")
 	s.dispatchQuery(QueryReceived{ParsedKeyExpr: ke})
 	check("a local query", "any", "local")

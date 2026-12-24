@@ -126,14 +126,14 @@ func (s *Session) SendControlTo(target EntityReplayTarget, msg Message) error {
 // Multicast is best-effort: a full-OutQ drop is counted in the traffic
 // statistics too, and never counts as delivered.
 func (s *Session) Broadcast(ctx context.Context, msg, aliasedMsg Message, alias *LocalAlias, qos SendQoS) error {
-	_, err := s.broadcast(ctx, msg, aliasedMsg, alias, qos)
+	var few [4]*Runtime // enough for most sessions, without an allocation
+	_, err := s.broadcast(ctx, s.appendRuntimes(few[:0]), msg, aliasedMsg, alias, qos)
 	return err
 }
 
-// broadcast is Broadcast that also returns the unicast links that
-// accepted the message.
-func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias *LocalAlias, qos SendQoS) (reached []*Runtime, err error) {
-	unicastRuntimes := s.SnapshotRuntimes()
+// broadcast is Broadcast to the given unicast links, a snapshot that it
+// overwrites. It returns those that accepted the message.
+func (s *Session) broadcast(ctx context.Context, unicastRuntimes []*Runtime, msg, aliasedMsg Message, alias *LocalAlias, qos SendQoS) (reached []*Runtime, err error) {
 	multicastRuntimes := s.SnapshotMulticastRuntimes()
 	if len(unicastRuntimes) == 0 && len(multicastRuntimes) == 0 {
 		if s.multiRuntime {

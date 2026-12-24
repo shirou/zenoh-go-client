@@ -2,6 +2,7 @@ package session
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
@@ -237,16 +238,18 @@ func (s *Session) ForEachRuntime(fn func(peerZID []byte, rt *Runtime)) {
 // the caller needs to perform blocking work per-runtime without holding
 // the registry lock.
 func (s *Session) SnapshotRuntimes() []*Runtime {
+	return s.appendRuntimes(nil)
+}
+
+// appendRuntimes appends the current runtime set to dst.
+func (s *Session) appendRuntimes(dst []*Runtime) []*Runtime {
 	s.runtimesMu.RLock()
 	defer s.runtimesMu.RUnlock()
-	if len(s.runtimes) == 0 {
-		return nil
-	}
-	out := make([]*Runtime, 0, len(s.runtimes))
+	dst = slices.Grow(dst, len(s.runtimes))
 	for _, rt := range s.runtimes {
-		out = append(out, rt)
+		dst = append(dst, rt)
 	}
-	return out
+	return dst
 }
 
 // IsClosed reports whether the session has completed shutdown.

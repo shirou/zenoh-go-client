@@ -56,35 +56,62 @@ func (m *Push) EncodeTo(w *codec.Writer) error {
 // DecodePush reads a PUSH network message (the outer header has already
 // been consumed by the caller).
 func DecodePush(r *codec.Reader, h codec.Header) (*Push, error) {
+	return new(PushDecoder).Decode(r, h)
+}
+
+// PushDecoder decodes PUSH messages into memory that it reuses. The zero
+// value is ready to use.
+type PushDecoder struct {
+	push Push
+	put  PutBody
+	// exts is the first storage for push.Extensions: besides the QoS there
+	// is seldom more than one.
+	exts [2]codec.Extension
+	// suffix is the last non-empty key suffix. Messages often repeat it, and
+	// then need no new string.
+	suffix string
+}
+
+// Decode is DecodePush, but the next call overwrites the message, its
+// extensions and its body. What those point to stays valid, as far as the
+// buffer of r does.
+func (d *PushDecoder) Decode(r *codec.Reader, h codec.Header) (*Push, error) {
 	if h.ID != IDNetworkPush {
 		return nil, fmt.Errorf("wire: expected PUSH header, got id=%#x", h.ID)
 	}
-	m := &Push{}
-	ke, err := DecodeWireExpr(r, h.F1, h.F2)
-	if err != nil {
+	d.push, d.put = Push{}, PutBody{}
+	m := &d.push
+	var err error
+	if m.KeyExpr, err = decodeWireExpr(r, h.F1, h.F2, d.suffix); err != nil {
 		return nil, err
 	}
-	m.KeyExpr = ke
+	if m.KeyExpr.Named() {
+		d.suffix = m.KeyExpr.Suffix
+	}
 	if h.Z {
-		if m.Extensions, err = r.DecodeExtensions(); err != nil {
+		if m.Extensions, err = r.AppendExtensions(d.exts[:0]); err != nil {
 			return nil, fmt.Errorf("PUSH extensions: %w", err)
 		}
 	}
-	m.Body, err = decodePushBody(r)
+	m.Body, err = decodePushBody(r, &d.put)
 	if err != nil {
 		return nil, fmt.Errorf("PUSH body: %w", err)
 	}
 	return m, nil
 }
 
-func decodePushBody(r *codec.Reader) (PushBody, error) {
+// decodePushBody decodes a PUT into put, which must be zero.
+func decodePushBody(r *codec.Reader, put *PutBody) (PushBody, error) {
 	h, err := r.DecodeHeader()
 	if err != nil {
 		return nil, err
 	}
 	switch h.ID {
 	case IDDataPut:
-		return decodePutBody(r, h)
+		if err := put.decode(r, h); err != nil {
+			return nil, err
+		}
+		return put, nil
 	case IDDataDel:
 		return decodeDelBody(r, h)
 	default:

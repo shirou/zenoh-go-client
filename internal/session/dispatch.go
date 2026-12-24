@@ -27,16 +27,17 @@ func (s *Session) NetworkDispatcherForPeer(rt *Runtime) transport.InboundDispatc
 // answers to INTERESTs, which are ignored when it is nil.
 func (s *Session) networkDispatcher(peerZID wire.ZenohID, answerTo EntityReplayTarget) transport.InboundDispatch {
 	aliases := newRemoteAliases()
+	pushes := newPushReceiver()
 	var interests interestQueue
 	link, _ := answerTo.(*Runtime) // nil only in tests
 	return func(h codec.Header, r *codec.Reader) error {
 		switch h.ID {
 		case wire.IDNetworkPush:
-			push, err := wire.DecodePush(r, h)
+			push, err := pushes.decoder.Decode(r, h)
 			if err != nil {
 				return fmt.Errorf("dispatch PUSH: %w", err)
 			}
-			return s.onPush(push, aliases)
+			return s.onPush(push, aliases, pushes.routes)
 		case wire.IDNetworkRequest:
 			req, err := wire.DecodeRequest(r, h)
 			if err != nil {
@@ -286,20 +287,27 @@ func (s *Session) onMatchingEntityDeclare(kind MatchingKind, srcZID wire.ZenohID
 // skips the message rather than ending the link: it decoded cleanly, so the
 // ones after it are fine. zenoh-rust does the same (api/session.rs).
 func (s *Session) resolveKeyExpr(msgType string, we wire.WireExpr, aliases *remoteAliases) (ke keyexpr.KeyExpr, ok bool) {
+	return resolveKeyWith(s, msgType, we, aliases, keyexpr.New)
+}
+
+// resolveKeyWith is resolveKeyExpr with the function that turns the full key
+// into what the caller needs, and fails for an invalid key.
+func resolveKeyWith[T any](s *Session, msgType string, we wire.WireExpr, aliases *remoteAliases, parse func(string) (T, error)) (parsed T, ok bool) {
+	var none T
 	full, resolution := s.resolveKey(we, aliases)
 	switch resolution {
 	case keyOutOfNamespace:
-		return keyexpr.KeyExpr{}, false
+		return none, false
 	case keyUnknownAlias:
 		s.logger.Warn("dispatch: unknown ExprId alias; skipping", "msg_type", msgType, "scope", we.Scope)
-		return keyexpr.KeyExpr{}, false
+		return none, false
 	}
-	ke, err := keyexpr.New(full)
+	parsed, err := parse(full)
 	if err != nil {
 		s.logger.Warn("dispatch: unsupported key; skipping", "msg_type", msgType, "key", full, "err", err)
-		return keyexpr.KeyExpr{}, false
+		return none, false
 	}
-	return ke, true
+	return parsed, true
 }
 
 // onTokenDeclare follows zenoh-rust's DeclareToken handling
@@ -375,10 +383,18 @@ func (s *Session) onTokenUndeclare(d *wire.Declare, srcZID wire.ZenohID, body *w
 	return nil
 }
 
+// pushReceiver is what a dispatcher keeps from one PUSH to the next.
+type pushReceiver struct {
+	decoder wire.PushDecoder
+	routes  *routeCache
+}
+
+func newPushReceiver() *pushReceiver { return &pushReceiver{routes: newRouteCache()} }
+
 // onPush builds a PushSample from the decoded PUSH and routes it to every
-// matching subscriber.
-func (s *Session) onPush(p *wire.Push, aliases *remoteAliases) error {
-	ke, ok := s.resolveKeyExpr("PUSH", p.KeyExpr, aliases)
+// matching subscriber. It does not keep p.
+func (s *Session) onPush(p *wire.Push, aliases *remoteAliases, routes *routeCache) error {
+	rt, ok := resolveKeyWith(s, "PUSH", p.KeyExpr, aliases, routes.get)
 	if !ok {
 		return nil
 	}
@@ -387,9 +403,9 @@ func (s *Session) onPush(p *wire.Push, aliases *remoteAliases) error {
 	if !ok {
 		return fmt.Errorf("dispatch PUSH: unknown body type %T", p.Body)
 	}
-	sample.KeyExpr, sample.ParsedKeyExpr = ke.String(), ke
+	sample.KeyExpr, sample.ParsedKeyExpr = rt.ke.String(), rt.ke
 	sample.QoS = wire.FindQoS(p.Extensions)
 	sample.TimestampStack = wire.FindTimestampStack(p.Extensions)
-	s.dispatchPush(ke, sample, false)
+	s.dispatchRoute(rt, sample)
 	return nil
 }

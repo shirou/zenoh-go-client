@@ -66,7 +66,8 @@ const (
 // NewConfigFromString parses a JSON5 config document into a Config, using
 // the same key names as zenoh-rust's `DEFAULT_CONFIG.json5`. Keys the pure-Go
 // client does not yet understand are silently ignored; keys with the wrong
-// value type surface as an error.
+// value type surface as an error. So does a key directly under transport/link
+// or transport/auth/usrpwd that zenoh-rust does not have either.
 //
 // Currently recognised keys:
 //
@@ -156,7 +157,7 @@ func (c *Config) InsertJSON5(keyPath, jsonValue string) error {
 }
 
 // applyConfig walks a parsed JSON5 root and populates c. Unknown top-level
-// or nested keys are ignored so a config aimed at zenoh-rust (which defines
+// or nested keys are ignored, except in a strictSubtree, so a config aimed at zenoh-rust (which defines
 // many more keys than we implement) can be fed in without modification; a
 // value of the wrong shape at a recognised key is always an error.
 //
@@ -255,6 +256,10 @@ func asSubtree(n any) (tree subtree, strict, ok bool) {
 	}
 	return nil, false, false
 }
+
+// ignored is the leaf of a key in a strictSubtree that zenoh-rust knows and
+// this client does not.
+var ignored leaf = func(_ *Config, _ any, p string) error { return unknownKeyError{p} }
 
 // set is a leaf that stores what parse makes of the value.
 func set[T any](parse func(v any, path string) (T, error), store func(*Config, T)) leaf {
@@ -391,7 +396,9 @@ var transportHandlers = subtree{
 			keyEnabled: set(asBool, func(c *Config, b bool) { c.MulticastQoS = b }),
 		},
 	},
-	keyLink: subtree{
+	// A misspelt protocols would leave every protocol allowed.
+	keyLink: strictSubtree{
+		"tx": ignored, "rx": ignored, "tcp": ignored, "unixpipe": ignored,
 		keyProtocols: set(parseProtocols, func(c *Config, ps []string) { c.Protocols = ps }),
 		keyTLS: subtree{
 			keyRootCACertificate:        tlsString(func(t *TLSConfig) *string { return &t.RootCACertificate }),

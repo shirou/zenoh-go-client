@@ -527,7 +527,9 @@ goes out on `site/a/temp`, and a subscriber on `**` sees only what is below
 
 Keys this client does not know (e.g. most of `transport/*`, `routing/*`) are
 ignored, so a config file written for `zenohd` can be reused; a wrong value
-type at a known key is an error. `InsertJSON5` also rejects an unknown key.
+type at a known key is an error. A key that zenohd does not have is an error
+in `transport/link` and in `transport/auth/usrpwd`, because a typo there would
+silently turn a protection off. `InsertJSON5` also rejects a path it does not know.
 
 ### TLS
 

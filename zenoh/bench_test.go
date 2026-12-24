@@ -26,14 +26,9 @@ func (h *countHandler) Attach() (func(Sample), func(), any) {
 	}, func() {}, nil
 }
 
-func benchPair(b *testing.B, tweaks ...func(*Config)) (client, peer *Session) {
+func benchPair(b *testing.B) (client, peer *Session) {
 	b.Helper()
-	var clientCfg, peerCfg Config
-	for _, tweak := range tweaks {
-		tweak(&clientCfg)
-		tweak(&peerCfg)
-	}
-	return openClientPeer(b, "tcp/"+peerListenAddr(b), clientCfg, peerCfg)
+	return openClientPeer(b, "tcp/"+peerListenAddr(b), Config{}, Config{})
 }
 
 // awaitAll waits until h has all the samples of the benchmark.
@@ -46,8 +41,8 @@ func awaitAll(b *testing.B, h *countHandler) {
 	}
 }
 
-func benchThroughput(b *testing.B, size int, put func(*Session, KeyExpr, ZBytes) func() error, tweaks ...func(*Config)) {
-	client, peer := benchPair(b, tweaks...)
+func benchThroughput(b *testing.B, size int, put func(*Session, KeyExpr, ZBytes) func() error) {
+	client, peer := benchPair(b)
 	h := &countHandler{want: int64(b.N), done: make(chan struct{})}
 	sub, err := peer.DeclareSubscriber(mustKeyExpr(b, "bench/throughput/**"), h)
 	if err != nil {
@@ -118,12 +113,21 @@ func BenchmarkRoundTrip(b *testing.B) {
 	b.Cleanup(back.Drop)
 	replies := back.Handler().(<-chan Sample)
 
+	const patience = 30 * time.Second
+	timeout := time.NewTimer(patience)
+	defer timeout.Stop()
+
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
+		timeout.Reset(patience)
 		if err := client.Put(ping, payload, &express); err != nil {
 			b.Fatal(err)
 		}
-		<-replies
+		select {
+		case <-replies:
+		case <-timeout.C:
+			b.Fatal("no answer")
+		}
 	}
 }

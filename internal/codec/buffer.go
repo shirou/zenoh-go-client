@@ -89,15 +89,15 @@ type Encoder interface {
 // bytes for a FRAME body, a FRAGMENT source, or a raw batch.
 func EncodeToBytes(msg Encoder) ([]byte, error) {
 	w := scratchWriters.Get().(*Writer)
-	defer scratchWriters.Put(w)
-	scratch := w.buf[:0]
-	w.buf = scratch
-	err := msg.EncodeTo(w)
-	out := w.buf
-	w.buf = scratch
-	if err != nil {
+	scratch := w.buf
+	defer func() {
+		w.buf = scratch
+		scratchWriters.Put(w)
+	}()
+	if err := msg.EncodeTo(w); err != nil {
 		return nil, err
 	}
+	out := w.buf
 	if cap(out) > cap(scratch) {
 		// It outgrew the scratch buffer, so nothing else refers to it. A
 		// copy would double the cost of a large payload.
@@ -106,7 +106,7 @@ func EncodeToBytes(msg Encoder) ([]byte, error) {
 	return bytes.Clone(out), nil
 }
 
-// scratchWriters holds Writers whose buffer has the capacity scratchSize.
+// scratchWriters holds empty Writers whose buffer has the capacity scratchSize.
 var scratchWriters = sync.Pool{New: func() any { return NewWriter(scratchSize) }}
 
 const scratchSize = 1024

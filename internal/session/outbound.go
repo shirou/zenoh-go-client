@@ -158,6 +158,7 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 
 	// Unicast fan-out, plus build the peer-ZID set the multicast skip
 	// uses to detect "every multicast peer is also a unicast peer".
+	// Nothing else reads the set, so without multicast it stays nil.
 	var unicastPeers map[string]struct{}
 	if len(multicastRuntimes) > 0 {
 		unicastPeers = make(map[string]struct{}, len(unicastRuntimes))

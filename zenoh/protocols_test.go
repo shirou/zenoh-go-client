@@ -22,6 +22,16 @@ func TestProtocolsFromJSON5(t *testing.T) {
 	if err := c.InsertJSON5("transport/link/protocols", `[]`); err == nil {
 		t.Error("an empty list was accepted")
 	}
+	c.Protocols = []string{"tls"}
+	for range 20 { // the keys are applied in random order
+		if err := c.InsertJSON5("transport/link", `{ protocols: null, protocol: ["tls"] }`); err == nil || c.Protocols == nil {
+			t.Fatalf("failed insert: %v, Protocols = %q", err, c.Protocols)
+		}
+	}
+	const misspelt = `{ transport: { link: { protocol: ["tls"] } } }`
+	if _, err := NewConfigFromString(misspelt); err == nil || !strings.Contains(err.Error(), "transport/link/protocol:") {
+		t.Errorf("misspelt key: %v, want an error that names it", err)
+	}
 }
 
 func TestOpenChecksProtocols(t *testing.T) {

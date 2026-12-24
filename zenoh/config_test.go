@@ -231,7 +231,6 @@ func TestNewConfigFromStringRejectsBadTypes(t *testing.T) {
 		"tls-as-scalar":               `{ transport: { link: { tls: true } } }`,
 		"tls-ca-as-number":            `{ transport: { link: { tls: { root_ca_certificate: 1 } } } }`,
 		"tls-mtls-as-string":          `{ transport: { link: { tls: { enable_mtls: "yes" } } } }`,
-		"misspelt-protocols":          `{ transport: { link: { protocol: ["tls"] } } }`,
 		"tls-ca-empty-string":         `{ transport: { link: { tls: { root_ca_certificate: "" } } } }`,
 	}
 	for name, src := range cases {

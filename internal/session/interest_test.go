@@ -31,7 +31,11 @@ func (r declareRecorder) Enqueue(item transport.OutboundItem) bool {
 	}
 	switch b := d.Body.(type) {
 	case *wire.DeclareEntity:
-		r <- fmt.Sprintf("%d: declare %#x id=%d %s", d.InterestID, b.Kind, b.EntityID, b.KeyExpr.Suffix)
+		m := fmt.Sprintf("%d: declare %#x id=%d %s", d.InterestID, b.Kind, b.EntityID, b.KeyExpr.Suffix)
+		if len(b.Extensions) > 0 { // only a complete queryable has one
+			m += " complete"
+		}
+		r <- m
 	case *wire.UndeclareEntity:
 		r <- fmt.Sprintf("undeclare %#x id=%d key=%q", b.Kind, b.EntityID, b.WireExpr.Suffix)
 	case *wire.DeclareFinal:

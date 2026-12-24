@@ -63,7 +63,11 @@ func (s *Session) declareSubscriberMsg(id uint32, ke keyexpr.KeyExpr) *wire.Decl
 }
 
 func (s *Session) declareQueryableMsg(id uint32, ke keyexpr.KeyExpr, complete bool) *wire.Declare {
-	body := wire.NewDeclareQueryable(id, s.WireExpr(ke))
+	return declareQueryableMsg(id, s.WireExpr(ke), complete)
+}
+
+func declareQueryableMsg(id uint32, key wire.WireExpr, complete bool) *wire.Declare {
+	body := wire.NewDeclareQueryable(id, key)
 	if complete {
 		body.Extensions = append(body.Extensions, queryableInfoExt(true, 0))
 	}
@@ -142,26 +146,35 @@ func (s *Session) livelinessSubscriberInterestMsg(id uint32, ke keyexpr.KeyExpr,
 // registry elsewhere, so DeclareToken and UndeclareToken keep both the
 // registry and the send.
 
+// sendEntityChange sends msg, about a subscriber or queryable, as kind says,
+// that is already in its registry or no longer there, and then the changes to
+// the aggregates.
+func (s *Session) sendEntityChange(msg *wire.Declare, kind byte) error {
+	err := s.SendControl(msg)
+	s.updateAggregates(kind)
+	return err
+}
+
 // SendDeclareSubscriber sends D_SUBSCRIBER for a subscriber already in
 // the subscriber registry.
 func (s *Session) SendDeclareSubscriber(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(s.declareSubscriberMsg(id, ke))
+	return s.sendEntityChange(s.declareSubscriberMsg(id, ke), wire.IDDeclareSubscriber)
 }
 
 // SendUndeclareSubscriber sends U_SUBSCRIBER.
 func (s *Session) SendUndeclareSubscriber(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(s.undeclareMsg(wire.IDUndeclareSubscriber, id, ke))
+	return s.sendEntityChange(s.undeclareMsg(wire.IDUndeclareSubscriber, id, ke), wire.IDDeclareSubscriber)
 }
 
 // SendDeclareQueryable sends D_QUERYABLE, with the QueryableInfo
 // extension when complete is set.
 func (s *Session) SendDeclareQueryable(id uint32, ke keyexpr.KeyExpr, complete bool) error {
-	return s.SendControl(s.declareQueryableMsg(id, ke, complete))
+	return s.sendEntityChange(s.declareQueryableMsg(id, ke, complete), wire.IDDeclareQueryable)
 }
 
 // SendUndeclareQueryable sends U_QUERYABLE.
 func (s *Session) SendUndeclareQueryable(id uint32, ke keyexpr.KeyExpr) error {
-	return s.SendControl(s.undeclareMsg(wire.IDUndeclareQueryable, id, ke))
+	return s.sendEntityChange(s.undeclareMsg(wire.IDUndeclareQueryable, id, ke), wire.IDDeclareQueryable)
 }
 
 // DeclareToken records the liveliness token id for replay and sends its

@@ -172,6 +172,19 @@ func (s *Session) broadcast(ctx context.Context, unicastRuntimes []*Runtime, msg
 			return nil, err
 		}
 		sent, err := s.deliverEncoded(ctx, rt, enc, qos)
+		for errors.Is(err, ErrConnectionLost) && rt.isRetired() {
+			// Another link to the peer has replaced this one since the
+			// snapshot was taken.
+			next := s.RuntimeFor(rt.PeerZIDBytes())
+			if next == nil || next == rt {
+				break
+			}
+			rt = next
+			if enc, err = encode(alias != nil && rt.HasAlias(alias)); err != nil {
+				return nil, err
+			}
+			sent, err = s.deliverEncoded(ctx, rt, enc, qos)
+		}
 		if s.multiRuntime && errors.Is(err, ErrConnectionLost) {
 			continue // multicast may still reach the peer
 		}
@@ -298,6 +311,8 @@ func (s *Session) sendOn(ctx context.Context, rt *Runtime, msg Message, qos Send
 // then discarded (sent is false and err nil); any other message waits
 // until there is room, the link closes or ctx is done.
 func (s *Session) deliverEncoded(ctx context.Context, rt *Runtime, encoded []byte, qos SendQoS) (sent bool, err error) {
+	rt.sendMu.RLock()
+	defer rt.sendMu.RUnlock()
 	// A select alone would pick at random between room in the queue and a
 	// link that is already closed.
 	if rt.sendsAreOver() {
@@ -327,6 +342,8 @@ func (s *Session) deliverEncoded(ctx context.Context, rt *Runtime, encoded []byt
 	case <-rt.writerDone:
 		// LinkClosed is not enough: the reader sends too, and would wait
 		// here for its own exit.
+		return false, ErrConnectionLost
+	case <-rt.retired:
 		return false, ErrConnectionLost
 	case <-ctx.Done():
 		return false, ctx.Err()

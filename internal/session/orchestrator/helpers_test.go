@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/keyexpr"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/session/handshake"
@@ -133,6 +134,15 @@ func handshaken(t testing.TB, from, to handshake.Config) (dialled, accepted link
 		t.Fatal(err)
 	}
 	return dialled, accepted
+}
+
+func mustKE(t *testing.T, s string) keyexpr.KeyExpr {
+	t.Helper()
+	ke, err := keyexpr.New(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ke
 }
 
 func isClosed(ch <-chan struct{}) bool {

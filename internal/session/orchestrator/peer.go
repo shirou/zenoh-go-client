@@ -306,8 +306,8 @@ func (o *Orchestrator) runOutboundLoop(endpoints []string) {
 // have linked to the peer again after a loss; that is no reason for this
 // one not to start from its first endpoint.
 func (o *Orchestrator) successorOf(rt *session.Runtime) *session.Runtime {
-	// startRuntimeForPeer holds the lock from shutting the old Runtime down
-	// until it has recorded the new one.
+	// startRuntimeForPeer holds the lock from retiring the old Runtime until
+	// it has recorded the new one.
 	o.peerInstallMu.Lock()
 	defer o.peerInstallMu.Unlock()
 	return rt.Successor
@@ -369,8 +369,7 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 
 	// Serialise the canonical-link decision so two concurrent handshakes
 	// for the same peer cannot both observe an empty registry and both
-	// register. The lock spans Run as well so the loser's link is closed
-	// before any rt.Done observer can register an unregister.
+	// register.
 	o.peerInstallMu.Lock()
 	defer o.peerInstallMu.Unlock()
 
@@ -396,30 +395,46 @@ func (o *Orchestrator) startRuntimeForPeer(lnk link.Link, result *handshake.Resu
 	}
 	if existing != nil {
 		if !newCanonical {
-			// Existing wins. Close our link without ever spinning up a
-			// runtime — that way the remote side, which kept this link's
-			// far end, doesn't see it drop. Hand the surviving runtime
-			// back so a dial-loop caller has something to observe via
-			// Done() instead of dereferencing nil.
-			session.CloseLink(lnk, result)
+			// Existing wins. The peer may have seen this link first, and
+			// use it until it sees the other one. What it sent here can
+			// arrive after something newer on the other link. Hand the surviving
+			// runtime back so a dial-loop caller has something to observe
+			// via Done() instead of dereferencing nil.
+			refused, err := o.inner.Run(session.RunConfig{
+				Link:     lnk,
+				Result:   result,
+				Dispatch: o.inner.DataDispatcherForPeer,
+			})
+			if err != nil { // the session is closed
+				session.CloseLink(lnk, result)
+				return existing, nil
+			}
+			o.peerWG.Go(refused.Retire)
 			return existing, nil
 		}
-		// New connection wins — drop the old one before installing.
-		// It is the same peer, so its declarations stay valid.
-		existing.Shutdown()
 	}
 
-	rt, err := o.inner.Run(session.RunConfig{
+	cfg := session.RunConfig{
 		Link:     lnk,
 		Result:   result,
 		Dispatch: o.inner.NetworkDispatcherForPeer,
-	})
+	}
+	if existing != nil {
+		// What the peer sent on the old link comes first.
+		cfg.ReadAfter = existing.PeerDone()
+	}
+	rt, err := o.inner.Run(cfg)
 	if err != nil {
 		session.CloseLink(lnk, result)
 		return nil, fmt.Errorf("run: %w", err)
 	}
 
 	o.installRuntime(rt)
+	if existing != nil {
+		// New connection wins. It is the same peer, so its declarations
+		// stay valid.
+		o.peerWG.Go(existing.Retire)
+	}
 	if o.gossip != nil {
 		o.gossip.linkUp(rt)
 	}

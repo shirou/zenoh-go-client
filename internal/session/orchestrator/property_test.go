@@ -6,7 +6,9 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/shirou/zenoh-go-client/internal/codec"
 	"github.com/shirou/zenoh-go-client/internal/session"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 	"go.ymotongpoo.com/pbt"
@@ -53,6 +55,67 @@ func TestPeersKeepTheSameLink(t *testing.T) {
 			}
 			if isClosed(rt.LinkClosed) {
 				pt.Errorf("the link that peer %d kept is closed", p)
+			}
+		}
+	})
+}
+
+// TestNothingIsLostBetweenTwoLinks: while two peers that have dialled each other
+// settle on one of the links, everything that either of them sends arrives
+// once.
+func TestNothingIsLostBetweenTwoLinks(t *testing.T) {
+	const perStep = 3
+	pbt.Check(t, func(pt *pbt.T) {
+		type step struct{ peer, link int }
+		steps := pbt.Permutation([]step{{0, 0}, {0, 1}, {1, 0}, {1, 1}}).Draw(pt, "steps")
+
+		peers := [2]*Orchestrator{newBarePeer(zid(1)), newBarePeer(zid(2))}
+		defer closeBare(peers[0])
+		defer closeBare(peers[1])
+		var got [2]chan string
+		for p, o := range peers {
+			got[p] = make(chan string, 100)
+			o.inner.RegisterSubscriber(1, mustKE(t, "**"), func(s session.PushSample) { got[p] <- s.KeyExpr }, session.LocalityAny)
+		}
+		var ends [2][2]linkEnd // by peer, link; peer l has dialled link l
+		for l := range 2 {
+			ends[l][l], ends[1-l][l] = handshaken(t, peers[l].handshakeConfig(), peers[1-l].handshakeConfig())
+		}
+
+		var sent [2][]string // by receiver
+		for i, s := range steps {
+			end, dialled := ends[s.peer][s.link], s.peer == s.link
+			if _, err := peers[s.peer].startRuntimeForPeer(end.lnk, end.result, dialled); err != nil {
+				pt.Fatal(err)
+			}
+			for p, o := range peers {
+				if len(o.inner.SnapshotRuntimes()) == 0 {
+					continue
+				}
+				for n := range perStep {
+					key := fmt.Sprintf("from%d/%d/%d", p, i, n)
+					push := &wire.Push{KeyExpr: wire.WireExpr{Suffix: key}, Body: &wire.PutBody{}}
+					if err := o.inner.Broadcast(t.Context(), push, nil, nil, session.SendQoS{}); err != nil {
+						pt.Fatal(err)
+					}
+					sent[1-p] = append(sent[1-p], key)
+				}
+			}
+		}
+		for p := range peers {
+			var arrived []string
+			for len(arrived) < len(sent[p]) {
+				select {
+				case key := <-got[p]:
+					arrived = append(arrived, key)
+				case <-time.After(waitFor):
+					pt.Fatalf("peer %d got %d of %d: %v", p, len(arrived), len(sent[p]), arrived)
+				}
+			}
+			slices.Sort(arrived)
+			slices.Sort(sent[p])
+			if !slices.Equal(arrived, sent[p]) {
+				pt.Fatalf("peer %d got %v, want %v", p, arrived, sent[p])
 			}
 		}
 	})
@@ -151,16 +214,20 @@ func TestRuntimeRegistryFollowsLinks(t *testing.T) {
 	}, pbt.CheckCoverage())
 }
 
-// drain reads from end in the background. The channel is closed when the link
-// is.
+// drain reads from end in the background, and closes it once the other side
+// says that it is done with the link. The channel is closed when the link is.
 func drain(end linkEnd) <-chan struct{} {
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
 		buf := make([]byte, 1<<16)
 		for {
-			if _, err := end.lnk.ReadBatch(buf); err != nil {
+			n, err := end.lnk.ReadBatch(buf)
+			if err != nil {
 				return
+			}
+			if h, err := codec.NewReader(buf[:n]).DecodeHeader(); err == nil && h.ID == wire.IDTransportClose {
+				_ = end.lnk.Close()
 			}
 		}
 	}()

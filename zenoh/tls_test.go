@@ -39,6 +39,15 @@ func tlsListenConfig(dir string, mtls bool) Config {
 	}}
 }
 
+// TestTLSUnknownKeyIsAnError: a misspelt enable_mtls would otherwise leave a
+// listening peer accepting clients without a certificate.
+func TestTLSUnknownKeyIsAnError(t *testing.T) {
+	_, err := NewConfigFromString(`{ transport: { link: { tls: { enable_mlts: true } } } }`)
+	if err == nil || !strings.Contains(err.Error(), "transport/link/tls/enable_mlts") {
+		t.Errorf("err = %v, want one that names the key", err)
+	}
+}
+
 // TestInsertJSON5TLS writes each transport/link/tls key on its own and
 // checks it lands in its own field, catching a handler wired to the wrong
 // one, then checks the null handling zenohd's DEFAULT_CONFIG.json5 relies on.

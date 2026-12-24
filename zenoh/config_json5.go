@@ -65,13 +65,16 @@ const (
 	keyEnableMTLS               = "enable_mtls"
 	keyVerifyNameOnConnect      = "verify_name_on_connect"
 	keyCloseLinkOnExpiration    = "close_link_on_expiration"
+	keyUsePublicPKI             = "use_public_pki"
+	keySoSndbuf                 = "so_sndbuf"
+	keySoRcvbuf                 = "so_rcvbuf"
 )
 
 // NewConfigFromString parses a JSON5 config document into a Config, using
 // the same key names as zenoh-rust's `DEFAULT_CONFIG.json5`. Keys the pure-Go
 // client does not yet understand are silently ignored; keys with the wrong
-// value type surface as an error. So does a key directly under transport/link
-// or transport/auth/usrpwd that zenoh-rust does not have either.
+// value type surface as an error. So does a key directly under transport/link,
+// transport/link/tls or transport/auth/usrpwd that no zenoh-rust since 1.0 has.
 //
 // Currently recognised keys:
 //
@@ -418,7 +421,8 @@ var transportHandlers = subtree{
 		keyTCP:       ignored,
 		keyUnixpipe:  ignored,
 		keyProtocols: set(parseProtocols, func(c *Config, ps []string) { c.Protocols = ps }),
-		keyTLS: subtree{
+		// A misspelt enable_mtls would leave any client accepted.
+		keyTLS: strictSubtree{
 			keyRootCACertificate:        tlsString(func(t *TLSConfig) *string { return &t.RootCACertificate }),
 			keyRootCACertificateBase64:  tlsString(func(t *TLSConfig) *string { return &t.RootCACertificateBase64 }),
 			keyListenCertificate:        tlsString(func(t *TLSConfig) *string { return &t.ListenCertificate }),
@@ -432,6 +436,9 @@ var transportHandlers = subtree{
 			keyEnableMTLS:               tlsBool(func(t *TLSConfig, b bool) { t.EnableMTLS = b }),
 			keyVerifyNameOnConnect:      tlsBool(func(t *TLSConfig, b bool) { t.SkipNameVerification = !b }),
 			keyCloseLinkOnExpiration:    tlsBool(func(t *TLSConfig, b bool) { t.CloseLinkOnExpiration = b }),
+			keyUsePublicPKI:             ignored,
+			keySoSndbuf:                 ignored,
+			keySoRcvbuf:                 ignored,
 		},
 	},
 	keyAuth: subtree{

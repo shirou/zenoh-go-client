@@ -25,6 +25,7 @@
         close_link_on_expiration: true,
         so_sndbuf: null,
         so_rcvbuf: null,
+        use_public_pki: false,
       },
     },
   },

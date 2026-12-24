@@ -282,7 +282,7 @@ func (g *gossip) dial(h scout.Hello) {
 		g.o.inner.Logger().Debug("gossip: too many nodes, one ignored", "peer", h.ZID, "limit", maxHeard)
 		return
 	}
-	if h.Locators = dialableLocators(h.Locators); len(h.Locators) == 0 {
+	if h.Locators = g.o.dialableLocators(h.Locators); len(h.Locators) == 0 {
 		delete(g.heard, key) // it no longer listens where it did
 		return
 	}

@@ -37,6 +37,7 @@ const (
 	keyAutoconnect          = "autoconnect"
 	keyTransport            = "transport"
 	keyLink                 = "link"
+	keyProtocols            = "protocols"
 	keyTLS                  = "tls"
 	keyAuth                 = "auth"
 	keyUsrPwd               = "usrpwd"
@@ -88,6 +89,7 @@ const (
 //	scouting/gossip/autoconnect             // []string of roles, per role
 //	transport/unicast/compression/enabled             // bool
 //	transport/multicast/qos/enabled                   // bool
+//	transport/link/protocols                          // []string, or null for all
 //	transport/link/tls/root_ca_certificate[_base64]   // string
 //	transport/link/tls/listen_certificate[_base64]    // string
 //	transport/link/tls/listen_private_key[_base64]    // string
@@ -390,6 +392,7 @@ var transportHandlers = subtree{
 		},
 	},
 	keyLink: subtree{
+		keyProtocols: set(parseProtocols, func(c *Config, ps []string) { c.Protocols = ps }),
 		keyTLS: subtree{
 			keyRootCACertificate:        tlsString(func(t *TLSConfig) *string { return &t.RootCACertificate }),
 			keyRootCACertificateBase64:  tlsString(func(t *TLSConfig) *string { return &t.RootCACertificateBase64 }),
@@ -504,6 +507,23 @@ func parseConnectEndpoints(v any, p string, keepGroups bool) (eps []string, grou
 		}
 	}
 	return eps, groups, nil
+}
+
+// parseProtocols coerces the list of allowed protocols. null, which stands for
+// "all" in zenoh-rust, gives nil.
+func parseProtocols(v any, p string) ([]string, error) {
+	if v == nil {
+		return nil, nil
+	}
+	ps, err := asStringSlice(v, p)
+	if err != nil {
+		return nil, err
+	}
+	// zenoh-rust allows nothing then, which leaves the session without links.
+	if len(ps) == 0 {
+		return nil, fmt.Errorf("zenoh: %s: empty list; omit the key or use null to allow all protocols", p)
+	}
+	return ps, nil
 }
 
 // parseAutoconnect coerces an array of role names ("router", "peer",

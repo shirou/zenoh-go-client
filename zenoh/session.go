@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -83,6 +84,10 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	if err := validateNamespace(cfg.Namespace); err != nil {
 		return nil, err
 	}
+	protocols, err := cfg.allowedSchemes()
+	if err != nil {
+		return nil, err
+	}
 	linkCfg, err := buildLinkConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -104,12 +109,15 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 	inner := session.New(innerOpts...)
 	s.inner = inner
 
+	// The endpoints are copied: a reconnect must not use one that the caller
+	// changed after allowedSchemes checked it.
 	ocfg := orchestrator.Config{
 		Peer:            cfg.Mode == ModePeer,
 		ZID:             zid.toWireID(),
 		WhatAmI:         wire.WhatAmI(cfg.Mode.AsWhatAmI()),
-		ListenEndpoints: cfg.ListenEndpoints,
+		ListenEndpoints: slices.Clone(cfg.ListenEndpoints),
 		Link:            linkCfg,
+		Protocols:       protocols,
 		UsrPwd:          usrpwd,
 		Compression:     cfg.Compression,
 		Reconnect:       reconnectConfigFromUser(cfg),
@@ -117,9 +125,9 @@ func Open(ctx context.Context, cfg Config) (*Session, error) {
 		MulticastQoS:    cfg.MulticastQoS,
 	}
 	if cfg.Mode == ModePeer {
-		ocfg.Endpoints = cfg.Endpoints
+		ocfg.Endpoints = slices.Clone(cfg.Endpoints)
 		for _, group := range cfg.OneOfEndpoints {
-			ocfg.OneOfEndpoints = append(ocfg.OneOfEndpoints, group)
+			ocfg.OneOfEndpoints = append(ocfg.OneOfEndpoints, slices.Clone(group))
 		}
 	} else {
 		// A client has one link in any case, so groups make no difference.

@@ -5,11 +5,13 @@ import "strings"
 // Intersects reports whether the two key expressions share at least one
 // concrete key in common.
 func (k KeyExpr) Intersects(other KeyExpr) bool {
-	// Fast path: two wildcard-free KEs intersect iff they are equal.
-	// Router forwarding for concrete PUSH keys against concrete subscriber
-	// keys lands here most often.
-	if !hasWildcard(k.s) && !hasWildcard(other.s) {
-		return k.s == other.s
+	// Most subscribers do not match a given key, and most of those differ
+	// from it in a literal chunk before any wildcard.
+	if k.s == other.s {
+		return true
+	}
+	if literalsDiffer(k.s, other.s) {
+		return false
 	}
 	switch {
 	case !strings.Contains(other.s, doubleWild):
@@ -20,7 +22,25 @@ func (k KeyExpr) Intersects(other KeyExpr) bool {
 	return intersectChunks(strings.Split(k.s, delimiter), strings.Split(other.s, delimiter))
 }
 
-func hasWildcard(s string) bool { return strings.IndexByte(s, '*') >= 0 }
+// literalsDiffer reports whether a and b differ in a chunk that has no
+// wildcard in either and comes before every wildcard of both. They have no
+// common key then. If it returns false they still may have none.
+func literalsDiffer(a, b string) bool {
+	i := 0
+	for i < len(a) && i < len(b) && a[i] == b[i] {
+		if a[i] == '*' {
+			return false
+		}
+		i++
+	}
+	// The chunks that contain position i start alike.
+	aRest, _ := splitChunk(a[i:])
+	bRest, _ := splitChunk(b[i:])
+	if strings.IndexByte(aRest, '*') >= 0 || strings.IndexByte(bRest, '*') >= 0 {
+		return false
+	}
+	return aRest != bRest
+}
 
 // intersectChunks reports whether a and b, which can both contain `**`,
 // match a common key. It takes time proportional to len(a)*len(b).

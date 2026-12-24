@@ -287,7 +287,7 @@ type tlsLink struct {
 }
 
 func newTLSLink(tc *tls.Conn, loc locator.Locator, closeOnExpiration bool) *tlsLink {
-	return &tlsLink{streamLink: streamLink{conn: tc, loc: loc}, tc: tc, closeOnExpiration: closeOnExpiration}
+	return &tlsLink{streamLink: *newStreamLink(tc, loc), tc: tc, closeOnExpiration: closeOnExpiration}
 }
 
 func (l *tlsLink) ReadBatch(buf []byte) (int, error) {

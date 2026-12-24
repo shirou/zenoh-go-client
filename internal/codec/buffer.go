@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"sync"
 )
 
 // ErrUnexpectedEOF is returned when a decoder runs out of bytes.
@@ -87,12 +88,28 @@ type Encoder interface {
 // caller owns. It is the usual way to turn a single wire message into
 // bytes for a FRAME body, a FRAGMENT source, or a raw batch.
 func EncodeToBytes(msg Encoder) ([]byte, error) {
-	w := NewWriter(256)
-	if err := msg.EncodeTo(w); err != nil {
+	w := scratchWriters.Get().(*Writer)
+	defer scratchWriters.Put(w)
+	scratch := w.buf[:0]
+	w.buf = scratch
+	err := msg.EncodeTo(w)
+	out := w.buf
+	w.buf = scratch
+	if err != nil {
 		return nil, err
 	}
-	return bytes.Clone(w.Bytes()), nil
+	if cap(out) > cap(scratch) {
+		// It outgrew the scratch buffer, so nothing else refers to it. A
+		// copy would double the cost of a large payload.
+		return out, nil
+	}
+	return bytes.Clone(out), nil
 }
+
+// scratchWriters holds Writers whose buffer has the capacity scratchSize.
+var scratchWriters = sync.Pool{New: func() any { return NewWriter(scratchSize) }}
+
+const scratchSize = 1024
 
 // Reader is a read cursor over a byte slice.
 //

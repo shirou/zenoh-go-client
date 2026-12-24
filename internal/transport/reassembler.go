@@ -76,8 +76,8 @@ var ErrReassemblySNGap = fmt.Errorf("reassembler: fragment seq_num gap")
 // Push consumes one FRAGMENT. If the fragment completes a message (More=false),
 // the full encoded bytes are returned; otherwise the returned slice is nil.
 //
-// Callers pass the fragment body by reference (aliased). When Push returns
-// a completed-message slice, it is freshly allocated and the caller owns it.
+// Callers pass the fragment body by reference (aliased). A completed message
+// aliases the lane's buffer: it is valid until the next Push on that lane.
 func (r *Reassembler) Push(lane LaneKey, seqNum uint64, more bool, body []byte) ([]byte, error) {
 	st, ok := r.lanes[lane]
 	if !ok {
@@ -111,8 +111,8 @@ func (r *Reassembler) Push(lane LaneKey, seqNum uint64, more bool, body []byte) 
 		return nil, nil
 	}
 
-	// Completed — hand out a fresh copy, reset state.
-	out := bytes.Clone(st.buf.Bytes())
+	// Completed. clear keeps the bytes; only the next Push overwrites them.
+	out := st.buf.Bytes()
 	r.clear(st)
 	return out, nil
 }

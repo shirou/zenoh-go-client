@@ -158,7 +158,11 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 
 	// Unicast fan-out, plus build the peer-ZID set the multicast skip
 	// uses to detect "every multicast peer is also a unicast peer".
-	unicastPeers := make(map[string]struct{}, len(unicastRuntimes))
+	var unicastPeers map[string]struct{}
+	if len(multicastRuntimes) > 0 {
+		unicastPeers = make(map[string]struct{}, len(unicastRuntimes))
+	}
+	reached = unicastRuntimes[:0] // filtered in place; the snapshot is ours
 	var firstErr error
 	unicastDelivered := 0
 	for _, rt := range unicastRuntimes {
@@ -170,7 +174,9 @@ func (s *Session) broadcast(ctx context.Context, msg, aliasedMsg Message, alias 
 		if s.multiRuntime && errors.Is(err, ErrConnectionLost) {
 			continue // multicast may still reach the peer
 		}
-		unicastPeers[string(rt.PeerZIDBytes())] = struct{}{}
+		if unicastPeers != nil {
+			unicastPeers[string(rt.PeerZIDBytes())] = struct{}{}
+		}
 		if err != nil {
 			if firstErr == nil {
 				firstErr = err
@@ -297,13 +303,14 @@ func (s *Session) deliverEncoded(ctx context.Context, rt *Runtime, encoded []byt
 		return false, ErrConnectionLost
 	}
 	item := qos.outbound(encoded)
+	// Usually there is room, and this is much cheaper than the select below.
+	select {
+	case rt.OutQ <- item:
+		return true, nil
+	default:
+	}
 	var giveUp <-chan time.Time
 	if qos.droppable() {
-		select {
-		case rt.OutQ <- item:
-			return true, nil
-		default:
-		}
 		timer := time.NewTimer(waitBeforeDrop)
 		defer timer.Stop()
 		giveUp = timer.C

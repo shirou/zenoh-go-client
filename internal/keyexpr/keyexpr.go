@@ -53,7 +53,30 @@ func (k KeyExpr) IsZero() bool { return k.s == "" }
 // Canonicalisation guarantees set equality ↔ string equality.
 func (k KeyExpr) Equal(o KeyExpr) bool { return k.s == o.s }
 
+// isPlain reports whether s is a valid key expression without wildcards. It
+// looks at each byte once, as every received message has its key validated.
+// Otherwise s may still be valid, which validate finds out.
+func isPlain(s string) bool {
+	prev := byte('/')
+	for i := range len(s) {
+		c := s[i]
+		switch c {
+		case '*', '$', '#', '?':
+			return false
+		case '/':
+			if prev == '/' {
+				return false
+			}
+		}
+		prev = c
+	}
+	return prev != '/'
+}
+
 func validate(s string) error {
+	if isPlain(s) {
+		return nil
+	}
 	if s == "" {
 		return fmt.Errorf("keyexpr: empty")
 	}

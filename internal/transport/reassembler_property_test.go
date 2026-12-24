@@ -15,8 +15,9 @@ import (
 // gathered so far and the seq_num expected next. Most fragments carry
 // the expected seq_num so that messages complete; the others open a
 // gap. Bodies are overwritten after each Push, as the reader reuses its
-// batch buffer, and a delivered message must not change afterwards, so
-// it may share memory neither with the bodies nor with the lane buffer.
+// batch buffer, and a delivered message must not change before the next
+// Push on its lane, so it may share memory neither with the bodies nor with
+// the buffers of other lanes.
 
 var reassemblyLanes = []LaneKey{
 	{Priority: 5, Reliable: true},
@@ -75,8 +76,9 @@ func TestReassemblerFollowsModel(t *testing.T) {
 			r       *Reassembler
 			maxSize int
 			mask    uint64
-			// Messages delivered so far, checked after every Push.
-			outs []delivered
+			// The message each lane delivered in its last Push, if any,
+			// checked after every Push on another lane.
+			outs map[LaneKey]delivered
 			// Seen while the program runs, for the coverage checks.
 			multi, wrapped, gap, tooLarge, interleaved bool
 		)
@@ -106,18 +108,19 @@ func TestReassemblerFollowsModel(t *testing.T) {
 				return pbt.Command{Name: "push", Args: []any{lane, sn, more, body},
 					Run: func(pbt.Env) any {
 						in := bytes.Clone(body)
+						delete(outs, lane)
 						out, err := r.Push(lane, sn, more, in)
 						for i := range in {
 							in[i] ^= 0xFF
 						}
 						res := pushResult{out: bytes.Clone(out), err: err}
-						for i, d := range outs {
+						for l, d := range outs {
 							if !bytes.Equal(d.out, d.copy) {
-								res.changed = fmt.Sprintf("delivered message %d is now %x, was %x", i, d.out, d.copy)
+								res.changed = fmt.Sprintf("message delivered on lane %+v is now %x, was %x", l, d.out, d.copy)
 							}
 						}
 						if out != nil {
-							outs = append(outs, delivered{out, bytes.Clone(out)})
+							outs[lane] = delivered{out, bytes.Clone(out)}
 						}
 						return res
 					},
@@ -164,7 +167,7 @@ func TestReassemblerFollowsModel(t *testing.T) {
 		}).Draw(t, "cmds")
 
 		r = NewReassembler(maxSize, snMask)
-		outs = nil
+		outs = map[LaneKey]delivered{}
 		prog.RunSequential(t)
 		t.Cover(multi, 15, "a message of several fragments")
 		t.Cover(wrapped, 5, "seq_num wraps inside a message")

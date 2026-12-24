@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // MaxBatchSize is the largest single batch size on stream-framed transports.
@@ -18,21 +19,28 @@ const StreamLengthSize = 2
 // ErrBatchTooLarge is returned when trying to frame a batch larger than MaxBatchSize.
 var ErrBatchTooLarge = errors.New("codec: batch exceeds u16 length prefix")
 
-// EncodeStreamBatch writes [u16 LE length][batch...] to w.
+// EncodeStreamBatch writes [u16 LE length][batch...] to w in one Write.
 // Returns ErrBatchTooLarge if len(batch) > MaxBatchSize.
 func EncodeStreamBatch(w io.Writer, batch []byte) error {
+	framed, err := AppendStreamBatch(nil, batch)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(framed)
+	return err
+}
+
+// AppendStreamBatch appends [u16 LE length][batch...] to dst. Prefix and
+// batch should reach the connection in one Write: on TCP without Nagle, or
+// on TLS, a separate prefix is a packet or record of its own, and wakes the
+// receiver once more.
+func AppendStreamBatch(dst, batch []byte) ([]byte, error) {
 	if len(batch) > MaxBatchSize {
-		return fmt.Errorf("%w: got %d", ErrBatchTooLarge, len(batch))
+		return dst, fmt.Errorf("%w: got %d", ErrBatchTooLarge, len(batch))
 	}
-	var hdr [2]byte
-	binary.LittleEndian.PutUint16(hdr[:], uint16(len(batch)))
-	if _, err := w.Write(hdr[:]); err != nil {
-		return err
-	}
-	if _, err := w.Write(batch); err != nil {
-		return err
-	}
-	return nil
+	dst = slices.Grow(dst, StreamLengthSize+len(batch))
+	dst = binary.LittleEndian.AppendUint16(dst, uint16(len(batch)))
+	return append(dst, batch...), nil
 }
 
 // ReadStreamBatch reads a length-prefixed batch into buf and returns its

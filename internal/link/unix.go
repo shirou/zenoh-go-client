@@ -33,7 +33,7 @@ func (unixDialer) Dial(ctx context.Context, loc locator.Locator, _ LinkConfig) (
 	if err != nil {
 		return nil, fmt.Errorf("%s dial %q: %w", loc.Scheme, loc.Address, err)
 	}
-	return &streamLink{conn: conn, loc: loc}, nil
+	return newStreamLink(conn, loc), nil
 }
 
 type unixListenerFactory struct{}

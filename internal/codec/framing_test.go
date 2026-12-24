@@ -59,3 +59,22 @@ func TestReadStreamBatchTruncated(t *testing.T) {
 		t.Errorf("expected io.ErrUnexpectedEOF, got %v", err)
 	}
 }
+
+// writeCounter counts Write calls.
+type writeCounter struct{ writes int }
+
+func (w *writeCounter) Write(p []byte) (int, error) {
+	w.writes++
+	return len(p), nil
+}
+
+// A length prefix written on its own would be a packet of its own.
+func TestEncodeStreamBatchWritesOnce(t *testing.T) {
+	var w writeCounter
+	if err := EncodeStreamBatch(&w, []byte("batch")); err != nil {
+		t.Fatal(err)
+	}
+	if w.writes != 1 {
+		t.Errorf("%d writes for one batch, want 1", w.writes)
+	}
+}

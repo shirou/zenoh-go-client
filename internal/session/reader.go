@@ -161,7 +161,8 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 					cfg.Reassembler.Skip(lane)
 				}
 			}
-			// Reassembler owns the body copy on completion.
+			// complete stays valid during the dispatch below, which is all
+			// that a FRAME body in the read buffer gets, too.
 			complete, err := cfg.Reassembler.Push(lane, frag.SeqNum, frag.More, frag.Body)
 			if err != nil {
 				cfg.Logger.Warn("reader: fragment reassembly reset", "err", err, "lane", lane)

@@ -38,6 +38,10 @@ const (
 	keyTransport            = "transport"
 	keyLink                 = "link"
 	keyProtocols            = "protocols"
+	keyTx                   = "tx"
+	keyRx                   = "rx"
+	keyTCP                  = "tcp"
+	keyUnixpipe             = "unixpipe"
 	keyTLS                  = "tls"
 	keyAuth                 = "auth"
 	keyUsrPwd               = "usrpwd"
@@ -66,7 +70,8 @@ const (
 // NewConfigFromString parses a JSON5 config document into a Config, using
 // the same key names as zenoh-rust's `DEFAULT_CONFIG.json5`. Keys the pure-Go
 // client does not yet understand are silently ignored; keys with the wrong
-// value type surface as an error.
+// value type surface as an error. So does a key directly under transport/link
+// or transport/auth/usrpwd that zenoh-rust does not have either.
 //
 // Currently recognised keys:
 //
@@ -141,6 +146,8 @@ func NewConfigFromFile(path string) (Config, error) {
 // "scouting/multicast/enabled" or "connect/endpoints"). An unknown top-level
 // or nested segment returns an error so typos are caught eagerly.
 //
+// On an error c is unchanged.
+//
 // A value given per role is resolved with the Mode c has at the time, so
 // insert "mode" first.
 func (c *Config) InsertJSON5(keyPath, jsonValue string) error {
@@ -152,13 +159,21 @@ func (c *Config) InsertJSON5(keyPath, jsonValue string) error {
 	if len(segs) == 0 || segs[0] == "" {
 		return fmt.Errorf("zenoh: InsertJSON5: empty key path")
 	}
-	return applyKey(c, segs, v)
+	// An object can fail after some of its keys were applied, which could
+	// have lifted a restriction.
+	out := *c
+	if err := applyKey(&out, segs, v); err != nil {
+		return err
+	}
+	*c = out
+	return nil
 }
 
 // applyConfig walks a parsed JSON5 root and populates c. Unknown top-level
-// or nested keys are ignored so a config aimed at zenoh-rust (which defines
-// many more keys than we implement) can be fed in without modification; a
-// value of the wrong shape at a recognised key is always an error.
+// or nested keys are ignored, except in a strictSubtree, so a config aimed
+// at zenoh-rust (which defines many more keys than we implement) can be fed
+// in without modification; a value of the wrong shape at a recognised key is
+// always an error.
 //
 // InsertJSON5 follows the same walker but rejects unknown leaf keys because
 // callers addressing a specific path almost always mean to type a key we
@@ -255,6 +270,11 @@ func asSubtree(n any) (tree subtree, strict, ok bool) {
 	}
 	return nil, false, false
 }
+
+// ignored is the leaf of a key in a strictSubtree that zenoh-rust knows and
+// this client does not. It is treated like an unknown key elsewhere: ignored
+// in a document, an error in InsertJSON5.
+var ignored leaf = func(_ *Config, _ any, p string) error { return unknownKeyError{p} }
 
 // set is a leaf that stores what parse makes of the value.
 func set[T any](parse func(v any, path string) (T, error), store func(*Config, T)) leaf {
@@ -391,7 +411,12 @@ var transportHandlers = subtree{
 			keyEnabled: set(asBool, func(c *Config, b bool) { c.MulticastQoS = b }),
 		},
 	},
-	keyLink: subtree{
+	// A misspelt protocols would leave every protocol allowed.
+	keyLink: strictSubtree{
+		keyTx:        ignored,
+		keyRx:        ignored,
+		keyTCP:       ignored,
+		keyUnixpipe:  ignored,
 		keyProtocols: set(parseProtocols, func(c *Config, ps []string) { c.Protocols = ps }),
 		keyTLS: subtree{
 			keyRootCACertificate:        tlsString(func(t *TLSConfig) *string { return &t.RootCACertificate }),

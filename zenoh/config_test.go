@@ -293,6 +293,7 @@ func TestInsertJSON5Errors(t *testing.T) {
 		"empty-path":          {"", `1`},
 		"bad-json5":           {"connect/endpoints", `[`},
 		"type-mismatch":       {"connect/endpoints", `42`},
+		"ignored-link-leaf":   {"transport/link/tx", `{}`},
 		"unknown-tls-leaf":    {"transport/link/tls/nonsense", `true`},
 	}
 	for name, c := range cases {

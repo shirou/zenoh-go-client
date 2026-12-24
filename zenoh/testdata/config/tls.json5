@@ -9,6 +9,9 @@
     unicast: { lowlatency: false },
     link: {
       tx: { lease: 10000 },
+      rx: { buffer_size: 65535 },
+      tcp: { so_sndbuf: null },
+      unixpipe: { file_access_mask: null },
       tls: {
         root_ca_certificate: "/etc/zenoh/ca.pem",
         listen_private_key: "/etc/zenoh/server-key.pem",

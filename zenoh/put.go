@@ -151,9 +151,8 @@ func (s *Session) enqueuePush(ctx context.Context, keyExpr KeyExpr, body wire.Pu
 	if alias == nil {
 		return mapSendErr(s.inner.Broadcast(ctx, push, nil, nil, qos))
 	}
-	aliased := *push
-	aliased.KeyExpr = aliasedWire(alias)
-	return mapSendErr(s.inner.Broadcast(ctx, push, &aliased, alias, qos))
+	aliased := &wire.Push{KeyExpr: aliasedWire(alias), Body: body, Extensions: exts}
+	return mapSendErr(s.inner.Broadcast(ctx, push, aliased, alias, qos))
 }
 
 // dispatchLocalPush builds a PushSample from the same body bytes the

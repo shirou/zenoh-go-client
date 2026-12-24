@@ -36,7 +36,7 @@ func expectRepliesClosed(t *testing.T, replies <-chan Reply) {
 	}
 }
 
-func mustKeyExpr(t *testing.T, s string) KeyExpr {
+func mustKeyExpr(t testing.TB, s string) KeyExpr {
 	t.Helper()
 	ke, err := NewKeyExpr(s)
 	if err != nil {
@@ -84,7 +84,7 @@ var noScouting = ScoutingConfig{MulticastMode: MulticastOff, Gossip: GossipConfi
 
 // openPeer opens a peer-mode session that listens on endpoint and does
 // not scout. cfg holds its other settings.
-func openPeer(t *testing.T, endpoint string, cfg Config) *Session {
+func openPeer(t testing.TB, endpoint string, cfg Config) *Session {
 	t.Helper()
 	cfg.Mode = ModePeer
 	cfg.ListenEndpoints = []string{endpoint}
@@ -93,7 +93,7 @@ func openPeer(t *testing.T, endpoint string, cfg Config) *Session {
 }
 
 // mustOpen opens a session that is closed when the test ends.
-func mustOpen(t *testing.T, cfg Config) *Session {
+func mustOpen(t testing.TB, cfg Config) *Session {
 	t.Helper()
 	s, err := tryOpen(cfg)
 	if err != nil {
@@ -111,7 +111,7 @@ func tryOpen(cfg Config) (*Session, error) {
 
 // openClientPeer opens a peer listening on endpoint and a client connected
 // to it. The configs hold their other settings.
-func openClientPeer(t *testing.T, endpoint string, clientCfg, peerCfg Config) (client, peer *Session) {
+func openClientPeer(t testing.TB, endpoint string, clientCfg, peerCfg Config) (client, peer *Session) {
 	t.Helper()
 	peer = openPeer(t, endpoint, peerCfg)
 	clientCfg.Endpoints = []string{endpoint}
@@ -123,7 +123,7 @@ func openClientPeer(t *testing.T, endpoint string, clientCfg, peerCfg Config) (c
 }
 
 // waitRuntimes waits until s has n links.
-func waitRuntimes(t *testing.T, s *Session, n int) {
+func waitRuntimes(t testing.TB, s *Session, n int) {
 	t.Helper()
 	if err := waitForCondition(2*time.Second, func() bool { return countRuntimes(s) == n }); err != nil {
 		t.Fatalf("session has %d links, want %d", countRuntimes(s), n)
@@ -172,7 +172,7 @@ func checkRemoteLocator(t *testing.T, client *Session, want string) {
 // out of it, and closes the socket so the test peer can re-bind it. Used
 // to discover a free port before bringing up two co-operating peer
 // sessions.
-func peerListenAddr(t *testing.T) string {
+func peerListenAddr(t testing.TB) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

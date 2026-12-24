@@ -65,7 +65,8 @@ func (p *Publisher) Put(payload ZBytes, perCallOpts *PublisherOptions) error {
 		return ErrAlreadyDropped
 	}
 	defer p.alias.end(p.session)
-	return p.session.Put(p.keyExpr, payload, p.mergeOptions(perCallOpts, alias))
+	opts := p.mergeOptions(perCallOpts, alias)
+	return p.session.Put(p.keyExpr, payload, &opts)
 }
 
 // Delete emits a DEL sample on the publisher's key expression.
@@ -75,7 +76,8 @@ func (p *Publisher) Delete(perCallOpts *PublisherOptions) error {
 		return ErrAlreadyDropped
 	}
 	defer p.alias.end(p.session)
-	return p.session.Delete(p.keyExpr, p.mergeOptions(perCallOpts, alias))
+	opts := p.mergeOptions(perCallOpts, alias)
+	return p.session.Delete(p.keyExpr, &opts)
 }
 
 // Drop undeclares the publisher and ends its matching listeners. Safe to
@@ -93,11 +95,11 @@ func (p *Publisher) Drop() {
 
 // mergeOptions overlays per-call options on the publisher defaults.
 // Uses the Has* flags to distinguish "unset" from "zero-valued".
-func (p *Publisher) mergeOptions(perCall *PublisherOptions, alias *session.LocalAlias) *PutOptions {
+func (p *Publisher) mergeOptions(perCall *PublisherOptions, alias *session.LocalAlias) PutOptions {
 	merged := p.options
 	merged.alias = alias
 	if perCall == nil {
-		return &merged
+		return merged
 	}
 	if perCall.HasEncoding {
 		merged.Encoding, merged.HasEncoding = perCall.Encoding, true
@@ -129,5 +131,5 @@ func (p *Publisher) mergeOptions(perCall *PublisherOptions, alias *session.Local
 	if perCall.TimestampInstrumentation != (TimestampInstrumentation{}) {
 		merged.TimestampInstrumentation = perCall.TimestampInstrumentation
 	}
-	return &merged
+	return merged
 }

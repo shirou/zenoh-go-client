@@ -1,6 +1,7 @@
 package link
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"net"
@@ -15,14 +16,31 @@ import (
 type streamLink struct {
 	conn net.Conn
 	loc  locator.Locator
+	r    *bufio.Reader // only the reader uses it
+	wbuf []byte        // only the writer uses it
+}
+
+// readBufferSize lets one read fetch the length prefix along with a small
+// batch, or several. The rest of a batch that is larger goes directly into
+// the caller's buffer.
+const readBufferSize = 16 << 10
+
+func newStreamLink(conn net.Conn, loc locator.Locator) *streamLink {
+	return &streamLink{conn: conn, loc: loc, r: bufio.NewReaderSize(conn, readBufferSize)}
 }
 
 func (l *streamLink) ReadBatch(buf []byte) (int, error) {
-	return codec.ReadStreamBatch(l.conn, buf)
+	return codec.ReadStreamBatch(l.r, buf)
 }
 
 func (l *streamLink) WriteBatch(batch []byte) error {
-	return codec.EncodeStreamBatch(l.conn, batch)
+	framed, err := codec.AppendStreamBatch(l.wbuf[:0], batch)
+	if err != nil {
+		return err
+	}
+	l.wbuf = framed
+	_, err = l.conn.Write(framed)
+	return err
 }
 
 func (l *streamLink) Close() error { return l.conn.Close() }
@@ -63,7 +81,7 @@ func (l *streamListener) Accept(ctx context.Context) (Link, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &streamLink{conn: c, loc: l.remote(c)}, nil
+	return newStreamLink(c, l.remote(c)), nil
 }
 
 // acceptConn waits for one inbound connection, with Nagle disabled if it

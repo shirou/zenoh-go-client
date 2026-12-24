@@ -22,7 +22,7 @@ func (tcpDialer) Dial(ctx context.Context, loc locator.Locator, _ LinkConfig) (L
 	if err != nil {
 		return nil, fmt.Errorf("tcp dial %q: %w", loc.Address, err)
 	}
-	return &streamLink{conn: conn, loc: loc}, nil
+	return newStreamLink(conn, loc), nil
 }
 
 func dialTCPConn(ctx context.Context, addr string) (net.Conn, error) {

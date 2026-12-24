@@ -48,7 +48,7 @@ func TestOnRequestCopiesAttachment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.onRequest(req, wire.ZenohID{Bytes: []byte{1}}, newRemoteAliases()); err != nil {
+	if err := s.onRequest(req, nil, newRemoteAliases()); err != nil {
 		t.Fatal(err)
 	}
 	scribble(buf)

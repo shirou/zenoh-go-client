@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/locator"
@@ -79,7 +80,7 @@ func (o *Orchestrator) onHello(h scout.Hello) {
 	if h.Synthesised {
 		return
 	}
-	if h.Locators = dialableLocators(h.Locators); len(h.Locators) == 0 {
+	if h.Locators = o.dialableLocators(h.Locators); len(h.Locators) == 0 {
 		return
 	}
 	o.startDiscoveredDial(string(h.ZID.Bytes), func() {
@@ -117,8 +118,8 @@ func (o *Orchestrator) startDiscoveredDial(zid string, dial func()) bool {
 //
 // Unix socket locators are not: a HELLO can come from another host, and its
 // socket path would name a file on this one. Nor are those of the schemes
-// without a working dialer.
-func dialableLocators(locators []string) []string {
+// without a working dialer, or that Config.Protocols does not allow.
+func (o *Orchestrator) dialableLocators(locators []string) []string {
 	var out []string
 	for _, ep := range locators {
 		loc, err := locator.Parse(ep)
@@ -127,6 +128,10 @@ func dialableLocators(locators []string) []string {
 		}
 		switch loc.Scheme {
 		case locator.SchemeUnix, locator.SchemeQUIC, locator.SchemeSerial:
+			continue
+		}
+		if o.cfg.Protocols != nil && !slices.Contains(o.cfg.Protocols, loc.Scheme) {
+			o.inner.Logger().Debug("discovered locator ignored: protocol not allowed", "endpoint", ep)
 			continue
 		}
 		out = append(out, ep)
@@ -145,7 +150,7 @@ func (o *Orchestrator) DialDiscoveredPeer(h scout.Hello) {
 // after until, unless that is zero.
 func (o *Orchestrator) dialDiscoveredUntil(h scout.Hello, until time.Time) {
 	closeCtx := o.userCloseCtx()
-	for _, ep := range dialableLocators(h.Locators) {
+	for _, ep := range o.dialableLocators(h.Locators) {
 		select {
 		case <-closeCtx.Done():
 			return

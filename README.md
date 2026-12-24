@@ -234,11 +234,36 @@ Runnable variants live under [`examples/`](examples/):
     this is `ReplyKeyExprAny`
   - `AllowedDestination`, `SourceInfo`
 - A Get also reaches matching Queryables of its own session
-- `DeclareQueryable` with `Complete` and `AllowedOrigin` options
-- `Query.Reply` / `ReplyDel` (optional reply `Attachment`) / `ReplyErr`; the
-  query ends when the handler returns
+- `DeclareQueryable` with `Complete` and `AllowedOrigin` options. It handles one
+  query at a time, and each ends when the callback returns
+- `DeclareQueryableWithHandler` takes a `Handler[*Query]`, for queries that are
+  [answered later or in parallel](#answering-queries-later)
+- `Query.Reply` / `ReplyDel` (optional reply `Attachment`) / `ReplyErr`
+- A query that finds the queue of a queryable full gets an error reply
 - `Session.DeclareQuerier` — for repeated Gets on one key with the same
   options
+
+#### Answering queries later
+
+With `DeclareQueryableWithHandler` a query stays open until `Query.Drop`, so any
+goroutine can answer it:
+
+```go
+qbl, _ := session.DeclareQueryableWithHandler(ke, zenoh.NewFifoChannel[*zenoh.Query](64), nil)
+defer qbl.Drop()
+
+for range 8 { // workers
+	go func() {
+		for q := range qbl.Handler() {
+			_ = q.Reply(q.KeyExpr(), lookUp(q.KeyExpr()), nil)
+			q.Drop() // without it the querier waits until its timeout
+		}
+	}()
+}
+```
+
+A reply fails with `ErrConnectionLost` once the link its query came on is lost,
+also after a reconnect.
 
 ### Latency measurement
 
@@ -544,11 +569,21 @@ scouting or gossip are not known at `Open`, so a TLS problem dialing one shows u
 only as a failed dial in the debug log.
 
 Enabling TLS does not forbid plain TCP: a peer still dials `tcp/` locators
-it learns through scouting or gossip. For TLS-only operation, turn both off
-(`MulticastMode: MulticastOff`, `Gossip.Disabled`) and list only `tls/` endpoints;
-`transport/link/protocols` is not supported. `use_public_pki`,
-`so_sndbuf` / `so_rcvbuf` and per-endpoint settings after `#` in a
-`tls/` locator are not supported either.
+it learns through scouting or gossip. For TLS-only operation, set `Protocols`
+(JSON5 `transport/link/protocols`):
+
+```go
+cfg.Protocols = []string{"tls"} // also: tcp, udp, ws, wss, unixsock-stream, serial
+```
+
+Links then use only the protocols listed. `Open` fails if an endpoint in the
+config uses another one (a `udp/` multicast group counts as `udp`), and a node
+that is found only at such locators is not dialed. Scouting itself still sends
+and answers UDP messages, unencrypted.
+zenoh-rust does not know `wss` and ignores it.
+
+`use_public_pki`, `so_sndbuf` / `so_rcvbuf` and per-endpoint settings after `#`
+in a `tls/` locator are not supported.
 
 ### Unix socket
 

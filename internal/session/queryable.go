@@ -32,9 +32,9 @@ type QueryReceived struct {
 	// TimestampStack is nil when absent. Replies continue it.
 	TimestampStack *wire.TimestampStack
 
-	// Requester is the ZenohID of the node that sent the REQUEST, which is
-	// where the replies go. It is empty for a query of this session.
-	Requester string
+	// Requester is the link the REQUEST came on, where the replies go. It is
+	// nil for a query of this session.
+	Requester *Runtime
 
 	// remaining counts deliveries of this request still outstanding across
 	// every matching queryable. Shared by all copies handed out for one
@@ -43,7 +43,7 @@ type QueryReceived struct {
 }
 
 // IsLocal reports whether this session issued the query.
-func (q *QueryReceived) IsLocal() bool { return q.Requester == "" }
+func (q *QueryReceived) IsLocal() bool { return q.Requester == nil }
 
 // queryDone records that one delivered copy of the query has been fully
 // handled and reports whether it was the last one. RESPONSE_FINAL must be
@@ -155,9 +155,12 @@ func (s *Session) dispatchQuery(q QueryReceived) int {
 // SendReply sends one reply to whoever issued q. ke must be the parsed
 // form of res.KeyExpr. The reply's QoS is q's; express can only add to it.
 //
-// It uses a background context: replies are sent from a queryable's
-// handler, which has no caller context, and Session.Close ends the wait
-// through LinkClosed.
+// It fails once the link q came on is down, even when there is a newer one
+// to the same node: a node may number the requests on each link anew, so the
+// reply could answer another query there.
+//
+// It uses a background context: Query.Reply has none, and Session.Close ends
+// the wait through LinkClosed.
 func (s *Session) SendReply(q *QueryReceived, ke keyexpr.KeyExpr, res *wire.Response, express bool) error {
 	qos := q.QoS
 	qos.Express = qos.Express || express
@@ -174,7 +177,7 @@ func (s *Session) SendReply(q *QueryReceived, ke keyexpr.KeyExpr, res *wire.Resp
 	if res.Extensions, err = stack.AppendExt(qos.AppendExt(res.Extensions)); err != nil {
 		return err
 	}
-	return s.sendToPeer(context.Background(), q.Requester, res, SendQoS{QoS: qos})
+	return s.sendOn(context.Background(), q.Requester, res, SendQoS{QoS: qos})
 }
 
 // FinishQuery marks one delivery of the query as handled. The last one
@@ -194,7 +197,7 @@ func (s *Session) FinishQuery(q *QueryReceived) {
 	rf := &wire.ResponseFinal{RequestID: q.RequestID, Extensions: q.QoS.AppendExt(nil)}
 	qos := q.QoS
 	qos.DontDrop = true
-	if err := s.sendToPeer(context.Background(), q.Requester, rf, SendQoS{QoS: qos}); err != nil {
+	if err := s.sendOn(context.Background(), q.Requester, rf, SendQoS{QoS: qos}); err != nil {
 		s.logger.Warn("RESPONSE_FINAL send failed", "err", err)
 	}
 }

@@ -53,12 +53,16 @@ func TestUnusableCalls(t *testing.T) {
 	ke := mustKeyExpr(t, "demo/unusable")
 	handler := func(*Query) {}
 	calls := map[string]func(KeyExpr) error{
-		"Put":               func(ke KeyExpr) error { return sess.Put(ke, NewZBytesFromString("x"), nil) },
-		"Delete":            func(ke KeyExpr) error { return sess.Delete(ke, nil) },
-		"Get":               func(ke KeyExpr) error { _, err := sess.Get(ke, nil); return err },
-		"DeclarePublisher":  func(ke KeyExpr) error { _, err := sess.DeclarePublisher(ke, nil); return err },
-		"DeclareQuerier":    func(ke KeyExpr) error { _, err := sess.DeclareQuerier(ke, nil); return err },
-		"DeclareQueryable":  func(ke KeyExpr) error { _, err := sess.DeclareQueryable(ke, handler, nil); return err },
+		"Put":              func(ke KeyExpr) error { return sess.Put(ke, NewZBytesFromString("x"), nil) },
+		"Delete":           func(ke KeyExpr) error { return sess.Delete(ke, nil) },
+		"Get":              func(ke KeyExpr) error { _, err := sess.Get(ke, nil); return err },
+		"DeclarePublisher": func(ke KeyExpr) error { _, err := sess.DeclarePublisher(ke, nil); return err },
+		"DeclareQuerier":   func(ke KeyExpr) error { _, err := sess.DeclareQuerier(ke, nil); return err },
+		"DeclareQueryable": func(ke KeyExpr) error { _, err := sess.DeclareQueryable(ke, handler, nil); return err },
+		"DeclareQueryableWithHandler": func(ke KeyExpr) error {
+			_, err := sess.DeclareQueryableWithHandler(ke, NewFifoChannel[*Query](1), nil)
+			return err
+		},
 		"DeclareSubscriber": func(ke KeyExpr) error { _, err := sess.DeclareSubscriber(ke, NewFifoChannel[Sample](1)); return err },
 		"DeclareToken":      func(ke KeyExpr) error { _, err := sess.Liveliness().DeclareToken(ke, nil); return err },
 		"liveliness Get":    func(ke KeyExpr) error { _, err := sess.Liveliness().Get(ke, nil); return err },
@@ -74,6 +78,9 @@ func TestUnusableCalls(t *testing.T) {
 	}
 	if _, err := sess.DeclareQueryable(ke, nil, nil); err == nil || errors.Is(err, ErrInvalidKeyExpr) {
 		t.Errorf("DeclareQueryable with a nil handler = %v, want an error about the handler", err)
+	}
+	if _, err := sess.DeclareQueryableWithHandler(ke, nil, nil); err == nil {
+		t.Error("DeclareQueryableWithHandler accepted a nil handler")
 	}
 	if err := sess.Close(); err != nil {
 		t.Fatal(err)

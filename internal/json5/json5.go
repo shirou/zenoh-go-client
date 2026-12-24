@@ -19,7 +19,8 @@ import (
 // A \xHH or \uHHHH escape is the character with that code point, a \u pair
 // of surrogates is one character, and a lone surrogate is U+FFFD.
 // NaN / Infinity / unicode line separators are not accepted — use plain
-// numbers instead.
+// numbers instead. A key given twice in an object is an error: keeping one of
+// the values would silently drop a setting.
 func Parse(s string) (any, error) {
 	p := &parser{src: s}
 	p.skip()
@@ -123,9 +124,14 @@ func (p *parser) object() (map[string]any, error) {
 	}
 	for {
 		p.skip()
+		start := p.pos
 		key, err := p.key()
 		if err != nil {
 			return nil, err
+		}
+		if _, ok := out[key]; ok {
+			p.pos = start
+			return nil, p.errf("duplicate key %q", key)
 		}
 		p.skip()
 		if p.peek() != ':' {

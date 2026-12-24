@@ -117,7 +117,9 @@ func (s *Session) onInterest(m *wire.Interest, target EntityReplayTarget, aliase
 		} else if ke, err := keyexpr.New(full); err != nil {
 			s.logger.Warn("dispatch INTEREST: unsupported key", "key", full, "err", err)
 		} else {
-			aggregated = s.newAggregates(m, ke, target)
+			if aggregated, err = s.newAggregates(m, ke, target); err != nil {
+				return err
+			}
 			matches = func(local keyexpr.KeyExpr) bool {
 				local, ok := s.networkKeyExpr(local)
 				return ok && ke.Intersects(local)

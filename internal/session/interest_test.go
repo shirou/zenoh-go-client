@@ -32,8 +32,10 @@ func (r declareRecorder) Enqueue(item transport.OutboundItem) bool {
 	switch b := d.Body.(type) {
 	case *wire.DeclareEntity:
 		m := fmt.Sprintf("%d: declare %#x id=%d %s", d.InterestID, b.Kind, b.EntityID, b.KeyExpr.Suffix)
-		if len(b.Extensions) > 0 { // only a complete queryable has one
-			m += " complete"
+		for _, e := range b.Extensions {
+			if e.Header.ID == wire.QueryableInfoExtID && e.Z64&1 != 0 {
+				m += " complete"
+			}
 		}
 		r <- m
 	case *wire.UndeclareEntity:
@@ -75,6 +77,8 @@ func TestInterestAnswer(t *testing.T) {
 	s.tokens.byID[6] = localToken{ke: mustKE(t, "a/5")} // still being announced
 
 	all := wire.InterestFilter{KeyExprs: true, Subscribers: true, Queryables: true, Tokens: true}
+	aggregated := all
+	aggregated.Aggregate = true // of tokens, there is none
 	restricted := &wire.WireExpr{Suffix: "ns/a/*"}
 	for i, tc := range []struct {
 		mode   wire.InterestMode
@@ -85,6 +89,7 @@ func TestInterestAnswer(t *testing.T) {
 		{wire.InterestModeCurrentFuture, all, restricted, []string{"declare 0x2 id=1 ns/a/1", "declare 0x4 id=4 ns/a/3", "declare 0x6 id=5 ns/a/4"}},
 		{wire.InterestModeCurrentFuture, wire.InterestFilter{Subscribers: true}, nil, []string{"declare 0x2 id=1 ns/a/1", "declare 0x2 id=2 ns/b/1"}},
 		{wire.InterestModeCurrent, wire.InterestFilter{Tokens: true}, restricted, []string{"declare 0x6 id=0 ns/a/4", "declare 0x6 id=0 ns/a/5"}},
+		{wire.InterestModeCurrent, aggregated, restricted, []string{"declare 0x2 id=0 ns/a/*", "declare 0x4 id=0 ns/a/*", "declare 0x6 id=0 ns/a/4", "declare 0x6 id=0 ns/a/5"}},
 		{wire.InterestModeCurrent, all, &wire.WireExpr{Suffix: "a/*"}, nil},
 		{wire.InterestModeCurrent, all, &wire.WireExpr{Scope: 9, Mapping: true}, nil},
 	} {

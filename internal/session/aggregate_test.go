@@ -72,9 +72,11 @@ func TestAggregateFollowsSubscribers(t *testing.T) {
 	add(4, "a/2")
 	add(5, "a/3")
 	rec.drain()
+	feed(t, d, interest)
+	checkSent(t, "repeated", rec.answers(t, 7), "7: declare 0x2 id=102 ns/a/*", `undeclare 0x3 id=101 key="ns/a/*"`)
 	feed(t, d, &wire.Interest{InterestID: 7, Mode: wire.InterestModeFinal})
 	feed(t, d, &wire.Interest{InterestID: 8, Mode: wire.InterestModeCurrent, Filter: interest.Filter, KeyExpr: interest.KeyExpr})
-	checkSent(t, "Final, then Current only", rec.answers(t, 8), "8: declare 0x2 id=0 ns/a/*", `undeclare 0x3 id=101 key="ns/a/*"`)
+	checkSent(t, "Final, then Current only", rec.answers(t, 8), "8: declare 0x2 id=0 ns/a/*", `undeclare 0x3 id=102 key="ns/a/*"`)
 	remove(4, "a/2")
 	remove(5, "a/3")
 	checkSent(t, "after the Final", rec.drain())
@@ -170,14 +172,17 @@ func TestAggregateFollowsQueryables(t *testing.T) {
 	s := New(WithMultiRuntime())
 	rt, outQ := addPeer(s, 1, 16)
 	rec := make(declareRecorder, 16)
+	sent := func() []string {
+		for len(outQ) > 0 {
+			rec.Enqueue(<-outQ)
+		}
+		return rec.drain()
+	}
 	add := func(id uint32, key string) {
 		t.Helper()
 		s.RegisterQueryable(id, mustKE(t, key), func(QueryReceived) {}, true, LocalityAny)
 		if err := s.SendDeclareQueryable(id, mustKE(t, key), true); err != nil {
 			t.Fatal(err)
-		}
-		for len(outQ) > 0 {
-			rec.Enqueue(<-outQ)
 		}
 	}
 	for s.ids.AllocQblsID() < 100 { // the aggregate's id is then 101
@@ -190,12 +195,77 @@ func TestAggregateFollowsQueryables(t *testing.T) {
 		KeyExpr:    &wire.WireExpr{Suffix: "a/*"},
 	})
 	add(1, "a/1")
-	checkSent(t, "a part of the key", rec.drain(), "0: declare 0x4 id=1 a/1 complete", "0: declare 0x4 id=101 a/*")
+	checkSent(t, "a part of the key", sent(), "0: declare 0x4 id=1 a/1 complete", "0: declare 0x4 id=101 a/*")
 	add(2, "a/**")
-	checkSent(t, "the whole key", rec.drain(), "0: declare 0x4 id=2 a/** complete", "0: declare 0x4 id=101 a/* complete")
+	checkSent(t, "the whole key", sent(), "0: declare 0x4 id=2 a/** complete", "0: declare 0x4 id=101 a/* complete")
 
+	s.UnregisterQueryable(2)
+	checkSent(t, "a part again", sent(), "0: declare 0x4 id=101 a/*")
+	s.UnregisterQueryable(1)
+	checkSent(t, "none", sent(), `undeclare 0x5 id=101 key="a/*"`)
+
+	// Another link has its own interest 7, which outlives the first link.
+	other := make(declareRecorder, 16)
+	feed(t, s.networkDispatcher(wire.ZenohID{Bytes: []byte{2}}, other), &wire.Interest{
+		InterestID: 7,
+		Mode:       wire.InterestModeFuture,
+		Filter:     wire.InterestFilter{Queryables: true, Aggregate: true},
+		KeyExpr:    &wire.WireExpr{Suffix: "b/*"},
+	})
 	s.UnregisterRuntime(rt.PeerZIDBytes(), rt)
-	if n := len(s.aggregates.byID); n != 0 {
-		t.Errorf("%d aggregates left of a link that is down", n)
+	if n := len(s.aggregates.byLink); n != 1 {
+		t.Errorf("aggregates of %d links, want 1", n)
+	}
+	add(3, "b/1")
+	checkSent(t, "other link", other.drain(), "0: declare 0x4 id=102 b/*")
+}
+
+// A subscriber whose own declaration cannot be sent may be part of an answer
+// already when it is removed again.
+func TestAggregateOfFailedSubscriber(t *testing.T) {
+	s := New(WithMultiRuntime())
+	addPeer(s, 1, 16)
+	rec := make(declareRecorder, 16)
+	d := s.networkDispatcher(wire.ZenohID{Bytes: []byte{2}}, rec)
+	tooLong := mustKE(t, strings.Repeat("a", 1<<16))
+	s.RegisterSubscriber(1, tooLong, func(PushSample) {}, LocalityAny)
+	for s.ids.AllocSubsID() < 100 { // the aggregate's id is then 101
+	}
+	feed(t, d, &wire.Interest{
+		InterestID: 7,
+		Mode:       wire.InterestModeCurrentFuture,
+		Filter:     wire.InterestFilter{Subscribers: true, Aggregate: true},
+		KeyExpr:    &wire.WireExpr{Suffix: "**"},
+	})
+	checkSent(t, "answer", rec.answers(t, 7), "7: declare 0x2 id=101 **")
+	if s.SendDeclareSubscriber(1, tooLong) == nil {
+		t.Fatal("a key of 64 KiB was sent")
+	}
+	s.UnregisterSubscriber(1)
+	checkSent(t, "removed", rec.drain(), `undeclare 0x3 id=101 key="**"`)
+}
+
+func TestAggregatesAreBounded(t *testing.T) {
+	s := New(WithMultiRuntime())
+	rec := make(declareRecorder)
+	add := func(id uint32) error {
+		_, err := s.newAggregates(&wire.Interest{
+			InterestID: id,
+			Mode:       wire.InterestModeFuture,
+			Filter:     wire.InterestFilter{Subscribers: true, Aggregate: true},
+		}, mustKE(t, "a"), rec)
+		return err
+	}
+	for id := range uint32(maxAggregates) {
+		if err := add(id); err != nil {
+			t.Fatalf("INTEREST %d: %v", id, err)
+		}
+	}
+	if add(maxAggregates) == nil {
+		t.Error("there is no limit")
+	}
+	s.takeAggregates(rec, 0)
+	if err := add(maxAggregates); err != nil {
+		t.Errorf("after a Final: %v", err)
 	}
 }

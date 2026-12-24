@@ -21,7 +21,7 @@ type ReaderConfig struct {
 	Link        link.Link
 	Reassembler *transport.Reassembler
 	// Order is set for a datagram link. Batches on it may be missing or out
-	// of order, and a bad one is dropped instead of ending the link.
+	// of order, and a malformed one is dropped instead of ending the link.
 	Order          *transport.LaneOrder
 	Dispatch       transport.InboundDispatch
 	Logger         *slog.Logger
@@ -82,11 +82,14 @@ func readerLoop(cfg ReaderConfig, closing <-chan struct{}) {
 		cfg.LastRecvUnixMs.Store(time.Now().UnixMilli())
 
 		if err := processBatch(cfg, buf[:n]); err != nil {
-			if cfg.Order != nil {
+			// The state of a peer that exceeds a limit is not consistent
+			// any more, whatever the link.
+			overLimit := errors.Is(err, errTooManyInterests) || errors.Is(err, errTooManyAggregates)
+			if cfg.Order != nil && !overLimit {
 				cfg.Logger.Debug("reader: datagram dropped", "err", err)
 				continue
 			}
-			cfg.Logger.Warn("reader: batch decode failed", "err", err)
+			cfg.Logger.Warn("reader: closing the link after a bad batch", "err", err)
 			// Malformed batch → close the link; the session-level
 			// reconnect manager will re-establish.
 			return

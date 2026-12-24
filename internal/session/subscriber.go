@@ -90,12 +90,15 @@ func (s *Session) RegisterSubscriber(id uint32, ke keyexpr.KeyExpr, deliver Deli
 	reg.mu.Unlock()
 }
 
-// UnregisterSubscriber removes a subscriber from the registry.
+// UnregisterSubscriber removes a subscriber from the registry and takes back
+// the aggregates it was the last match of. That includes one whose own
+// declaration could not be sent: an INTEREST may have been answered meanwhile.
 func (s *Session) UnregisterSubscriber(id uint32) {
 	reg := s.subs
 	reg.mu.Lock()
 	delete(reg.byID, id)
 	reg.mu.Unlock()
+	s.updateAggregates(wire.IDDeclareSubscriber)
 }
 
 // forEachSubscriber invokes fn for every registered subscriber that takes

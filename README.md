@@ -856,8 +856,9 @@ prometheus.MustRegister(prometheus.NewCounterFunc(
 
 ## Running the interop suite
 
-The unit tests need nothing else: `go test -race ./...`. The interop tests run
-against zenohd and Python `eclipse-zenoh` in Docker:
+The unit tests need nothing else: `go test -race ./...`. Neither do the
+benchmarks: `go test -run '^$' -bench . ./zenoh ./internal/session`. The interop
+tests run against zenohd and Python `eclipse-zenoh` in Docker:
 
 ```sh
 make interop-test  # generates test certs, builds the Python image, starts zenohd

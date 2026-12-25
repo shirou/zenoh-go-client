@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
 
@@ -20,13 +21,8 @@ type streamLink struct {
 	wbuf []byte        // only the writer uses it
 }
 
-// readBufferSize lets one read fetch the length prefix along with a small
-// batch, or several. The rest of a batch that is larger goes directly into
-// the caller's buffer.
-const readBufferSize = 16 << 10
-
 func newStreamLink(conn net.Conn, loc locator.Locator) *streamLink {
-	return &streamLink{conn: conn, loc: loc, r: bufio.NewReaderSize(conn, readBufferSize)}
+	return &streamLink{conn: conn, loc: loc, r: bufio.NewReaderSize(conn, limits.StreamReadBuffer)}
 }
 
 func (l *streamLink) ReadBatch(buf []byte) (int, error) {

@@ -1,0 +1,5 @@
+{
+	"inherits": ["riscv-qemu"],
+	"default-stack-size": 8192,
+	"linkerscript": "tests/tinygo/small.ld"
+}

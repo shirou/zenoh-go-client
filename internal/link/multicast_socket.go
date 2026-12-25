@@ -9,9 +9,6 @@ import (
 	"fmt"
 	"net"
 	"time"
-
-	"golang.org/x/net/ipv4"
-	"golang.org/x/net/ipv6"
 )
 
 // MulticastPlan describes which UDP sockets to open for a multicast operation.
@@ -184,58 +181,16 @@ func OpenMulticast(plan MulticastPlan) (*MulticastSockets, error) {
 		}
 	}
 	if plan.EnableListen && r.mcastV4 != nil {
-		out.ListenV4, err = net.ListenMulticastUDP("udp4", plan.Interface, r.mcastV4)
+		out.ListenV4, err = listenMulticastUDP("udp4", plan.Interface, r.mcastV4)
 		if err != nil {
 			return nil, fmt.Errorf("multicast: listen multicast v4: %w", err)
 		}
 	}
 	if plan.EnableListen && r.mcastV6 != nil {
-		out.ListenV6, err = net.ListenMulticastUDP("udp6", plan.Interface, r.mcastV6)
+		out.ListenV6, err = listenMulticastUDP("udp6", plan.Interface, r.mcastV6)
 		if err != nil {
 			return nil, fmt.Errorf("multicast: listen multicast v6: %w", err)
 		}
 	}
 	return out, nil
-}
-
-// applySendOpts applies TTL / outgoing-interface / loopback overrides to
-// a send socket. IPv4 and IPv6 use separate x/net PacketConn types that
-// share the same method shape, so one helper covers both.
-func applySendOpts(c *net.UDPConn, isV6 bool, plan MulticastPlan) error {
-	if isV6 {
-		p := ipv6.NewPacketConn(c)
-		if plan.TTL > 0 {
-			if err := p.SetMulticastHopLimit(plan.TTL); err != nil {
-				return fmt.Errorf("multicast: set v6 multicast hop limit: %w", err)
-			}
-		}
-		if plan.Interface != nil {
-			if err := p.SetMulticastInterface(plan.Interface); err != nil {
-				return fmt.Errorf("multicast: set v6 multicast interface: %w", err)
-			}
-		}
-		if plan.LoopbackDisabled {
-			if err := p.SetMulticastLoopback(false); err != nil {
-				return fmt.Errorf("multicast: set v6 multicast loopback off: %w", err)
-			}
-		}
-		return nil
-	}
-	p := ipv4.NewPacketConn(c)
-	if plan.TTL > 0 {
-		if err := p.SetMulticastTTL(plan.TTL); err != nil {
-			return fmt.Errorf("multicast: set v4 multicast TTL: %w", err)
-		}
-	}
-	if plan.Interface != nil {
-		if err := p.SetMulticastInterface(plan.Interface); err != nil {
-			return fmt.Errorf("multicast: set v4 multicast interface: %w", err)
-		}
-	}
-	if plan.LoopbackDisabled {
-		if err := p.SetMulticastLoopback(false); err != nil {
-			return fmt.Errorf("multicast: set v4 multicast loopback off: %w", err)
-		}
-	}
-	return nil
 }

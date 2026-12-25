@@ -1,12 +1,9 @@
-//go:build !linux || ppc64 || ppc64le
+//go:build (!linux && !baremetal) || ppc64 || ppc64le || tinygo.wasm
 
 package link
 
-import (
-	"errors"
-	"os"
-)
+import "errors"
 
-func openSerialFile(string, serialConfig) (*os.File, func(), error) {
+func openSerialDevice(string, serialConfig) (serialDevice, func(), error) {
 	return nil, nil, errors.New("serial links are not supported on this platform")
 }

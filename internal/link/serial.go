@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
@@ -69,13 +70,21 @@ func parseSerialConfig(loc locator.Locator) (serialConfig, error) {
 	return cfg, nil
 }
 
+// serialDevice is an open serial device. A deadline also interrupts a call that
+// is already waiting, which then fails with os.ErrDeadlineExceeded.
+type serialDevice interface {
+	io.ReadWriteCloser
+	SetDeadline(t time.Time) error
+	SetReadDeadline(t time.Time) error
+}
+
 // serialPort exchanges frames over an open serial device. It allows one
 // reader next to any number of writers.
 type serialPort struct {
-	file    *os.File
+	dev     serialDevice
 	release func()
 
-	unread []byte // read from file, not consumed yet
+	unread []byte // read from dev, not consumed yet
 	chunk  [512]byte
 
 	writeMu  sync.Mutex
@@ -83,16 +92,16 @@ type serialPort struct {
 }
 
 func openSerialPort(path string, cfg serialConfig) (*serialPort, error) {
-	f, release, err := openSerialFile(path, cfg)
+	dev, release, err := openSerialDevice(path, cfg)
 	if err != nil {
 		return nil, err
 	}
-	return &serialPort{file: f, release: release}, nil
+	return &serialPort{dev: dev, release: release}, nil
 }
 
 func (p *serialPort) close() {
 	p.release()
-	_ = p.file.Close()
+	_ = p.dev.Close()
 }
 
 // readFrame returns the next intact frame, with a payload that is valid until
@@ -113,7 +122,7 @@ func (p *serialPort) readFrame() (flags byte, payload []byte, err error) {
 			// it a damaged frame.
 			p.unread = p.unread[:serialMaxEncoded]
 		}
-		n, err := p.file.Read(p.chunk[:])
+		n, err := p.dev.Read(p.chunk[:])
 		if err != nil {
 			return 0, nil, err
 		}
@@ -128,18 +137,18 @@ func (p *serialPort) writeFrame(flags byte, payload []byte) error {
 	if p.writeBuf, err = appendSerialFrame(p.writeBuf[:0], flags, payload); err != nil {
 		return err
 	}
-	_, err = p.file.Write(p.writeBuf)
+	_, err = p.dev.Write(p.writeBuf)
 	return err
 }
 
 // interruptible runs f, whose reads and writes fail once ctx is done.
 func (p *serialPort) interruptible(ctx context.Context, f func() error) error {
-	if err := p.file.SetDeadline(time.Time{}); err != nil {
+	if err := p.dev.SetDeadline(time.Time{}); err != nil {
 		return err
 	}
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
-		_ = p.file.SetDeadline(time.Unix(1, 0))
+		_ = p.dev.SetDeadline(time.Now())
 		close(interrupted)
 	})
 	err := f()
@@ -160,7 +169,7 @@ func (p *serialPort) connect(ctx context.Context) error {
 			if err := p.writeFrame(serialFlagInit, nil); err != nil {
 				return err
 			}
-			if err := p.file.SetReadDeadline(time.Now().Add(serialInitInterval)); err != nil {
+			if err := p.dev.SetReadDeadline(time.Now().Add(serialInitInterval)); err != nil {
 				return err
 			}
 			// Checked last, as the line above may have undone the interruption.
@@ -254,7 +263,7 @@ type serialLink struct {
 }
 
 func newSerialLink(port *serialPort, loc locator.Locator, accepted bool, release func(broken bool)) (Link, error) {
-	if err := port.file.SetDeadline(time.Time{}); err != nil {
+	if err := port.dev.SetDeadline(time.Time{}); err != nil {
 		release(true)
 		return nil, err
 	}
@@ -336,7 +345,7 @@ func (l *serialLink) ioError(err error) error {
 func (l *serialLink) Close() error {
 	l.closeOnce.Do(func() {
 		l.closed.Store(true)
-		_ = l.port.file.SetDeadline(time.Unix(1, 0))
+		_ = l.port.dev.SetDeadline(time.Now())
 		l.readMu.Lock()
 		defer l.readMu.Unlock()
 		l.writeMu.Lock()

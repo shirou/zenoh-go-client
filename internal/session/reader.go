@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
@@ -46,7 +47,7 @@ func readerLoop(cfg ReaderConfig, closing <-chan struct{}) {
 		}
 	}()
 
-	buf := make([]byte, codec.MaxBatchSize)
+	buf := make([]byte, limits.BatchSize)
 	for {
 		select {
 		case <-closing:
@@ -167,7 +168,7 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 			if err != nil {
 				cfg.Logger.Warn("reader: fragment reassembly reset", "err", err, "lane", lane)
 				// Non-fatal: keep reading.
-				if cfg.Order != nil && frag.More {
+				if frag.More && (cfg.Order != nil || errors.Is(err, transport.ErrReassemblyTooLarge)) {
 					// The rest is no message of its own.
 					cfg.Reassembler.Skip(lane)
 				}

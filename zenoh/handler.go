@@ -1,12 +1,12 @@
 package zenoh
 
 import (
-	"bytes"
 	"log/slog"
-	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+
+	"github.com/shirou/zenoh-go-client/internal/limits"
 )
 
 // Handler is the callback contract for subscriber (and queryable/get) receivers.
@@ -22,9 +22,9 @@ type Handler[T any] interface {
 
 // Closure wraps a user callback. Call is invoked for each delivered value
 // one at a time in a goroutine of its own, so a slow callback does not hold up
-// the session. When it falls 1024 values behind, new ones are dropped. A
-// panic in Call is recovered and logged. Drop (optional) runs after the last
-// Call.
+// the session. When it falls 1024 values behind (16 on a microcontroller),
+// new ones are dropped. A panic in Call is recovered and logged. Drop
+// (optional) runs after the last Call.
 //
 // Undeclaring the receiver waits for the last Call to return, so that none
 // runs afterwards. A Call that undeclares its own receiver does not wait:
@@ -35,11 +35,9 @@ type Closure[T any] struct {
 	Drop func()
 }
 
-const closureQueue = 1024
-
 // Attach implements Handler. Its handle is nil.
 func (c Closure[T]) Attach() (func(T), func(), any) {
-	deliver, drop := c.attach(closureQueue, discard[T])
+	deliver, drop := c.attach(limits.ClosureQueue, discard[T]())
 	return deliver, drop, nil
 }
 
@@ -84,13 +82,13 @@ type FifoChannel[T any] struct {
 func NewFifoChannel[T any](capacity int) FifoChannel[T] { return FifoChannel[T]{Capacity: capacity} }
 
 // Attach implements Handler. Its handle is the channel (<-chan T).
-func (f FifoChannel[T]) Attach() (func(T), func(), any) { return f.attach(discard[T]) }
+func (f FifoChannel[T]) Attach() (func(T), func(), any) { return f.attach(discard[T]()) }
 
 // attach is Attach with a function that is given every dropped value.
 func (f FifoChannel[T]) attach(onOverflow func(T)) (func(T), func(), any) {
 	cap := f.Capacity
 	if cap <= 0 {
-		cap = 256
+		cap = limits.FifoQueue
 	}
 	ch := make(chan T, cap)
 	deliver := func(v T) {
@@ -117,13 +115,13 @@ type RingChannel[T any] struct {
 func NewRingChannel[T any](capacity int) RingChannel[T] { return RingChannel[T]{Capacity: capacity} }
 
 // Attach implements Handler. Its handle is the channel (<-chan T).
-func (r RingChannel[T]) Attach() (func(T), func(), any) { return r.attach(discard[T]) }
+func (r RingChannel[T]) Attach() (func(T), func(), any) { return r.attach(discard[T]()) }
 
 // attach is Attach with a function that is given every dropped value.
 func (r RingChannel[T]) attach(onOverflow func(T)) (func(T), func(), any) {
 	cap := r.Capacity
 	if cap <= 0 {
-		cap = 256
+		cap = limits.FifoQueue
 	}
 	ch := make(chan T, cap)
 	var mu sync.Mutex
@@ -151,7 +149,9 @@ func (r RingChannel[T]) attach(onOverflow func(T)) (func(T), func(), any) {
 	return deliver, drop, handle
 }
 
-func discard[T any](T) {}
+// discard returns a function that does nothing. TinyGo 0.45 crashes on a generic
+// function used as a value, so this returns a closure.
+func discard[T any]() func(T) { return func(T) {} }
 
 // goDispatcher runs f, which calls user callbacks, in a goroutine. wait
 // blocks until f returns, unless it is called from that goroutine: a
@@ -165,20 +165,10 @@ func goDispatcher(f func()) (wait func()) {
 		f()
 	}()
 	return func() {
-		if id.Load() != goroutineID() {
+		if id.Load() != any(goroutineID()) {
 			<-done
 		}
 	}
-}
-
-// goroutineID returns the ID that stack traces show for the calling
-// goroutine. IDs are not reused. Go has no other way to tell in which
-// goroutine a function was called.
-func goroutineID() string {
-	var buf [64]byte
-	// The trace starts with "goroutine 123 [running]:", and buf has room for
-	// the longest ID.
-	return string(bytes.Fields(buf[:runtime.Stack(buf[:], false)])[1])
 }
 
 func callSafe[T any](f func(T), v T) {

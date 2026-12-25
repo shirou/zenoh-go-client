@@ -9,3 +9,4 @@ tmp/
 tests/interop/certs/
 tests/interop/certs.tmp/
 tests/interop/sock/
+tests/tinygo/bin/

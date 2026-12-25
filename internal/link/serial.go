@@ -148,7 +148,7 @@ func (p *serialPort) interruptible(ctx context.Context, f func() error) error {
 	}
 	interrupted := make(chan struct{})
 	stop := context.AfterFunc(ctx, func() {
-		_ = p.dev.SetDeadline(time.Unix(1, 0))
+		_ = p.dev.SetDeadline(time.Now())
 		close(interrupted)
 	})
 	err := f()
@@ -345,7 +345,7 @@ func (l *serialLink) ioError(err error) error {
 func (l *serialLink) Close() error {
 	l.closeOnce.Do(func() {
 		l.closed.Store(true)
-		_ = l.port.dev.SetDeadline(time.Unix(1, 0))
+		_ = l.port.dev.SetDeadline(time.Now())
 		l.readMu.Lock()
 		defer l.readMu.Unlock()
 		l.writeMu.Lock()

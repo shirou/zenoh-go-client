@@ -21,8 +21,6 @@ type streamLink struct {
 	wbuf []byte        // only the writer uses it
 }
 
-// The rest of a batch that is larger than the buffer of r goes directly into the
-// buffer of the caller.
 func newStreamLink(conn net.Conn, loc locator.Locator) *streamLink {
 	return &streamLink{conn: conn, loc: loc, r: bufio.NewReaderSize(conn, limits.StreamReadBuffer)}
 }

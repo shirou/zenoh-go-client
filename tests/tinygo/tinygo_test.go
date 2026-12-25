@@ -31,6 +31,21 @@ func TestHostedSerial(t *testing.T) {
 	exchange(t, "serial/"+line.A+baud, exec.Command(guest(t, "hosted"), "serial/"+line.B+baud))
 }
 
+// TestHostedUnsupported checks that what TinyGo cannot do fails instead of, for
+// example, connecting without encryption.
+func TestHostedUnsupported(t *testing.T) {
+	for _, endpoint := range []string{
+		"tls/127.0.0.1:1", "ws/127.0.0.1:1", "wss/127.0.0.1:1", "unixsock-stream//nonexistent",
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		out, err := exec.CommandContext(ctx, guest(t, "hosted"), endpoint).CombinedOutput()
+		cancel()
+		if err == nil || !strings.Contains(string(out), "not supported in") {
+			t.Errorf("%s: %v, output %q", endpoint, err, out)
+		}
+	}
+}
+
 // TestBaremetalSerial runs the program without an operating system, on an
 // emulated RISC-V machine whose UART is the serial line.
 func TestBaremetalSerial(t *testing.T) {
@@ -103,7 +118,9 @@ func exchange(t *testing.T, endpoint string, cmd *exec.Cmd) {
 
 	put := func(s string) {
 		t.Helper()
-		if err := peer.Put(key(t, "tinygo/in"), zenoh.NewZBytesFromString(s), nil); err != nil {
+		// Wait for the serial line instead of dropping a large message.
+		opts := &zenoh.PutOptions{CongestionControl: zenoh.CongestionControlBlock, HasCongestion: true}
+		if err := peer.Put(key(t, "tinygo/in"), zenoh.NewZBytesFromString(s), opts); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -143,15 +160,28 @@ func exchange(t *testing.T, endpoint string, cmd *exec.Cmd) {
 	large := strings.Repeat("0123456789", 500)
 	put(large)
 	expect(large)
+	if filepath.Base(cmd.Path) != "hosted" {
+		// Over the size limit there. It has to drop this and carry on.
+		put(strings.Repeat("0123456789", 2000))
+		put("after")
+		expect("after")
+	}
 
-	replies, err := peer.Get(key(t, "tinygo/query"), nil)
+	// Without a timeout the channel only closes when the guest ends the query.
+	replies, err := peer.Get(key(t, "tinygo/query"), &zenoh.GetOptions{Timeout: -1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	answered := false
-	for r := range replies {
-		if s, ok := r.Sample(); ok && s.Payload().String() == "answer" {
-			answered = true
+	for open := true; open; {
+		var r zenoh.Reply
+		select {
+		case r, open = <-replies:
+			if s, ok := r.Sample(); open && ok && s.Payload().String() == "answer" {
+				answered = true
+			}
+		case <-ctx.Done():
+			t.Fatal("the query did not end")
 		}
 	}
 	if !answered {

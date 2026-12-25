@@ -64,7 +64,7 @@ func TestReadWaitsForData(t *testing.T) {
 
 func TestDeadlineInterruptsWaitingRead(t *testing.T) {
 	p := newPort(&loopback{})
-	time.AfterFunc(20*time.Millisecond, func() { _ = p.SetDeadline(time.Unix(1, 0)) })
+	time.AfterFunc(20*time.Millisecond, func() { _ = p.SetDeadline(time.Now()) })
 	var b [4]byte
 	if _, err := p.Read(b[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("Read: %v, want ErrDeadlineExceeded", err)
@@ -81,9 +81,27 @@ func TestDeadlineInterruptsWaitingRead(t *testing.T) {
 	}
 }
 
+// slow is a device whose Write returns once everything is sent, as that of a
+// UART does.
+type slow struct{ loopback }
+
+func (*slow) Write(b []byte) (int, error) {
+	time.Sleep(time.Duration(len(b)) * 100 * time.Microsecond)
+	return len(b), nil
+}
+
+func TestDeadlineInterruptsSlowWrite(t *testing.T) {
+	p := newPort(&slow{})
+	time.AfterFunc(20*time.Millisecond, func() { _ = p.SetDeadline(time.Now()) })
+	frame := make([]byte, 10_000) // takes a second
+	if n, err := p.Write(frame); n == len(frame) || !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Write = %d, %v, want ErrDeadlineExceeded before the end", n, err)
+	}
+}
+
 func TestReadDeadlineLeavesWriteAlone(t *testing.T) {
 	p := newPort(&loopback{})
-	if err := p.SetReadDeadline(time.Unix(1, 0)); err != nil {
+	if err := p.SetReadDeadline(time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := p.Write([]byte("x")); err != nil {

@@ -6,7 +6,7 @@ import (
 
 	"github.com/pierrec/lz4/v4"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/link"
 )
 
@@ -49,8 +49,8 @@ type compressedLink struct {
 func NewCompressedLink(l link.Link) link.Link {
 	return &compressedLink{
 		Link: l,
-		wbuf: make([]byte, codec.MaxBatchSize),
-		rbuf: make([]byte, codec.MaxBatchSize),
+		wbuf: make([]byte, limits.BatchSize),
+		rbuf: make([]byte, limits.BatchSize),
 	}
 }
 

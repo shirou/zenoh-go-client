@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/transport"
 	"github.com/shirou/zenoh-go-client/internal/wire"
@@ -363,7 +364,7 @@ func (rt *Runtime) pushFragment(entry *PeerEntry, lane transport.LaneKey, sn uin
 	entry.reasmMu.Lock()
 	defer entry.reasmMu.Unlock()
 	if entry.reasm == nil {
-		entry.reasm = transport.NewReassembler(transport.DefaultMaxMessageSize, rt.snMask)
+		entry.reasm = transport.NewReassembler(limits.MaxMessageSize, rt.snMask)
 	}
 	complete, err := entry.reasm.Push(lane, sn, more, body)
 	if err != nil {

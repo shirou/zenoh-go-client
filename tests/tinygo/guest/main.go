@@ -1,12 +1,13 @@
 // guest is the TinyGo side of the tests in the directory above. It returns
-// every sample on tinygo/in to tinygo/out, answers queries on tinygo/query, and
-// ends after the sample "quit".
+// every sample on tinygo/in to tinygo/out, answers one query on tinygo/query,
+// and ends after the sample "quit".
 package main
 
 import (
 	"context"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/shirou/zenoh-go-client/zenoh"
@@ -37,13 +38,27 @@ func run(endpoint string) error {
 	if err != nil {
 		return err
 	}
+	queried := make(chan struct{})
+	var answered atomic.Bool
 	queryable, err := session.DeclareQueryable(query, func(q *zenoh.Query) {
 		_ = q.Reply(query, zenoh.NewZBytesFromString("answer"), nil)
+		close(queried)
+		time.Sleep(50 * time.Millisecond)
+		answered.Store(true)
 	}, nil)
 	if err != nil {
 		return err
 	}
-	defer queryable.Drop()
+	last := make(chan string, 1)
+	go func() {
+		<-queried
+		queryable.Drop() // must wait for the callback that is running
+		if answered.Load() {
+			last <- "bye"
+		} else {
+			last <- "Drop did not wait for the callback"
+		}
+	}()
 
 	in, err := zenoh.NewKeyExpr("tinygo/in")
 	if err != nil {
@@ -68,5 +83,5 @@ func run(endpoint string) error {
 	}
 	close(declared)
 	<-quit
-	return session.Put(out, zenoh.NewZBytesFromString("bye"), nil)
+	return session.Put(out, zenoh.NewZBytesFromString(<-last), nil)
 }

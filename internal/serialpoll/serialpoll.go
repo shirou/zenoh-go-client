@@ -10,8 +10,14 @@ import (
 )
 
 // interval is the pause before looking again for data. At 115200 baud about 12
-// bytes arrive in it, and the UARTs of TinyGo buffer 128.
+// bytes arrive in it, and the UARTs of TinyGo buffer 128, dropping the rest. At
+// 921600 baud a pause that ends a little late is enough to lose some.
 const interval = time.Millisecond
+
+// writeChunk is how many bytes the device gets at a time. A UART only returns
+// once it has sent them, and a deadline has no effect until then: this many
+// take 67 ms at 9600 baud, a whole frame more than a second.
+const writeChunk = 64
 
 // Device is a serial device whose calls return 0, nil instead of waiting when
 // nothing has arrived or, unless Write waits by itself, nothing can be sent.
@@ -57,7 +63,7 @@ func (p *Port) Write(b []byte) (int, error) {
 		if err := p.check(&p.writeDeadline); err != nil {
 			return written, err
 		}
-		n, err := p.dev.Write(b[written:])
+		n, err := p.dev.Write(b[written:min(written+writeChunk, len(b))])
 		written += n
 		if err != nil {
 			return written, err

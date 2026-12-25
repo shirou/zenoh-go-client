@@ -360,7 +360,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	linkClosed := make(chan struct{})
 	lastRecv := new(atomic.Int64)
 	snMask := cfg.Result.NegotiatedResolution.Mask(wire.FieldFrameSN)
-	reasm := transport.NewReassembler(transport.DefaultMaxMessageSize, snMask)
+	reasm := transport.NewReassembler(limits.MaxMessageSize, snMask)
 
 	batchSize := int(cfg.Result.NegotiatedBatchSize)
 	var order *transport.LaneOrder

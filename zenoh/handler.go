@@ -22,10 +22,9 @@ type Handler[T any] interface {
 
 // Closure wraps a user callback. Call is invoked for each delivered value
 // one at a time in a goroutine of its own, so a slow callback does not hold up
-// the session. When it falls 1024 values behind (16 on a microcontroller), new
-// ones are dropped. A
-// panic in Call is recovered and logged. Drop (optional) runs after the last
-// Call.
+// the session. When it falls 1024 values behind (16 on a microcontroller),
+// new ones are dropped. A panic in Call is recovered and logged. Drop
+// (optional) runs after the last Call.
 //
 // Undeclaring the receiver waits for the last Call to return, so that none
 // runs afterwards. A Call that undeclares its own receiver does not wait:

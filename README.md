@@ -636,8 +636,8 @@ reliable variant of zenoh-rust (`?rel=1`, which is QUIC) is not supported.
 ### Serial
 
 `serial/<device>` reaches a zenohd or a zenoh-pico board at the other end of a
-serial line, on Linux and [microcontrollers](#tinygo) only. One side listens and the other dials. A board that
-dials needs no router: a peer can listen for it.
+serial line, on Linux and [microcontrollers](#tinygo) only. One side listens and
+the other dials. A board that dials needs no router: a peer can listen for it.
 
 ```go
 cfg := zenoh.Config{
@@ -668,8 +668,10 @@ The Docker images of zenohd are built without serial support. Build zenohd with
 The client builds with [TinyGo](https://tinygo.org), tested with 0.45, and
 talks to zenohd or a peer directly over TCP and [serial lines](#serial). TLS,
 WebSocket, Unix sockets, multicast and scouting need parts of the standard
-library that TinyGo lacks, and fail with an error. Name the endpoint, and in peer
-mode set `Scouting.MulticastMode` to `MulticastOff`.
+library that TinyGo lacks. `Open` fails with an error for them; a peer keeps
+retrying the endpoints it connects to and only logs the failures, as with any
+that it cannot reach. UDP to a single address is untested. Name the endpoint, and
+in peer mode set `Scouting.MulticastMode` to `MulticastOff`.
 
 On Linux, serial devices are opened as usual. A microcontroller has no device
 files, so give its UART a name:
@@ -681,14 +683,21 @@ session, err := zenoh.Open(ctx, zenoh.NewConfig().WithEndpoint("serial/uart1"))
 ```
 
 The baud rate is the one given to `Configure`; settings in the locator are not
-applied. Use a UART that nothing else prints to. For TCP the program has to
-bring up the network driver of the board before `Open`.
+applied. Up to 230400 baud leaves a safe margin: the UART buffers of TinyGo are
+small, and a frame is lost with the bytes that do not fit. Use a UART that
+nothing else prints to. For TCP the program has to bring up the network driver
+of the board before `Open`.
 
-On a microcontroller batches are at most 2 KiB, as in zenoh-pico, larger
-messages are sent in fragments, and a callback or channel handler queues 16
-values unless told otherwise. A program with a subscriber, a queryable and 5 KB
-messages over a serial line ran in 256 KB of RAM. Large messages need several
-times their size.
+On a microcontroller batches are at most 2 KiB, as in zenoh-pico. Larger messages
+cross in fragments, and received ones over 8 KiB are dropped. A `Closure`,
+`FifoChannel` or `RingChannel` queues 16 values unless told otherwise. What a
+full `Closure` or `FifoChannel` and the size limit drop is only reported to
+`slog`, so send its output somewhere other than the serial line of zenoh, or
+discard it.
+
+A program with a subscriber, a queryable and 5 KB messages over a serial line ran
+in 256 KB of RAM. Large messages need several times their size, and `Compression`
+takes another 140 KB for each link.
 
 ### WebSocket
 

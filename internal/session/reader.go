@@ -168,7 +168,7 @@ func processBatch(cfg ReaderConfig, batch []byte) error {
 			if err != nil {
 				cfg.Logger.Warn("reader: fragment reassembly reset", "err", err, "lane", lane)
 				// Non-fatal: keep reading.
-				if cfg.Order != nil && frag.More {
+				if frag.More && (cfg.Order != nil || errors.Is(err, transport.ErrReassemblyTooLarge)) {
 					// The rest is no message of its own.
 					cfg.Reassembler.Skip(lane)
 				}

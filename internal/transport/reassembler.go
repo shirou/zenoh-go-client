@@ -42,10 +42,6 @@ type Reassembler struct {
 	lanes  map[LaneKey]*reassemblyState
 }
 
-// DefaultMaxMessageSize is the largest fragmented message a link accepts,
-// zenoh-rust's default for transport/link/rx/max_message_size.
-const DefaultMaxMessageSize = 1 << 30
-
 // NewReassembler constructs a reassembler with a per-lane byte cap. snMask
 // is the negotiated FrameSN mask (wire.Resolution.Mask); 0 means unbounded.
 func NewReassembler(maxMessageSize int, snMask uint64) *Reassembler {

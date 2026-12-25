@@ -35,8 +35,8 @@ type Config struct {
 }
 
 // DefaultConfig builds a config with the project-wide defaults
-// (batch_size=65535 or less on a microcontroller, lease=10s, resolution=0x0A, QoS enabled). Caller
-// must fill ZID and WhatAmI.
+// (batch_size=65535 or less on a microcontroller, lease=10s,
+// resolution=0x0A, QoS enabled). Caller must fill ZID and WhatAmI.
 func DefaultConfig() Config {
 	return Config{
 		BatchSize:   limits.BatchSize,

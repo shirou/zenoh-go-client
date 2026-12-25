@@ -25,18 +25,19 @@ test-js:
 	$(GO_TEST_JS) -count=1 -run WSJS -v ./internal/link
 
 # TinyGo runs from its Docker image; set TINYGO=tinygo to use an installed one.
-TINYGO_VERSION := 0.45.0
+TINYGO_IMAGE := tinygo/tinygo:0.45.0@sha256:55310a4043437608fe15e75b8dfbd4df2681664e9d563b38d3e9d60f138a1353
 TINYGO_CACHE := $(HOME)/.cache/zenoh-go-client-tinygo
 TINYGO = docker run --rm -u "$$(id -u):$$(id -g)" -e GOTOOLCHAIN=local \
 	-v "$(TINYGO_CACHE):/cache" -e XDG_CACHE_HOME=/cache -e HOME=/tmp \
 	-v "$$(go env GOMODCACHE):/gomodcache:ro" -e GOMODCACHE=/gomodcache \
-	-v "$(CURDIR):/src" -w /src tinygo/tinygo:$(TINYGO_VERSION) tinygo
+	-v "$(CURDIR):/src" -w /src $(TINYGO_IMAGE) tinygo
 TINYGO_GUESTS := hosted riscv-qemu pico2-w esp32-coreboard-v2
 
 # Builds a program with TinyGo and lets it talk to this client over TCP and
-# serial lines. One without an operating system gets little memory, so that a
-# session keeps fitting a microcontroller. The boards are only built for. Without qemu-system-riscv32 the
-# test without an operating system is skipped. Use -j to build in parallel.
+# serial lines. The build without an operating system gets little memory, so
+# that a session keeps fitting a microcontroller; its test is skipped without
+# qemu-system-riscv32. The programs for real boards are built, but not run. Use
+# -j to build in parallel.
 test-tinygo: $(TINYGO_GUESTS:%=tinygo-guest-%)
 	go test -race -tags tinygo_guest -count=1 -timeout 2m -v ./tests/tinygo
 

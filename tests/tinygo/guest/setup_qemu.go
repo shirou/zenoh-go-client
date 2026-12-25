@@ -12,6 +12,7 @@ import (
 // setUp returns the endpoint to connect to. TinyGo has no machine.UART for the
 // virt machine of QEMU, so this brings its own.
 func setUp() string {
+	uartFIFO.Set(0xC1) // take 14 bytes at a time instead of one
 	zenoh.RegisterSerialDevice("uart0", uart{})
 	return "serial/uart0"
 }
@@ -26,6 +27,7 @@ const (
 
 var (
 	uartData   = (*volatile.Register8)(unsafe.Pointer(uintptr(0x1000_0000)))
+	uartFIFO   = (*volatile.Register8)(unsafe.Pointer(uintptr(0x1000_0002)))
 	uartStatus = (*volatile.Register8)(unsafe.Pointer(uintptr(0x1000_0005)))
 )
 

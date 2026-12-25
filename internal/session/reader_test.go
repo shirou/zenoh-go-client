@@ -111,6 +111,40 @@ func (l *batchLink) ReadBatch(buf []byte) (int, error) {
 	return copy(buf, l.batch), nil
 }
 
+// TestStreamSkipsRestOfTooLargeMessage: what follows the fragment that exceeds
+// the limit is not taken for a message, and the next message arrives.
+func TestStreamSkipsRestOfTooLargeMessage(t *testing.T) {
+	fragment := func(sn uint64, more bool, body []byte) []byte {
+		b, err := codec.EncodeToBytes(&wire.Fragment{Reliable: true, More: more, SeqNum: sn, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	message := func(id uint32) []byte {
+		b, err := codec.EncodeToBytes(&wire.ResponseFinal{RequestID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	cfg, got := recordRequestIDs()
+	cfg.Reassembler = transport.NewReassembler(8, 0)
+	for i, b := range [][]byte{
+		fragment(1, true, make([]byte, 9)),
+		fragment(2, true, make([]byte, 1)),
+		fragment(3, false, message(9)),
+		fragment(4, false, message(1)),
+	} {
+		if err := processBatch(cfg, b); err != nil {
+			t.Errorf("batch %d: %v", i, err)
+		}
+	}
+	if !slices.Equal(*got, []uint32{1}) {
+		t.Errorf("dispatched %v, want [1]", *got)
+	}
+}
+
 // A datagram link survives a malformed batch, but not a peer that exceeds a
 // limit.
 func TestReaderEndsDatagramLinkOverLimit(t *testing.T) {

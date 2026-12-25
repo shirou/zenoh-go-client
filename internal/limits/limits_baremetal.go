@@ -11,4 +11,5 @@ const (
 	OutboundQueue    = 32
 	ClosureQueue     = 16
 	FifoQueue        = 16
+	MaxMessageSize   = 8 << 10
 )

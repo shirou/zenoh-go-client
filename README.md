@@ -684,6 +684,12 @@ The baud rate is the one given to `Configure`; settings in the locator are not
 applied. Use a UART that nothing else prints to. For TCP the program has to
 bring up the network driver of the board before `Open`.
 
+On a microcontroller batches are at most 2 KiB, as in zenoh-pico, larger
+messages are sent in fragments, and a callback or channel handler queues 16
+values unless told otherwise. A program with a subscriber, a queryable and 5 KB
+messages over a serial line ran in 256 KB of RAM. Large messages need several
+times their size.
+
 ### WebSocket
 
 `ws/host:port` reaches a zenohd or peer listening on WebSocket, as

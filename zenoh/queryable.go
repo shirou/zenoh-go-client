@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"sync/atomic"
 
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/session"
 )
 
@@ -87,7 +88,7 @@ func (s *Session) DeclareQueryableWithHandler(keyExpr KeyExpr, handler Handler[*
 	case nil:
 		return nil, errors.New("zenoh: DeclareQueryableWithHandler: nil handler")
 	case Closure[*Query]:
-		deliver, drop = h.attach(closureQueue, (*Query).reject)
+		deliver, drop = h.attach(limits.ClosureQueue, (*Query).reject)
 	case FifoChannel[*Query]:
 		deliver, drop, handle = h.attach((*Query).reject)
 	case RingChannel[*Query]:

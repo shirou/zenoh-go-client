@@ -34,7 +34,8 @@ TINYGO = docker run --rm -u "$$(id -u):$$(id -g)" -e GOTOOLCHAIN=local \
 TINYGO_GUESTS := hosted riscv-qemu pico2-w esp32-coreboard-v2
 
 # Builds a program with TinyGo and lets it talk to this client over TCP and
-# serial lines. The boards are only built for. Without qemu-system-riscv32 the
+# serial lines. One without an operating system gets little memory, so that a
+# session keeps fitting a microcontroller. The boards are only built for. Without qemu-system-riscv32 the
 # test without an operating system is skipped. Use -j to build in parallel.
 test-tinygo: $(TINYGO_GUESTS:%=tinygo-guest-%)
 	go test -race -tags tinygo_guest -count=1 -timeout 2m -v ./tests/tinygo
@@ -43,7 +44,7 @@ test-tinygo: $(TINYGO_GUESTS:%=tinygo-guest-%)
 $(TINYGO_GUESTS:%=tinygo-guest-%): tinygo-guest-%:
 	go mod download
 	mkdir -p tests/tinygo/bin $(TINYGO_CACHE)
-	$(TINYGO) build $(if $(filter hosted,$*),,-target=$*) -size=short -o tests/tinygo/bin/$*$(if $(filter hosted riscv-qemu,$*),,.elf) ./$(if $(filter hosted riscv-qemu,$*),tests/tinygo/guest,examples/z_put)
+	$(TINYGO) build $(if $(filter hosted,$*),,-target=$(if $(filter riscv-qemu,$*),tests/tinygo/small.json,$*)) -size=short -o tests/tinygo/bin/$*$(if $(filter hosted riscv-qemu,$*),,.elf) ./$(if $(filter hosted riscv-qemu,$*),tests/tinygo/guest,examples/z_put)
 
 vet:
 	go vet ./...

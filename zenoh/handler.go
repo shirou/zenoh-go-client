@@ -5,6 +5,8 @@ import (
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
+
+	"github.com/shirou/zenoh-go-client/internal/limits"
 )
 
 // Handler is the callback contract for subscriber (and queryable/get) receivers.
@@ -20,7 +22,8 @@ type Handler[T any] interface {
 
 // Closure wraps a user callback. Call is invoked for each delivered value
 // one at a time in a goroutine of its own, so a slow callback does not hold up
-// the session. When it falls 1024 values behind, new ones are dropped. A
+// the session. When it falls 1024 values behind (16 on a microcontroller), new
+// ones are dropped. A
 // panic in Call is recovered and logged. Drop (optional) runs after the last
 // Call.
 //
@@ -33,11 +36,9 @@ type Closure[T any] struct {
 	Drop func()
 }
 
-const closureQueue = 1024
-
 // Attach implements Handler. Its handle is nil.
 func (c Closure[T]) Attach() (func(T), func(), any) {
-	deliver, drop := c.attach(closureQueue, discard[T]())
+	deliver, drop := c.attach(limits.ClosureQueue, discard[T]())
 	return deliver, drop, nil
 }
 
@@ -88,7 +89,7 @@ func (f FifoChannel[T]) Attach() (func(T), func(), any) { return f.attach(discar
 func (f FifoChannel[T]) attach(onOverflow func(T)) (func(T), func(), any) {
 	cap := f.Capacity
 	if cap <= 0 {
-		cap = 256
+		cap = limits.FifoQueue
 	}
 	ch := make(chan T, cap)
 	deliver := func(v T) {
@@ -121,7 +122,7 @@ func (r RingChannel[T]) Attach() (func(T), func(), any) { return r.attach(discar
 func (r RingChannel[T]) attach(onOverflow func(T)) (func(T), func(), any) {
 	cap := r.Capacity
 	if cap <= 0 {
-		cap = 256
+		cap = limits.FifoQueue
 	}
 	ch := make(chan T, cap)
 	var mu sync.Mutex

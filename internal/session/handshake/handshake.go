@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/wire"
 )
@@ -34,11 +35,11 @@ type Config struct {
 }
 
 // DefaultConfig builds a config with the project-wide defaults
-// (batch_size=65535, lease=10s, resolution=0x0A, QoS enabled). Caller
+// (batch_size=65535 or less on a microcontroller, lease=10s, resolution=0x0A, QoS enabled). Caller
 // must fill ZID and WhatAmI.
 func DefaultConfig() Config {
 	return Config{
-		BatchSize:   codec.MaxBatchSize,
+		BatchSize:   limits.BatchSize,
 		LeaseMillis: 10_000,
 		Resolution:  wire.DefaultResolution,
 		EnableQoS:   true,
@@ -308,7 +309,7 @@ func readHandshakeAck[T any](
 	decode func(*codec.Reader, codec.Header) (T, error),
 ) (T, error) {
 	var zero T
-	buf := make([]byte, codec.MaxBatchSize)
+	buf := make([]byte, limits.BatchSize)
 	n, err := lnk.ReadBatch(buf)
 	if err != nil {
 		return zero, fmt.Errorf("read %s: %w", label, err)

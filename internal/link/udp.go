@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 )
 
@@ -219,7 +219,7 @@ func (l *udpListener) remove(lnk *udpAcceptedLink) {
 }
 
 func (l *udpListener) readLoop() {
-	buf := make([]byte, codec.MaxBatchSize)
+	buf := make([]byte, limits.BatchSize)
 	for {
 		n, src, err := l.conn.ReadFromUDPAddrPort(buf)
 		if err != nil {

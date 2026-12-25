@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/shirou/zenoh-go-client/internal/codec"
+	"github.com/shirou/zenoh-go-client/internal/limits"
 	"github.com/shirou/zenoh-go-client/internal/link"
 	"github.com/shirou/zenoh-go-client/internal/locator"
 	"github.com/shirou/zenoh-go-client/internal/session/handshake"
@@ -349,7 +350,7 @@ func (s *Session) Run(cfg RunConfig) (*Runtime, error) {
 	}
 
 	if cfg.OutQSize <= 0 {
-		cfg.OutQSize = 256
+		cfg.OutQSize = limits.OutboundQueue
 	}
 	if cfg.KeepAlive <= 0 {
 		cfg.KeepAlive = 4

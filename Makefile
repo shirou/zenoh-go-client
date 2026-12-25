@@ -1,4 +1,4 @@
-.PHONY: all build test test-js vet fmt lint vuln clean interop interop-js-test interop-stress interop-fault interop-chain interop-certs interop-certs-clean
+.PHONY: all build test test-js test-tinygo vet fmt lint vuln clean interop interop-js-test interop-stress interop-fault interop-chain interop-certs interop-certs-clean
 
 # Build tag conventions for tests/interop/:
 #   interop           — default interop suite, runs against default compose
@@ -23,6 +23,27 @@ GO_TEST_JS = env -i HOME="$$HOME" PATH="$$PATH:$$(go env GOROOT)/lib/wasm" GOOS=
 test-js:
 	GOOS=js GOARCH=wasm go vet -tags interop ./...
 	$(GO_TEST_JS) -count=1 -run WSJS -v ./internal/link
+
+# TinyGo runs from its Docker image; set TINYGO=tinygo to use an installed one.
+TINYGO_VERSION := 0.45.0
+TINYGO_CACHE := $(HOME)/.cache/zenoh-go-client-tinygo
+TINYGO = docker run --rm -u "$$(id -u):$$(id -g)" -e GOTOOLCHAIN=local \
+	-v "$(TINYGO_CACHE):/cache" -e XDG_CACHE_HOME=/cache -e HOME=/tmp \
+	-v "$$(go env GOMODCACHE):/gomodcache:ro" -e GOMODCACHE=/gomodcache \
+	-v "$(CURDIR):/src" -w /src tinygo/tinygo:$(TINYGO_VERSION) tinygo
+TINYGO_GUESTS := hosted riscv-qemu pico2-w esp32-coreboard-v2
+
+# Builds a program with TinyGo and lets it talk to this client over TCP and
+# serial lines. The boards are only built for. Without qemu-system-riscv32 the
+# test without an operating system is skipped. Use -j to build in parallel.
+test-tinygo: $(TINYGO_GUESTS:%=tinygo-guest-%)
+	go test -race -tags tinygo_guest -count=1 -timeout 2m -v ./tests/tinygo
+
+.PHONY: $(TINYGO_GUESTS:%=tinygo-guest-%)
+$(TINYGO_GUESTS:%=tinygo-guest-%): tinygo-guest-%:
+	go mod download
+	mkdir -p tests/tinygo/bin $(TINYGO_CACHE)
+	$(TINYGO) build $(if $(filter hosted,$*),,-target=$*) -size=short -o tests/tinygo/bin/$*$(if $(filter hosted riscv-qemu,$*),,.elf) ./$(if $(filter hosted riscv-qemu,$*),tests/tinygo/guest,examples/z_put)
 
 vet:
 	go vet ./...

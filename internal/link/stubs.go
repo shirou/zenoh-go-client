@@ -24,7 +24,7 @@ type stubDialer locator.Scheme
 func (d stubDialer) Scheme() locator.Scheme { return locator.Scheme(d) }
 
 func (d stubDialer) Dial(ctx context.Context, loc locator.Locator, _ LinkConfig) (Link, error) {
-	return nil, fmt.Errorf("link: scheme %q dialer not yet implemented", d)
+	return nil, fmt.Errorf("link: scheme %q dialer not supported in this build", d)
 }
 
 // stubListenerFactory fails every Listen.
@@ -33,5 +33,5 @@ type stubListenerFactory locator.Scheme
 func (f stubListenerFactory) Scheme() locator.Scheme { return locator.Scheme(f) }
 
 func (f stubListenerFactory) Listen(ctx context.Context, loc locator.Locator, _ LinkConfig) (Listener, error) {
-	return nil, fmt.Errorf("link: scheme %q listener not yet implemented", f)
+	return nil, fmt.Errorf("link: scheme %q listener not supported in this build", f)
 }

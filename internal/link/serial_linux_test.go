@@ -125,7 +125,7 @@ func TestSerialRepeatedInitKeepsLink(t *testing.T) {
 		n, err := listener.ReadBatch(buf)
 		received <- fmt.Sprint(string(buf[:n]), err)
 	}()
-	_ = dialer.port.file.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_ = dialer.port.dev.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if flags, _, err := dialer.port.readFrame(); err != nil || flags != serialFlagInit|serialFlagAck {
 		t.Fatalf("answer to the second Init: flags %#x, %v", flags, err)
 	}

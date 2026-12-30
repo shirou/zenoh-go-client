@@ -42,15 +42,34 @@ func openGoSession(t *testing.T, tweaks ...func(*zenoh.Config)) *zenoh.Session {
 	return zenohtest.MustOpen(t, zenohtest.HostEndpoint, tweaks...)
 }
 
+// awaitSubscriber waits until zenohd has announced a subscriber matching ke
+// to the session. A Python script prints READY without waiting for zenohd to
+// process its declaration, and zenohd drops what is put before that.
+func awaitSubscriber(t *testing.T, session *zenoh.Session, ke zenoh.KeyExpr) {
+	t.Helper()
+	pub, err := session.DeclarePublisher(ke, nil)
+	if err != nil {
+		t.Fatalf("DeclarePublisher: %v", err)
+	}
+	defer pub.Drop()
+	zenohtest.Await(t, "a subscriber matching "+ke.String(), ioTimeout, func() bool {
+		st, err := pub.GetMatchingStatus()
+		if err != nil {
+			t.Fatalf("GetMatchingStatus: %v", err)
+		}
+		return st.Matching
+	})
+}
+
 // putAndExpectPython puts payload on key and checks that the python_sub.py
 // behind sub, started with --count 1, reports it.
 func putAndExpectPython(t *testing.T, session *zenoh.Session, sub *pyProc, key, payload string) {
 	t.Helper()
-	time.Sleep(zenohtest.SubPropagationDelay)
 	ke, err := zenoh.NewKeyExpr(key)
 	if err != nil {
 		t.Fatal(err)
 	}
+	awaitSubscriber(t, session, ke)
 	if err := session.Put(ke, zenoh.NewZBytesFromString(payload), nil); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -135,8 +154,7 @@ func TestGoPubPySub(t *testing.T) {
 	}
 	defer pub.Drop()
 
-	// Give the router a breath to propagate the D_SUBSCRIBER before PUSH.
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitSubscriber(t, session, ke)
 
 	for i := range count {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("hello-%d", i)), nil); err != nil {

@@ -21,6 +21,7 @@ func TestDeclaredKeyExprPySub(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	awaitSubscriber(t, session, ke)
 	declared, err := session.DeclareKeyExpr(ke)
 	if err != nil {
 		t.Fatal(err)

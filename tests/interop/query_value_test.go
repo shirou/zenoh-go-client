@@ -21,8 +21,8 @@ func TestGoGetValuePyQueryable(t *testing.T) {
 
 	session := openGoSession(t)
 	defer session.Close()
-	time.Sleep(zenohtest.SubPropagationDelay)
 	ke, _ := zenoh.NewKeyExpr(key)
+	awaitQueryable(t, session, ke)
 
 	for _, tc := range []struct {
 		opts              zenoh.GetOptions
@@ -82,7 +82,7 @@ func TestPyGetValueGoQueryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer qbl.Drop()
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitFromOutside(t, awaitQueryable, ke)
 
 	get := startPython(t, "python_get.py", "--key", key, "--payload", "question", "--encoding", "text/plain;utf-8")
 	defer get.close(t)
@@ -106,7 +106,7 @@ func TestPyGetGoDeferredReply(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer qbl.Drop()
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitFromOutside(t, awaitQueryable, ke)
 
 	get := startPython(t, "python_get.py", "--key", key)
 	defer get.close(t)

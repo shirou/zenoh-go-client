@@ -59,14 +59,8 @@ func TestGoPeerPySubscribe(t *testing.T) {
 
 	zenohtest.AwaitReachable(t, peerInteropLocalDialAddr, 2*time.Second)
 
-	sub := startPython(t, "python_peer_sub.py", "--key", key, "--count", fmt.Sprint(count))
-	defer sub.close(t)
-	sub.waitFor(t, readyMarker, readyTimeout)
-
-	zenohtest.Await(t, "the Python peer to connect", 3*time.Second, func() bool {
-		return len(session.PeersZId()) >= 1
-	})
-
+	// A zenoh-rust peer announces its subscriber once, and only publishers
+	// that exist by then see it in their matching status.
 	ke, err := zenoh.NewKeyExpr(key)
 	if err != nil {
 		t.Fatalf("NewKeyExpr: %v", err)
@@ -76,7 +70,16 @@ func TestGoPeerPySubscribe(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(zenohtest.SubPropagationDelay)
+
+	sub := startPython(t, "python_peer_sub.py", "--key", key, "--count", fmt.Sprint(count))
+	defer sub.close(t)
+	sub.waitFor(t, readyMarker, readyTimeout)
+
+	zenohtest.Await(t, "the Python peer to connect", 3*time.Second, func() bool {
+		return len(session.PeersZId()) >= 1
+	})
+
+	awaitMatching(t, pub)
 
 	for i := range count {
 		if err := pub.Put(zenoh.NewZBytesFromString(fmt.Sprintf("g2p-%d", i)), nil); err != nil {

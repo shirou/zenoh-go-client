@@ -5,7 +5,6 @@ package interop
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
@@ -44,7 +43,7 @@ func TestGoEncodingCatalogPySub(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitMatching(t, pub)
 
 	// The payload names the encoding, so samples can be matched to their
 	// emission regardless of arrival order.

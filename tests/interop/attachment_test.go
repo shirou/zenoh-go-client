@@ -52,7 +52,7 @@ func TestGoPutAttachmentPySub(t *testing.T) {
 	session := openGoSession(t)
 	defer session.Close()
 	ke, _ := zenoh.NewKeyExpr(key)
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitSubscriber(t, session, ke)
 
 	if err := session.Put(ke, zenoh.NewZBytesFromString("v"), &zenoh.PutOptions{
 		Attachment: zenoh.NewZBytesFromString("put-att"), HasAttachment: true,
@@ -103,7 +103,7 @@ func TestPyPutAttachmentGoSub(t *testing.T) {
 	pub := startPython(t, "python_pub.py", "--key", key, "--attachment", "py-att")
 	defer pub.close(t)
 	pub.waitFor(t, readyMarker, readyTimeout)
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitFromOutside(t, awaitSubscriber, ke)
 	pub.signalGo(t)
 
 	select {
@@ -141,7 +141,7 @@ func TestPyDeleteAttachmentGoSub(t *testing.T) {
 	pub := startPython(t, "python_pub.py", "--key", key, "--delete", "--attachment", "py-del-att")
 	defer pub.close(t)
 	pub.waitFor(t, readyMarker, readyTimeout)
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitFromOutside(t, awaitSubscriber, ke)
 	pub.signalGo(t)
 
 	select {
@@ -178,9 +178,9 @@ func TestGoGetAttachmentPyQueryable(t *testing.T) {
 
 			session := openGoSession(t)
 			defer session.Close()
-			time.Sleep(zenohtest.SubPropagationDelay)
 
 			ke, _ := zenoh.NewKeyExpr(key)
+			awaitQueryable(t, session, ke)
 			replies, err := session.Get(ke, &zenoh.GetOptions{
 				Attachment: zenoh.NewZBytesFromString("query-att"), HasAttachment: true,
 			})
@@ -272,7 +272,7 @@ func TestPyGetAttachmentGoQueryable(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer qbl.Drop()
-			time.Sleep(zenohtest.SubPropagationDelay)
+			awaitFromOutside(t, awaitQueryable, ke)
 
 			get := startPython(t, "python_get.py", "--key", key, "--attachment", "py-query-att")
 			defer get.close(t)

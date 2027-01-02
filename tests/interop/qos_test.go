@@ -5,7 +5,6 @@ package interop
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
@@ -64,7 +63,7 @@ func TestGoLaneMetadata(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitMatching(t, pub)
 
 	payloadFor := func(c combo) string {
 		return fmt.Sprintf("p=%d,c=%d,x=%v", int(c.priority), int(c.cc), c.express)

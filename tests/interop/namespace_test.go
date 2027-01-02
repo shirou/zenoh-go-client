@@ -79,10 +79,7 @@ func TestNamespaceThroughRouter(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer pub.Drop()
-		time.Sleep(zenohtest.SubPropagationDelay)
-		if st, err := pub.GetMatchingStatus(); err != nil || !st.Matching {
-			t.Errorf("%s: matching status = %+v, %v", from.name, st, err)
-		}
+		awaitMatching(t, pub)
 		for range 2 {
 			if err := pub.Put(zenoh.NewZBytesFromString("pub"), nil); err != nil {
 				t.Fatal(err)

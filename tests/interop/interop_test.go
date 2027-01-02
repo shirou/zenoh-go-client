@@ -52,13 +52,59 @@ func awaitSubscriber(t *testing.T, session *zenoh.Session, ke zenoh.KeyExpr) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	zenohtest.Await(t, "a subscriber matching "+ke.String(), ioTimeout, func() bool {
+	awaitMatching(t, pub)
+}
+
+// awaitMatching waits until pub knows a matching subscriber.
+func awaitMatching(t *testing.T, pub *zenoh.Publisher) {
+	t.Helper()
+	zenohtest.Await(t, "a subscriber matching "+pub.KeyExpr().String(), ioTimeout, func() bool {
 		st, err := pub.GetMatchingStatus()
 		if err != nil {
 			t.Fatalf("GetMatchingStatus: %v", err)
 		}
 		return st.Matching
 	})
+}
+
+// awaitQueryable is awaitSubscriber for a queryable. Until zenohd knows the
+// queryable, it ends a Get without a reply.
+func awaitQueryable(t *testing.T, session *zenoh.Session, ke zenoh.KeyExpr) {
+	t.Helper()
+	querier, err := session.DeclareQuerier(ke, nil)
+	if err != nil {
+		t.Fatalf("DeclareQuerier: %v", err)
+	}
+	defer querier.Drop()
+	zenohtest.Await(t, "a queryable matching "+ke.String(), ioTimeout, func() bool {
+		st, err := querier.GetMatchingStatus()
+		if err != nil {
+			t.Fatalf("GetMatchingStatus: %v", err)
+		}
+		return st.Matching
+	})
+}
+
+// awaitToken waits until zenohd knows a liveliness token matching ke.
+func awaitToken(t *testing.T, session *zenoh.Session, ke zenoh.KeyExpr) {
+	t.Helper()
+	zenohtest.Await(t, "a token matching "+ke.String(), ioTimeout, func() bool {
+		replies, err := session.Liveliness().Get(ke, nil)
+		if err != nil {
+			t.Fatalf("Liveliness.Get: %v", err)
+		}
+		return len(zenohtest.CollectPayloads(t, replies, ioTimeout)) > 0
+	})
+}
+
+// awaitFromOutside runs await, one of the functions above, on a session of its
+// own. That is for an entity the test itself declared: its session is not told
+// about it.
+func awaitFromOutside(t *testing.T, await func(*testing.T, *zenoh.Session, zenoh.KeyExpr), ke zenoh.KeyExpr) {
+	t.Helper()
+	session := openGoSession(t)
+	defer session.Close()
+	await(t, session, ke)
 }
 
 // putAndExpectPython puts payload on key and checks that the python_sub.py
@@ -108,8 +154,7 @@ func checkPyPubGoSub(t *testing.T, session *zenoh.Session, key string, count int
 	pub := startPython(t, "python_pub.py", "--key", key, "--count", fmt.Sprint(count))
 	defer pub.close(t)
 	pub.waitFor(t, readyMarker, readyTimeout)
-	// Router needs a moment to propagate the D_SUBSCRIBER.
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitFromOutside(t, awaitSubscriber, ke)
 	pub.signalGo(t)
 
 	deadline := time.After(ioTimeout)
@@ -198,13 +243,11 @@ func TestGoGetPyQueryable(t *testing.T) {
 	session := openGoSession(t)
 	defer session.Close()
 
-	// Let the router propagate D_QUERYABLE.
-	time.Sleep(zenohtest.SubPropagationDelay)
-
 	ke, err := zenoh.NewKeyExpr(key)
 	if err != nil {
 		t.Fatalf("NewKeyExpr: %v", err)
 	}
+	awaitQueryable(t, session, ke)
 	replies, err := session.Get(ke, nil)
 	if err != nil {
 		t.Fatalf("Get: %v", err)
@@ -237,8 +280,7 @@ func TestGoLivelinessPyGet(t *testing.T) {
 	}
 	defer tok.Drop()
 
-	// Router needs a moment to propagate D_TOKEN before the Python get lands.
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitFromOutside(t, awaitToken, ke)
 
 	get := startPython(t, "python_liveliness_get.py", "--key", getKey)
 	defer get.close(t)
@@ -287,8 +329,7 @@ func TestPyGetGoQueryable(t *testing.T) {
 	}
 	defer qbl.Drop()
 
-	// Let the router propagate D_QUERYABLE.
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitFromOutside(t, awaitQueryable, ke)
 
 	get := startPython(t, "python_get.py", "--key", key)
 	defer get.close(t)

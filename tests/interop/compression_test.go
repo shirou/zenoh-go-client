@@ -44,8 +44,19 @@ func TestGoCompressedPublisherThroughZenohd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	awaitSubscriber(t, pub, ke)
+	// goOnly matches the Go subscriber but not the Python one, so that waiting
+	// for a subscriber on it waits for the Go one.
+	wild, err := zenoh.NewKeyExpr(key + "/**")
+	if err != nil {
+		t.Fatal(err)
+	}
+	goOnly, err := zenoh.NewKeyExpr(key + "/go")
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := make(chan []byte, 1)
-	s, err := sub.DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
+	s, err := sub.DeclareSubscriber(wild, zenoh.Closure[zenoh.Sample]{
 		Call: func(s zenoh.Sample) { got <- s.Payload().Bytes() },
 	})
 	if err != nil {
@@ -53,7 +64,7 @@ func TestGoCompressedPublisherThroughZenohd(t *testing.T) {
 	}
 	defer s.Drop()
 
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitSubscriber(t, pub, goOnly)
 	if err := pub.Put(ke, zenoh.NewZBytes(payload), nil); err != nil {
 		t.Fatalf("Put: %v", err)
 	}

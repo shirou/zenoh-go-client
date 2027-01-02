@@ -25,13 +25,13 @@ func TestLivelinessHistoryReplay(t *testing.T) {
 	tok := startPython(t, "python_liveliness_token.py", "--key", key)
 	defer tok.close(t)
 	tok.waitFor(t, readyMarker, readyTimeout)
-	// Let the router register the token before the subscriber declares.
-	time.Sleep(zenohtest.SubPropagationDelay)
 
 	session := openGoSession(t)
 	defer session.Close()
 
 	ke, _ := zenoh.NewKeyExpr(key)
+	// zenohd must know the token before the subscribers are declared.
+	awaitToken(t, session, ke)
 	ch := make(chan zenoh.Sample, 4)
 	sub, err := session.Liveliness().DeclareSubscriber(ke, zenoh.Closure[zenoh.Sample]{
 		Call: func(s zenoh.Sample) { ch <- s },

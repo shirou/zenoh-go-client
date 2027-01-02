@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/shirou/zenoh-go-client/tests/internal/zenohtest"
 	"github.com/shirou/zenoh-go-client/zenoh"
@@ -52,7 +51,7 @@ func TestGoPayloadVariants(t *testing.T) {
 		t.Fatalf("DeclarePublisher: %v", err)
 	}
 	defer pub.Drop()
-	time.Sleep(zenohtest.SubPropagationDelay)
+	awaitMatching(t, pub)
 
 	for _, e := range emissions {
 		if e.doDelete {
